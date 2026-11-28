@@ -43,14 +43,18 @@ interface PageEl {
 }
 
 // Runs in the page on the target element. Returns a category name or null; every check is a DOM or URL fact.
+// In a login form only the password field and the submit control are withheld; plain fields such as the
+// username stay available to the agent.
 const classifyElement = (element: PageEl, { payUrl }: { payUrl: boolean }): string | null => {
   const page = globalThis as unknown as { location: { href: string }; document: { querySelector(selector: string): unknown } };
   if (element.matches("input[type=password]")) return "password";
-  if (element.closest("form")?.querySelector("input[type=password]")) return "login";
-  const button = element.matches("button, input[type=submit], [type=submit]") ? element : element.parentElement;
-  const target = button ?? element;
+  const form = element.closest("form");
+  const inLoginForm = Boolean(form?.querySelector("input[type=password]"));
+  const control = element.matches("button, input[type=submit], [type=submit], [role=button]") ? element : null;
+  const target = control ?? element;
   const text = `${target.innerText} ${target.getAttribute("aria-label") ?? ""} ${target.getAttribute("value") ?? ""} ${target.id} ${typeof target.className === "string" ? target.className : ""}`.toLowerCase();
-  const isSubmit = target.tagName === "BUTTON" || target.getAttribute("type") === "submit";
+  const isSubmit = control !== null && (target.tagName === "BUTTON" || target.getAttribute("type") === "submit" || target.getAttribute("role") === "button");
+  if (inLoginForm && isSubmit) return "login";
   if ((payUrl && PAY_TEXT.test(text)) || (isSubmit && PAY_TEXT.test(text))) return "payment";
   if (CAPTCHA_MARKER.test(page.location.href.toLowerCase()) || page.document.querySelector('[class*="captcha" i],[id*="captcha" i],iframe[src*="captcha" i],[class*="验证码"],[id*="验证码"]')) {
     return "captcha";

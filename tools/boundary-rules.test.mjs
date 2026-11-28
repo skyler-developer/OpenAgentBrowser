@@ -1,0 +1,90 @@
+// Asserts that every package boundary rule in eslint.config.js actually fires, and does not over-fire.
+// Run with: pnpm test
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { ESLint } from "eslint";
+
+const eslint = new ESLint({ cwd: fileURLToPath(new URL("..", import.meta.url)) });
+
+async function violations(code, filePath) {
+  const [result] = await eslint.lintText(code, { filePath });
+  return result.messages.map((m) => `${m.ruleId}: ${m.message}`);
+}
+
+const cases = [
+  {
+    name: "agent-core: value import of electron is rejected",
+    file: "packages/agent-core/src/x.ts",
+    code: `import { app } from "electron";\nexport const x = app;\n`,
+    expectError: /must not depend on Electron/,
+  },
+  {
+    name: "agent-core: type import of electron is rejected too",
+    file: "packages/agent-core/src/x.ts",
+    code: `import type { App } from "electron";\nexport type T = App;\n`,
+    expectError: /must not depend on Electron/,
+  },
+  {
+    name: "agent-core: importing playwright is rejected",
+    file: "packages/agent-core/src/x.ts",
+    code: `import { chromium } from "playwright";\nexport const x = chromium;\n`,
+    expectError: /must not import Playwright/,
+  },
+  {
+    name: "agent-core: importing browser-adapter is allowed",
+    file: "packages/agent-core/src/x.ts",
+    code: `import type { TabInfo } from "@oab/browser-adapter";\nexport type T = TabInfo;\n`,
+    expectError: null,
+  },
+  {
+    name: "browser-adapter: value import of electron is rejected",
+    file: "packages/browser-adapter/src/x.ts",
+    code: `import { app } from "electron";\nexport const x = app;\n`,
+    expectError: /not the electron module/,
+  },
+  {
+    name: "browser-adapter: type import of electron is allowed",
+    file: "packages/browser-adapter/src/x.ts",
+    code: `import type { MessagePortMain } from "electron";\nexport type T = MessagePortMain;\n`,
+    expectError: null,
+  },
+  {
+    name: "browser-adapter: importing agent-core is rejected",
+    file: "packages/browser-adapter/src/x.ts",
+    code: `import type { T } from "@oab/agent-core";\nexport type U = T;\n`,
+    expectError: /lowest layer/,
+  },
+  {
+    name: "desktop: importing playwright is rejected",
+    file: "apps/desktop/src/main/x.ts",
+    code: `import { chromium } from "playwright";\nexport const x = chromium;\n`,
+    expectError: /must not import Playwright/,
+  },
+  {
+    name: "desktop: value import of agent-core is rejected",
+    file: "apps/desktop/src/main/x.ts",
+    code: `import { createBrowserAgentSession } from "@oab/agent-core";\nexport const x = createBrowserAgentSession;\n`,
+    expectError: /must not import agent-core code/,
+  },
+  {
+    name: "desktop: type import of agent-core is allowed",
+    file: "apps/desktop/src/main/x.ts",
+    code: `import type { BrowserAgentSessionOptions } from "@oab/agent-core";\nexport type T = BrowserAgentSessionOptions;\n`,
+    expectError: null,
+  },
+];
+
+for (const c of cases) {
+  await test(c.name, async () => {
+    const messages = await violations(c.code, c.file);
+    const boundary = messages.filter((m) => m.startsWith("no-restricted-imports"));
+    if (c.expectError) {
+      assert.equal(boundary.length, 1, `expected one boundary violation, got: ${JSON.stringify(messages)}`);
+      assert.match(boundary[0], c.expectError);
+    } else {
+      assert.deepEqual(boundary, [], `expected no boundary violation, got: ${JSON.stringify(messages)}`);
+    }
+  });
+}

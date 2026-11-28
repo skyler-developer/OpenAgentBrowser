@@ -7,6 +7,22 @@
     "node": ">=24"
   },
   "scripts": {
-    "verify:pi": "node packages/agent-core/verify/pi-integration.mjs"
+    "postinstall": "pnpm electron:install || echo \"warning: could not download the Electron binary; run 'pnpm electron:install' (needs network access to GitHub)\"",
+    "build": "tsc -b && pnpm --filter @oab/desktop build",
+    "dev": "pnpm --filter @oab/desktop dev",
+    "typecheck": "tsc -b && pnpm --filter @oab/desktop typecheck",
+    "lint": "eslint .",
+    "test": "node --test \"tools/**/*.test.mjs\"",
+    "electron:install": "node apps/desktop/node_modules/electron/install.js",
+    "verify:pi": "node packages/agent-core/verify/pi-integration.mjs",
+    "verify:cdp": "pnpm --filter @oab/desktop verify:cdp",
+    "verify:agent": "pnpm build && pnpm --filter @oab/desktop verify:agent"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.4",
+    "eslint": "9.39.5",
+    "eslint-plugin-react-hooks": "7.1.1",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.74.0"
   }
 }

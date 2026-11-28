@@ -1,0 +1,90 @@
+# ARCHITECTURE.md — 源码地图
+
+This file maps the repository as it is built. Design intent lives in the architecture document and ADRs; this file only says what each directory is for and how the pieces are wired. Update it when a directory, a build command or a boundary rule changes.
+
+## Layout
+
+```
+apps/desktop/            Electron shell
+  src/main/              Main process: window, tabs (WebContentsView), IPC, loopback remote debugging
+  src/preload/           Sand preload exposing window.oab.tabs to the renderer
+  src/renderer/          React UI (tab strip for now); page views are native, laid out below it
+  src/shared/            IPC channel names and shapes shared by main, preload and renderer
+  verify/                Phase 2 verification (Electron + CDP from a utility process)
+packages/agent-core/     Agent core on the pi SDK. No Electron, no Playwright.
+  src/index.ts           createBrowserAgentSession: pi session with coding-agent defaults off
+  src/browser-tools.ts   Browser tools as a pi extension, mirroring Playwright's page API
+  src/permission-gate.ts Minimal policy on the tool_call event (navigation allowlist)
+  verify/                Phase 1 script and the phase 4 utility-process agent worker
+packages/browser-adapter/ Browser access layer. The only place that imports Playwright.
+  src/index.ts           BrowserAdapter: connect over CDP, tab registry, tab -> Page by target id
+  verify/                Utility-process CDP worker used by the phase 2 verification
+tools/                   Repository-level tests (package boundary rules)
+docs/                    Project knowledge base (see docs/README.md); not part of the build
+```
+
+## Process model (ADR 0003)
+
+```
++--------------------- apps/desktop (Electron) --------------------+
+|  main process: window, TabManager, remote debugging :PORT        |
+|     ^  IPC (tabs)                  | MessagePort (tabs, confirm)   |
+|  renderer (React)                 v                               |
++-------------------------------- agent utility process -----------+
+|  agent-core (pi session, tools, codemode)                        |
+|     |  calls the abstraction                                     |
+|  browser-adapter (Playwright connectOverCDP -> 127.0.0.1:PORT)  |
++-------------------------------------------------------------------+
+```
+
+The main process is the only place that touches `WebContents`. The agent process never imports Electron; it identifies tabs by the CDP target id the main process sends it.
+
+## Boundaries (enforced by ESLint, asserted by `pnpm test`)
+
+| From | May not import | Because |
+|---|---|---|
+| `packages/agent-core` | `electron`, `playwright`, `@oab/desktop` | Agent core must stay embeddable; browser access goes through `@oab/browser-adapter` |
+| `packages/browser-adapter` | `electron` (type imports allowed), `@oab/agent-core`, `@oab/desktop` | Lowest layer; it runs inside Electron's utility process through globals, not the module |
+| `apps/desktop` | `playwright`, `@oab/agent-core` (type imports allowed) | Playwright lives in the agent process; the shell only locates the worker and talks over a MessagePort |
+
+`tools/boundary-rules.test.mjs` lints deliberate violations and asserts each rule fires exactly once, so a rule cannot be silently weakened.
+
+## Commands
+
+Run from the repository root with Node 24 (`.nvmrc`) and the pnpm version pinned in `package.json`.
+
+| Command | What it does |
+|---|---|
+| `pnpm install` | Installs dependencies from the official registry, then downloads the Electron binary (warns if GitHub is unreachable; retry with `pnpm electron:install`) |
+| `pnpm dev` | Builds main/preload, starts the Vite dev server, launches Electron |
+| `pnpm build` | `tsc -b` for packages, `electron-vite build` for the shell |
+| `pnpm typecheck` | Type-checks packages and both shell tsconfigs |
+| `pnpm lint` | ESLint over the whole repo, including boundary rules |
+| `pnpm test` | Boundary-rule tests (`node --test`) |
+| `pnpm verify:pi` | Phase 1 check: pi embedded with defaults off, against a real model (needs `DEEPSEEK_API_KEY` in `.env`) |
+| `pnpm verify:cdp` | Phase 2 check: Playwright over CDP from a utility process (opens a window briefly) |
+| `pnpm verify:agent` | Phase 4 check: a real model driving tabs from a utility process — observe-act, a codemode script filling 20 rows, and the permission gate (needs `DEEPSEEK_API_KEY` in `.env`) |
+
+## Browser tools
+
+Registered by `packages/agent-core/src/browser-tools.ts`; names follow Playwright's `page` API so the model's existing knowledge transfers:
+
+| Tool | Playwright equivalent |
+|---|---|
+| `list_tabs` | — (shell tab registry; call first) |
+| `page_goto` | `page.goto(url)` |
+| `page_click` | `locator(selector).click()` |
+| `page_fill` | `locator(selector).fill(value)` |
+| `page_inner_text` | `locator(selector).innerText()` |
+| `page_wait_for` | `locator(selector).waitFor({ state })` |
+| `page_screenshot` | `page.screenshot()` |
+| `page_evaluate` | `page.evaluate(expression)` (escape hatch) |
+
+Every tool takes an optional `tab` id (defaults to the active tab). Tool calls made from inside a codemode script are reported as ordinary tool executions, so a progress UI can show them and the permission gate sees them.
+
+## Build outputs and resolution
+
+- Packages compile with `tsc -b` (project references) to `dist/`; `@oab/*` packages resolve to each other's `dist` through workspace links.
+- The shell is bundled by electron-vite into `apps/desktop/out/` (`main` is ESM, `preload` is CJS because it runs sandboxed).
+- The agent worker is forked by the main process by file path, not imported, so the shell never pulls agent code into its own bundle.
+- pnpm 12 blocks dependency build scripts by default; the only reviewed decision so far is in `pnpm-workspace.yaml` (`allowBuilds`).

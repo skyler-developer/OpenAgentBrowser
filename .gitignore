@@ -3,6 +3,8 @@
 # 需要把某个文档纳入版本控制时，在这里用 `!path` 取消忽略，并先确认其中没有内部信息。
 *.md
 docs/
+# Exception: the source map is part of the codebase.
+!ARCHITECTURE.md
 
 # ---- 依赖与构建产物 ----
 node_modules/

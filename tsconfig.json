@@ -1,0 +1,4 @@
+{
+  "files": [],
+  "references": [{ "path": "packages/browser-adapter" }, { "path": "packages/agent-core" }]
+}

@@ -1,0 +1,63 @@
+// Package boundary rules, enforced by lint. The rules encode ADR 0001 and ADR 0003:
+//   - agent-core never touches Electron or Playwright; it reaches the browser only through @oab/browser-adapter
+//   - browser-adapter never touches Electron at runtime (it runs inside Electron's utility process via globals)
+//   - desktop never touches Playwright and never imports agent-core code; it only talks to it over a MessagePort
+// tools/boundary-rules.test.mjs asserts that each rule actually fires.
+
+import reactHooks from "eslint-plugin-react-hooks";
+import tseslint from "typescript-eslint";
+
+const NEVER = { allowTypeImports: false };
+const TYPES_ONLY = { allowTypeImports: true };
+
+export default tseslint.config(
+  { ignores: ["**/node_modules/**", "**/dist/**", "**/out/**", "**/verify/**"] },
+  tseslint.configs.recommended,
+  {
+    files: ["apps/desktop/src/renderer/**/*.{ts,tsx}"],
+    extends: [reactHooks.configs.flat.recommended],
+  },
+  {
+    files: ["packages/agent-core/**/*.{ts,tsx,js,mjs}"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [
+            { group: ["electron", "electron/**"], message: "agent-core must not depend on Electron; reach the browser through @oab/browser-adapter.", ...NEVER },
+            { group: ["playwright", "playwright-core", "playwright/**", "playwright-core/**"], message: "agent-core must not import Playwright; reach the browser through @oab/browser-adapter.", ...NEVER },
+            { group: ["@oab/desktop", "@oab/desktop/**"], message: "agent-core must not import the shell.", ...NEVER },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    files: ["packages/browser-adapter/**/*.{ts,tsx,js,mjs}"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [
+            { group: ["electron", "electron/**"], message: "browser-adapter runs in a utility process; use its globals, not the electron module.", ...TYPES_ONLY },
+            { group: ["@oab/agent-core", "@oab/agent-core/**", "@oab/desktop", "@oab/desktop/**"], message: "browser-adapter is the lowest layer and must not import packages above it.", ...NEVER },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    files: ["apps/desktop/**/*.{ts,tsx,js,mjs,cjs}"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [
+            { group: ["playwright", "playwright-core", "playwright/**", "playwright-core/**"], message: "desktop must not import Playwright; it lives in the agent process only.", ...NEVER },
+            { group: ["@oab/agent-core", "@oab/agent-core/**"], message: "desktop must not import agent-core code; talk to the agent process over the MessagePort (type-only imports are allowed).", ...TYPES_ONLY },
+          ],
+        },
+      ],
+    },
+  },
+);

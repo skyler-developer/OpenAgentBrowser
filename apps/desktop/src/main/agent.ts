@@ -93,7 +93,7 @@ export class AgentProcess {
     if (msg.type === "tabs.request") this.pushTabs();
     else if (msg.type === "event" && msg.event) {
       this.options.onEvent(msg.event);
-      if (msg.event.kind === "done" || msg.event.kind === "error") {
+      if (msg.event.kind === "done" || msg.event.kind === "error" || msg.event.kind === "cancelled") {
         this.setState("idle");
         if (this.cancelTimer) clearTimeout(this.cancelTimer);
       }

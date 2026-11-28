@@ -1,10 +1,10 @@
 // Shell main process: opens the window, owns tabs, exposes tab and agent operations over IPC, and
 // turns on loopback-only remote debugging so the agent process can drive tabs over CDP.
 
-import { BrowserWindow, app, ipcMain } from "electron";
+import { BrowserWindow, app, ipcMain, shell } from "electron";
 import http from "node:http";
 import { existsSync, mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import { IPC, type AgentMode, type AgentState, type TabSummary } from "../shared/ipc";
 import { HOME_URL, TabManager } from "./tabs";
 import { AgentProcess } from "./agent";
@@ -89,6 +89,13 @@ async function main(): Promise<void> {
   ipcMain.handle(IPC.AGENT_STATE, () => agent?.currentState() ?? "stopped");
   ipcMain.handle(IPC.AGENT_MODE, () => agent?.currentMode() ?? "chat");
   ipcMain.handle(IPC.AGENT_SET_MODE, (_event, mode: AgentMode) => agent?.setMode(mode));
+  // Only files inside the deliverables directory can be revealed from the panel.
+  ipcMain.handle(IPC.AGENT_REVEAL, (_event, requested: string) => {
+    const target = resolve(workspaceDir, requested);
+    const rel = relative(workspaceDir, target);
+    if (rel.startsWith("..") || isAbsolute(rel)) throw new Error("refusing to reveal a path outside the deliverables directory");
+    shell.showItemInFolder(target);
+  });
   ipcMain.handle(IPC.AGENT_PROMPT, (_event, text: string) => {
     if (!agent) throw new Error("DEEPSEEK_API_KEY is not set");
     agent.prompt(text);

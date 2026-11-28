@@ -14,6 +14,8 @@
   },
   "dependencies": {
     "@earendil-works/pi-coding-agent": "1.7.0",
-    "@oab/browser-adapter": "workspace:*"
+    "@oab/browser-adapter": "workspace:*",
+    "docx": "9.16.2",
+    "exceljs": "4.4.0"
   }
 }

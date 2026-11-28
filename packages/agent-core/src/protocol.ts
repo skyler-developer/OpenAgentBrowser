@@ -44,7 +44,11 @@ export type AgentEvent =
   | { kind: "message"; text: string }
   /** A terminal action was withheld: the user must finish it themselves before asking the agent to continue. */
   | { kind: "handoff"; callId: string; category: TerminalCategory; reason: string }
+  /** A file was produced for the user. */
+  | { kind: "file"; path: string }
   | { kind: "done"; id: number; text: string }
+  /** The user stopped this task before it finished. */
+  | { kind: "cancelled"; id: number }
   | { kind: "error"; id: number | null; message: string };
 
 export type AgentToHost =

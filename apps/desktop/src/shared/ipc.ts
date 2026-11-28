@@ -38,6 +38,8 @@ export interface AgentApi {
   onEvent(listener: (event: AgentEvent) => void): () => void;
   onState(listener: (state: AgentState) => void): () => void;
   onMode(listener: (mode: AgentMode) => void): () => void;
+  /** Reveals a produced file in the system file manager. */
+  reveal(path: string): Promise<void>;
 }
 
 export const IPC = {
@@ -58,4 +60,5 @@ export const IPC = {
   AGENT_EVENT: "agent:event",
   AGENT_STATE_CHANGED: "agent:state-changed",
   AGENT_MODE_CHANGED: "agent:mode-changed",
+  AGENT_REVEAL: "agent:reveal",
 } as const;

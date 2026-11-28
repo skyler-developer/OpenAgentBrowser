@@ -6,7 +6,7 @@
 
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { createCodemodeExtension, type AgentSession } from "@earendil-works/pi-coding-agent";
 import { BrowserAdapter } from "@oab/browser-adapter";
 import {
@@ -14,9 +14,11 @@ import {
   CHAT_PROMPT,
   CHAT_TOOL_NAMES,
   COMPUTER_TOOL_NAMES,
+  DELIVERABLE_TOOL_NAMES,
   LOCAL_PROMPT,
   createBrowserAgentSession,
   createBrowserTools,
+  createDeliverableTools,
   createTerminalActionGate,
 } from "./index.js";
 import type { AgentMode, AgentToHost, HostToAgent } from "./protocol.js";
@@ -55,6 +57,7 @@ async function run(port: PortLike, debuggingPort: number, provider: string, apiK
 
   // The shell pushes the tab registry on every change; a tool that needs it can also ask for a fresh copy.
   let tabsArrived: (() => void) | null = null;
+  let cancelRequested = false;
   const requestTabs = () =>
     new Promise<void>((resolve) => {
       tabsArrived = resolve;
@@ -63,6 +66,7 @@ async function run(port: PortLike, debuggingPort: number, provider: string, apiK
 
   const sessionStarts = new Map<string, number>();
   const sessions = new Map<AgentMode, Promise<AgentSession>>();
+  const reportFile = (requested: string) => send({ type: "event", event: { kind: "file", path: resolve(workspaceDir, requested) } });
 
   // One session per mode: the tool set and the system prompt differ, and each keeps its own memory.
   function sessionFor(mode: AgentMode): Promise<AgentSession> {
@@ -75,9 +79,17 @@ async function run(port: PortLike, debuggingPort: number, provider: string, apiK
       systemPrompt: mode === "local" ? LOCAL_PROMPT : CHAT_PROMPT,
       extensions:
         mode === "local"
-          ? [createBrowserTools({ adapter, refreshTabs: requestTabs }), createTerminalActionGate({ adapter, onHandoff: (info) => send({ type: "event", event: { kind: "handoff", callId: "", ...info } }) }), createCodemodeExtension({ mode: "on" })]
+          ? [
+              createBrowserTools({ adapter, refreshTabs: requestTabs }),
+              createDeliverableTools({ workspaceDir, onFile: (path) => send({ type: "event", event: { kind: "file", path } }) }),
+              createTerminalActionGate({
+                adapter,
+                onHandoff: (info) => send({ type: "event", event: { kind: "handoff", callId: "", ...info } }),
+              }),
+              createCodemodeExtension({ mode: "on" }),
+            ]
           : [createBrowserTools({ adapter, refreshTabs: requestTabs })],
-      tools: mode === "local" ? [...BROWSER_TOOL_NAMES, ...COMPUTER_TOOL_NAMES, "codemode"] : [...CHAT_TOOL_NAMES],
+      tools: mode === "local" ? [...BROWSER_TOOL_NAMES, ...COMPUTER_TOOL_NAMES, ...DELIVERABLE_TOOL_NAMES, "codemode"] : [...CHAT_TOOL_NAMES],
     }).then((session) => {
       session.subscribe((event) => {
         const e = event as { type: string; toolCallId?: string; toolName?: string; args?: unknown; isError?: boolean; message?: { role?: string; content?: unknown } };
@@ -90,6 +102,8 @@ async function run(port: PortLike, debuggingPort: number, provider: string, apiK
             type: "event",
             event: { kind: "tool", phase: "end", callId: e.toolCallId, tool: e.toolName, isError: Boolean(e.isError), durationMs: started ? Date.now() - started : undefined },
           });
+          // pi's built-in write tool is how markdown and HTML deliverables get produced.
+          if (e.toolName === "write" && !e.isError && typeof (e.args as { path?: unknown } | undefined)?.path === "string") reportFile((e.args as { path: string }).path);
         } else if (e.type === "message_end" && e.message?.role === "assistant") {
           const text = (e.message.content as { type: string; text?: string }[] | undefined)
             ?.filter((c) => c.type === "text")
@@ -111,13 +125,16 @@ async function run(port: PortLike, debuggingPort: number, provider: string, apiK
       tabsArrived?.();
       tabsArrived = null;
     } else if (msg.type === "cancel") {
+      cancelRequested = true;
       for (const [mode, pending] of sessions) void pending.then((s) => s.abort(), () => sessions.delete(mode));
     } else if (msg.type === "prompt") {
       void (async () => {
+        cancelRequested = false;
         try {
           const s = await sessionFor(msg.mode);
           await s.prompt(msg.text);
-          send({ type: "event", event: { kind: "done", id: msg.id, text: (s.getLastAssistantText() ?? "").trim() } });
+          if (cancelRequested) send({ type: "event", event: { kind: "cancelled", id: msg.id } });
+          else send({ type: "event", event: { kind: "done", id: msg.id, text: (s.getLastAssistantText() ?? "").trim() } });
         } catch (error) {
           send({ type: "event", event: { kind: "error", id: msg.id, message: String((error as Error)?.message ?? error) } });
         }

@@ -40,6 +40,7 @@ const agent: AgentApi = {
     ipcRenderer.on(IPC.AGENT_MODE_CHANGED, handler);
     return () => ipcRenderer.removeListener(IPC.AGENT_MODE_CHANGED, handler);
   },
+  reveal: (path) => ipcRenderer.invoke(IPC.AGENT_REVEAL, path),
 };
 
 contextBridge.exposeInMainWorld("oab", { tabs, agent });

@@ -17,6 +17,7 @@ packages/agent-core/     Agent core on the pi SDK. No Electron, no Playwright.
   src/browser-tools.ts   Browser tools as a pi extension, mirroring Playwright's page API (BROWSER_TOOL_NAMES)
   src/permission-gate.ts Minimal URL-allowlist policy on the tool_call event (unused; kept as a verified example)
   src/terminal-gate.ts  The terminal-action gate (ADR 0006): login, password, payment, captcha, destructive commands
+  src/deliverables.ts    create_docx / create_xlsx tools, written under the deliverables directory only
   src/prompt.ts          Personas per mode: CHAT_PROMPT (read and browse), LOCAL_PROMPT (act)
   src/protocol.ts        MessagePort message shapes between shell and agent (types only)
   src/worker.ts          Utility-process entry: owns the BrowserAdapter and the pi session
@@ -106,12 +107,26 @@ Every tool takes an optional `tab` id (defaults to the active tab). Tool calls m
 - The local session's `cwd` is the deliverables directory (`~/Downloads/OpenAgentBrowser`), which is also where pi's bash and file tools operate.
 - `createTerminalActionGate` is registered only in the local session. It withholds login submissions, password fields, payment / order buttons, captcha pages and a fixed list of destructive shell commands, emits a `handoff` event, and the model tells the user what to do. Matching is by command text, URL fragments and DOM facts of the target element; no model judgement is involved.
 
+## Deliverables
+
+| File kind | Tool | Written to |
+|---|---|---|
+| `.docx` | `create_docx` (title, headings, paragraphs, bullets, tables) | deliverables directory |
+| `.xlsx` | `create_xlsx` (one sheet, header row, data rows) | deliverables directory |
+| `.md`, `.html`, anything else | pi's built-in `write` | working directory = deliverables directory |
+
+Every produced file is reported as a `file` event and shown as a card with "在 Finder 中显示"; the shell only reveals paths inside the deliverables directory.
+
+## Task outcome line
+
+Each prompt ends with one summary line in the panel: outcome (`完成` / `已停止` / `失败`), elapsed time, number of tool calls, number of files produced. A task the user stopped reports `cancelled`, not `done`.
+
 ## Shell <-> agent protocol
 
 `packages/agent-core/src/protocol.ts`. The main process forks `@oab/agent-core/worker` (resolved by path, never imported), hands it a `MessagePort`, and then:
 
 - shell -> agent: `init` (debugging port, provider, key, workspace dir), `tabs` (registry with target ids, pushed on every change and on request), `prompt` (with `mode`), `cancel`
-- agent -> shell: `ready`, `tabs.request`, `event` (`tool` start/end, assistant `message`, `handoff`, `done`, `error`)
+- agent -> shell: `ready`, `tabs.request`, `event` (`tool` start/end, assistant `message`, `handoff`, `file`, `done`, `cancelled`, `error`)
 
 Stop is two-step: `cancel` asks the session to abort; if it has not finished within 2 s the shell kills the process. The next prompt starts a fresh one.
 

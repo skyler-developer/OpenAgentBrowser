@@ -3,13 +3,25 @@ import type { AgentEvent, AgentMode, AgentState, TabSummary } from "../../shared
 
 interface Entry {
   key: number;
-  kind: "user" | "agent" | "tool" | "handoff" | "mode";
+  kind: "user" | "agent" | "tool" | "handoff" | "mode" | "file" | "result";
   text: string;
   running?: boolean;
   error?: boolean;
+  /** For file entries: the path to reveal. */
+  path?: string;
 }
 
 const MODE_LABEL: Record<AgentMode, string> = { chat: "对话", local: "本机" };
+
+const OUTCOME_LABEL = { done: "完成", cancelled: "已停止", failed: "失败" } as const;
+
+// One summary line per task: outcome, elapsed time, tool calls, files produced.
+function outcomeLine(outcome: keyof typeof OUTCOME_LABEL, task: { startedAt: number; tools: number; files: number }): string {
+  const seconds = ((Date.now() - task.startedAt) / 1000).toFixed(1);
+  const parts = [`${seconds}s`, `${task.tools} 次工具调用`];
+  if (task.files) parts.push(`${task.files} 个文件`);
+  return `${OUTCOME_LABEL[outcome]} · ${parts.join(" · ")}`;
+}
 
 // The agent sidebar: task input, conversation, tool-call stream, stop button.
 export function AgentPanel({ activeTab }: { activeTab?: TabSummary }) {
@@ -20,6 +32,8 @@ export function AgentPanel({ activeTab }: { activeTab?: TabSummary }) {
   const key = useRef(0);
   const pendingStarts = useRef(new Map<string, number>());
   const listRef = useRef<HTMLDivElement>(null);
+  // Per-task counters for the result line.
+  const task = useRef({ startedAt: 0, tools: 0, files: 0 });
 
   useEffect(() => {
     void window.oab.agent.state().then(setState);
@@ -30,7 +44,11 @@ export function AgentPanel({ activeTab }: { activeTab?: TabSummary }) {
       const next: Entry[] = [];
       if (event.kind === "handoff") {
         next.push({ key: ++key.current, kind: "handoff", text: `${event.reason} 请你亲手完成这一步，然后告诉 Agent 继续。` });
+      } else if (event.kind === "file") {
+        task.current.files += 1;
+        next.push({ key: ++key.current, kind: "file", text: event.path.split("/").pop() ?? event.path, path: event.path });
       } else if (event.kind === "tool") {
+        if (event.phase === "start") task.current.tools += 1;
         const label = `${event.tool}${event.input ? ` ${event.input}` : ""}`;
         if (event.phase === "start") {
           const entryKey = ++key.current;
@@ -51,6 +69,11 @@ export function AgentPanel({ activeTab }: { activeTab?: TabSummary }) {
         next.push({ key: ++key.current, kind: "agent", text: event.text.trim() });
       } else if (event.kind === "error") {
         next.push({ key: ++key.current, kind: "agent", text: event.message, error: true });
+        next.push({ key: ++key.current, kind: "result", text: outcomeLine("failed", task.current), error: true });
+      } else if (event.kind === "done") {
+        next.push({ key: ++key.current, kind: "result", text: outcomeLine("done", task.current) });
+      } else if (event.kind === "cancelled") {
+        next.push({ key: ++key.current, kind: "result", text: outcomeLine("cancelled", task.current) });
       }
       if (next.length) setEntries((current) => [...current, ...next]);
     });
@@ -78,6 +101,7 @@ export function AgentPanel({ activeTab }: { activeTab?: TabSummary }) {
     if (!text || running) return;
     setEntries((current) => [...current, { key: ++key.current, kind: "user", text }]);
     setInput("");
+    task.current = { startedAt: Date.now(), tools: 0, files: 0 };
     void window.oab.agent.prompt(text);
   };
 
@@ -94,7 +118,15 @@ export function AgentPanel({ activeTab }: { activeTab?: TabSummary }) {
           <div key={entry.key} className={`entry ${entry.kind} ${entry.error ? "error" : ""} ${entry.running ? "running" : ""}`}>
             {entry.kind === "tool" ? <span className="tool-dot">⚙</span> : null}
             {entry.kind === "handoff" ? <span className="tool-dot">✋</span> : null}
-            <span>{entry.text}</span>
+            {entry.kind === "file" ? (
+              <button className="file-card" title={entry.path} onClick={() => void window.oab.agent.reveal(entry.path ?? "")}>
+                <span className="tool-dot">📄</span>
+                <span className="file-name">{entry.text}</span>
+                <span className="file-action">在 Finder 中显示</span>
+              </button>
+            ) : (
+              <span>{entry.text}</span>
+            )}
           </div>
         ))}
       </div>

@@ -6,3 +6,6 @@ packages:
 # protobufjs@7.6.6：postinstall 只读取依赖方 package.json 并打印版本前缀警告，无必要，不放行。
 allowBuilds:
   protobufjs: false
+
+minimumReleaseAgeExclude:
+  - docx@9.16.2

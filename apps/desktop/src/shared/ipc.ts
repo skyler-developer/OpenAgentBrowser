@@ -1,9 +1,9 @@
 // Shapes shared by the main process, the preload and the renderer (the shell's own IPC).
 // Agent event shapes come from the agent package as types only.
 
-import type { AgentEvent } from "@oab/agent-core";
+import type { AgentEvent, AgentMode } from "@oab/agent-core";
 
-export type { AgentEvent };
+export type { AgentEvent, AgentMode };
 
 export interface TabSummary {
   id: string;
@@ -31,10 +31,13 @@ export interface TabsApi {  list(): Promise<TabSummary[]>;
 
 export interface AgentApi {
   state(): Promise<AgentState>;
+  mode(): Promise<AgentMode>;
+  setMode(mode: AgentMode): Promise<void>;
   prompt(text: string): Promise<void>;
   cancel(): Promise<void>;
   onEvent(listener: (event: AgentEvent) => void): () => void;
   onState(listener: (state: AgentState) => void): () => void;
+  onMode(listener: (mode: AgentMode) => void): () => void;
 }
 
 export const IPC = {
@@ -48,8 +51,11 @@ export const IPC = {
   TABS_RELOAD: "tabs:reload",
   TABS_CHANGED: "tabs:changed",
   AGENT_STATE: "agent:state",
+  AGENT_MODE: "agent:mode",
+  AGENT_SET_MODE: "agent:set-mode",
   AGENT_PROMPT: "agent:prompt",
   AGENT_CANCEL: "agent:cancel",
   AGENT_EVENT: "agent:event",
   AGENT_STATE_CHANGED: "agent:state-changed",
+  AGENT_MODE_CHANGED: "agent:mode-changed",
 } as const;

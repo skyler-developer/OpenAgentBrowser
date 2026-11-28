@@ -1,7 +1,7 @@
 // Preload: exposes the shell's tab and agent operations to the renderer through contextBridge.
 
 import { contextBridge, ipcRenderer } from "electron";
-import { IPC, type AgentApi, type AgentEvent, type AgentState, type TabsApi } from "../shared/ipc";
+import { IPC, type AgentApi, type AgentEvent, type AgentMode, type AgentState, type TabsApi } from "../shared/ipc";
 
 const tabs: TabsApi = {
   list: () => ipcRenderer.invoke(IPC.TABS_LIST),
@@ -21,6 +21,8 @@ const tabs: TabsApi = {
 
 const agent: AgentApi = {
   state: () => ipcRenderer.invoke(IPC.AGENT_STATE),
+  mode: () => ipcRenderer.invoke(IPC.AGENT_MODE),
+  setMode: (mode) => ipcRenderer.invoke(IPC.AGENT_SET_MODE, mode),
   prompt: (text) => ipcRenderer.invoke(IPC.AGENT_PROMPT, text),
   cancel: () => ipcRenderer.invoke(IPC.AGENT_CANCEL),
   onEvent(listener) {
@@ -32,6 +34,11 @@ const agent: AgentApi = {
     const handler = (_event: unknown, state: AgentState) => listener(state);
     ipcRenderer.on(IPC.AGENT_STATE_CHANGED, handler);
     return () => ipcRenderer.removeListener(IPC.AGENT_STATE_CHANGED, handler);
+  },
+  onMode(listener) {
+    const handler = (_event: unknown, mode: AgentMode) => listener(mode);
+    ipcRenderer.on(IPC.AGENT_MODE_CHANGED, handler);
+    return () => ipcRenderer.removeListener(IPC.AGENT_MODE_CHANGED, handler);
   },
 };
 

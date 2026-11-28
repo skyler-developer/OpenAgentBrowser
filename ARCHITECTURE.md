@@ -15,8 +15,9 @@ apps/desktop/            Electron shell
 packages/agent-core/     Agent core on the pi SDK. No Electron, no Playwright.
   src/index.ts           createBrowserAgentSession: pi session with coding-agent defaults off
   src/browser-tools.ts   Browser tools as a pi extension, mirroring Playwright's page API (BROWSER_TOOL_NAMES)
-  src/permission-gate.ts Minimal policy on the tool_call event (not registered in the Demo: permissions are open)
-  src/prompt.ts          The agent's persona and guidance (SYSTEM_PROMPT)
+  src/permission-gate.ts Minimal URL-allowlist policy on the tool_call event (unused; kept as a verified example)
+  src/terminal-gate.ts  The terminal-action gate (ADR 0006): login, password, payment, captcha, destructive commands
+  src/prompt.ts          Personas per mode: CHAT_PROMPT (read and browse), LOCAL_PROMPT (act)
   src/protocol.ts        MessagePort message shapes between shell and agent (types only)
   src/worker.ts          Utility-process entry: owns the BrowserAdapter and the pi session
   verify/                Phase 1 script and the phase 4 utility-process agent worker
@@ -76,6 +77,7 @@ Registered by `packages/agent-core/src/browser-tools.ts`; names follow Playwrigh
 | Tool | Playwright equivalent |
 |---|---|
 | `list_tabs` | — (shell tab registry; call first) |
+| `page_click_link` | `locator(selector).click()`, anchors only (chat mode's way to follow links) |
 | `page_goto` | `page.goto(url)` |
 | `page_click` | `locator(selector).click()` |
 | `page_fill` | `locator(selector).fill(value)` |
@@ -92,18 +94,31 @@ Registered by `packages/agent-core/src/browser-tools.ts`; names follow Playwrigh
 
 Every tool takes an optional `tab` id (defaults to the active tab). Tool calls made from inside a codemode script are reported as ordinary tool executions, so the agent panel can show them.
 
+## Permission modes (ADR 0005 / 0006)
+
+| Mode | Tools | System prompt |
+|---|---|---|
+| `chat` (default) | `CHAT_TOOL_NAMES`: read, navigate, `page_click_link`, screenshot | `CHAT_PROMPT` |
+| `local` | every browser tool + pi's built-in `bash` / `read` / `write` / `edit` + `codemode` | `LOCAL_PROMPT` |
+
+- The mode is fixed when a prompt is sent (`AgentPrompt.mode`); the switch is disabled while a task runs.
+- Each mode has its own pi session (the prompt and tool set are fixed at session creation), so the modes keep separate memory.
+- The local session's `cwd` is the deliverables directory (`~/Downloads/OpenAgentBrowser`), which is also where pi's bash and file tools operate.
+- `createTerminalActionGate` is registered only in the local session. It withholds login submissions, password fields, payment / order buttons, captcha pages and a fixed list of destructive shell commands, emits a `handoff` event, and the model tells the user what to do. Matching is by command text, URL fragments and DOM facts of the target element; no model judgement is involved.
+
 ## Shell <-> agent protocol
 
 `packages/agent-core/src/protocol.ts`. The main process forks `@oab/agent-core/worker` (resolved by path, never imported), hands it a `MessagePort`, and then:
 
-- shell -> agent: `init` (debugging port, provider, key), `tabs` (registry with target ids, pushed on every change and on request), `prompt`, `cancel`
-- agent -> shell: `ready`, `tabs.request`, `event` (`tool` start/end, assistant `message`, `done`, `error`)
+- shell -> agent: `init` (debugging port, provider, key, workspace dir), `tabs` (registry with target ids, pushed on every change and on request), `prompt` (with `mode`), `cancel`
+- agent -> shell: `ready`, `tabs.request`, `event` (`tool` start/end, assistant `message`, `handoff`, `done`, `error`)
 
 Stop is two-step: `cancel` asks the session to abort; if it has not finished within 2 s the shell kills the process. The next prompt starts a fresh one.
 
 ## Demo-stage settings
 
-- Permissions are open: the permission gate is not registered (decided for the trial phase).
+- Permissions follow the two modes above; there is no per-action confirmation.
+- Deliverables go to `~/Downloads/OpenAgentBrowser/`; the shell creates it at startup and passes it to the agent.
 - Tabs use an in-memory session partition, so every launch starts with a clean login state. The partition is a `TabManager` option, so persistent, user-selectable sessions can be added later.
 - New tabs open Bing; the address bar turns non-URL input into a Bing search.
 - The model key is read from `DEEPSEEK_API_KEY`; in development the main process also loads the repo's `.env`.

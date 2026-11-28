@@ -3,7 +3,7 @@
 
 import { MessageChannelMain, utilityProcess, type UtilityProcess, type MessagePortMain } from "electron";
 import { createRequire } from "node:module";
-import type { AgentEvent } from "@oab/agent-core";
+import type { AgentEvent, AgentMode } from "@oab/agent-core";
 import type { AgentState } from "../shared/ipc";
 import type { TabManager } from "./tabs";
 
@@ -16,9 +16,12 @@ export interface AgentProcessOptions {
   debuggingPort: number;
   provider: string;
   apiKey: string;
+  /** Directory for deliverables; also the working directory of the local-mode tools. */
+  workspaceDir: string;
   tabs: TabManager;
   onEvent(event: AgentEvent): void;
   onState(state: AgentState): void;
+  onMode(mode: AgentMode): void;
 }
 
 export class AgentProcess {
@@ -27,6 +30,7 @@ export class AgentProcess {
   private state: AgentState = "stopped";
   private nextPromptId = 1;
   private cancelTimer: NodeJS.Timeout | null = null;
+  private mode: AgentMode = "chat";
 
   constructor(private readonly options: AgentProcessOptions) {
     options.tabs.onChange(() => this.pushTabs());
@@ -42,7 +46,10 @@ export class AgentProcess {
     child.on("exit", () => this.handleExit());
     port1.on("message", (event: Electron.MessageEvent) => this.handleMessage(event.data));
     port1.start();
-    child.postMessage({ type: "init", debuggingPort: this.options.debuggingPort, provider: this.options.provider, apiKey: this.options.apiKey }, [port2]);
+    child.postMessage(
+      { type: "init", debuggingPort: this.options.debuggingPort, provider: this.options.provider, apiKey: this.options.apiKey, workspaceDir: this.options.workspaceDir },
+      [port2],
+    );
     this.child = child;
     this.port = port1;
     this.setState("idle");
@@ -52,7 +59,18 @@ export class AgentProcess {
     if (!this.child || !this.port) this.start();
     this.pushTabs();
     this.setState("running");
-    this.port!.postMessage({ type: "prompt", id: this.nextPromptId++, text });
+    // The mode is fixed at the moment the prompt is sent (ADR 0005).
+    this.port!.postMessage({ type: "prompt", id: this.nextPromptId++, text, mode: this.mode });
+  }
+
+  currentMode(): AgentMode {
+    return this.mode;
+  }
+
+  setMode(mode: AgentMode): void {
+    if (this.state === "running") throw new Error("cannot switch mode while the agent is working");
+    this.mode = mode;
+    this.options.onMode(mode);
   }
 
   cancel(): void {

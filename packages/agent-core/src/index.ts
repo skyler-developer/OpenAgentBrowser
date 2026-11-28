@@ -15,10 +15,11 @@ import {
   type ExtensionFactory,
 } from "@earendil-works/pi-coding-agent";
 
-export { createBrowserTools, BROWSER_TOOL_NAMES, type BrowserToolsHost } from "./browser-tools.js";
+export { createBrowserTools, BROWSER_TOOL_NAMES, CHAT_TOOL_NAMES, COMPUTER_TOOL_NAMES, type BrowserToolsHost } from "./browser-tools.js";
 export { createPermissionGate, type NavigationPolicy } from "./permission-gate.js";
-export { SYSTEM_PROMPT } from "./prompt.js";
-export type { AgentEvent, AgentToHost, HostToAgent } from "./protocol.js";
+export { createTerminalActionGate } from "./terminal-gate.js";
+export { CHAT_PROMPT, LOCAL_PROMPT } from "./prompt.js";
+export type { AgentEvent, AgentMode, AgentToHost, HostToAgent, TerminalCategory } from "./protocol.js";
 export type { TabInfo } from "@oab/browser-adapter";
 
 export interface BrowserAgentSessionOptions {

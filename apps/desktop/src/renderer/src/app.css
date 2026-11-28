@@ -247,3 +247,52 @@ button {
 .stop {
   background: light-dark(#dc2626, #ef4444);
 }
+
+/* ---- permission modes (ADR 0005 / 0006) ---- */
+.badge-local {
+  padding: 2px 8px;
+  border-radius: 10px;
+  background: light-dark(#f59e0b, #b45309);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.agent.local .agent-head {
+  border-bottom-color: light-dark(#f59e0b, #b45309);
+}
+
+.entry.handoff {
+  background: light-dark(#fef3c7, #422006);
+  color: light-dark(#92400e, #fde68a);
+}
+
+.entry.mode {
+  align-self: center;
+  color: var(--muted);
+  font-size: 12px;
+  text-align: center;
+}
+
+.mode-switch {
+  display: flex;
+  padding: 8px 10px 10px;
+  border-top: 1px solid light-dark(#e4e4e7, #3f3f46);
+}
+
+.mode-switch button {
+  flex: 1;
+  height: 30px;
+  border-radius: 8px;
+  color: var(--muted);
+}
+
+.mode-switch button.on {
+  background: var(--panel);
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.mode-switch.disabled {
+  opacity: 0.5;
+}

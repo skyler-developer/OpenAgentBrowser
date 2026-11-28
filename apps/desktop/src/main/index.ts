@@ -3,9 +3,9 @@
 
 import { BrowserWindow, app, ipcMain } from "electron";
 import http from "node:http";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { IPC, type AgentState, type TabSummary } from "../shared/ipc";
+import { IPC, type AgentMode, type AgentState, type TabSummary } from "../shared/ipc";
 import { HOME_URL, TabManager } from "./tabs";
 import { AgentProcess } from "./agent";
 
@@ -71,17 +71,24 @@ async function main(): Promise<void> {
 
   // Agent IPC.
   const credentials = loadModelCredentials();
+  // Deliverables go to the user's Downloads folder, one sub-folder per task (decided for the Demo).
+  const workspaceDir = join(app.getPath("downloads"), "OpenAgentBrowser");
+  mkdirSync(workspaceDir, { recursive: true });
   const agent = credentials
     ? new AgentProcess({
         debuggingPort,
         ...credentials,
+        workspaceDir,
         tabs,
         onEvent: (event) => win.webContents.send(IPC.AGENT_EVENT, event),
         onState: (state: AgentState) => win.webContents.send(IPC.AGENT_STATE_CHANGED, state),
+        onMode: (mode: AgentMode) => win.webContents.send(IPC.AGENT_MODE_CHANGED, mode),
       })
     : null;
   if (!agent) console.error("[main] DEEPSEEK_API_KEY is not set; the agent panel will refuse prompts");
   ipcMain.handle(IPC.AGENT_STATE, () => agent?.currentState() ?? "stopped");
+  ipcMain.handle(IPC.AGENT_MODE, () => agent?.currentMode() ?? "chat");
+  ipcMain.handle(IPC.AGENT_SET_MODE, (_event, mode: AgentMode) => agent?.setMode(mode));
   ipcMain.handle(IPC.AGENT_PROMPT, (_event, text: string) => {
     if (!agent) throw new Error("DEEPSEEK_API_KEY is not set");
     agent.prompt(text);

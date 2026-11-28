@@ -2,15 +2,24 @@
 // imports Electron, it only uses the `process.parentPort` global that utility processes expose.
 //
 // Protocol: see ./protocol.ts. The process owns one BrowserAdapter (CDP connection to the shell) and
-// one pi session that persists across prompts, so the agent remembers the conversation.
+// one pi session per mode, each persisting across prompts so the agent remembers the conversation.
 
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createCodemodeExtension, type AgentSession } from "@earendil-works/pi-coding-agent";
 import { BrowserAdapter } from "@oab/browser-adapter";
-import { createBrowserAgentSession, createBrowserTools, BROWSER_TOOL_NAMES, SYSTEM_PROMPT } from "./index.js";
-import type { AgentToHost, HostToAgent } from "./protocol.js";
+import {
+  BROWSER_TOOL_NAMES,
+  CHAT_PROMPT,
+  CHAT_TOOL_NAMES,
+  COMPUTER_TOOL_NAMES,
+  LOCAL_PROMPT,
+  createBrowserAgentSession,
+  createBrowserTools,
+  createTerminalActionGate,
+} from "./index.js";
+import type { AgentMode, AgentToHost, HostToAgent } from "./protocol.js";
 
 /** The subset of Electron's MessagePortMain / parentPort that this worker relies on, declared structurally. */
 export interface PortLike {
@@ -34,14 +43,14 @@ export function startAgentWorker(parentPort: ParentPortLike): void {
     if (init.type !== "init") return;
     const port = event.ports[0];
     if (!port) return;
-    void run(port, init.debuggingPort, init.provider, init.apiKey);
+    void run(port, init.debuggingPort, init.provider, init.apiKey, init.workspaceDir);
   });
 }
 
-async function run(port: PortLike, debuggingPort: number, provider: string, apiKey: string): Promise<void> {
+async function run(port: PortLike, debuggingPort: number, provider: string, apiKey: string, workspaceDir: string): Promise<void> {
   const send = (message: AgentToHost) => port.postMessage(message);
   const agentDir = mkdtempSync(join(tmpdir(), "oab-agent-"));
-  const cwd = mkdtempSync(join(tmpdir(), "oab-cwd-"));
+  const chatDir = mkdtempSync(join(tmpdir(), "oab-chat-"));
   const adapter = await BrowserAdapter.connect({ debuggingPort });
 
   // The shell pushes the tab registry on every change; a tool that needs it can also ask for a fresh copy.
@@ -52,39 +61,47 @@ async function run(port: PortLike, debuggingPort: number, provider: string, apiK
       send({ type: "tabs.request" });
     });
 
-  let session: AgentSession | null = null;
   const sessionStarts = new Map<string, number>();
+  const sessions = new Map<AgentMode, Promise<AgentSession>>();
 
-  async function getSession(): Promise<AgentSession> {
-    if (session) return session;
-    session = await createBrowserAgentSession({
-      cwd,
+  // One session per mode: the tool set and the system prompt differ, and each keeps its own memory.
+  function sessionFor(mode: AgentMode): Promise<AgentSession> {
+    const existing = sessions.get(mode);
+    if (existing) return existing;
+    const created = createBrowserAgentSession({
+      cwd: mode === "local" ? workspaceDir : chatDir,
       agentDir,
       credentials: { provider, apiKey },
-      systemPrompt: SYSTEM_PROMPT,
-      extensions: [createBrowserTools({ adapter, refreshTabs: requestTabs }), createCodemodeExtension({ mode: "on" })],
-      tools: [...BROWSER_TOOL_NAMES, "codemode"],
+      systemPrompt: mode === "local" ? LOCAL_PROMPT : CHAT_PROMPT,
+      extensions:
+        mode === "local"
+          ? [createBrowserTools({ adapter, refreshTabs: requestTabs }), createTerminalActionGate({ adapter, onHandoff: (info) => send({ type: "event", event: { kind: "handoff", callId: "", ...info } }) }), createCodemodeExtension({ mode: "on" })]
+          : [createBrowserTools({ adapter, refreshTabs: requestTabs })],
+      tools: mode === "local" ? [...BROWSER_TOOL_NAMES, ...COMPUTER_TOOL_NAMES, "codemode"] : [...CHAT_TOOL_NAMES],
+    }).then((session) => {
+      session.subscribe((event) => {
+        const e = event as { type: string; toolCallId?: string; toolName?: string; args?: unknown; isError?: boolean; message?: { role?: string; content?: unknown } };
+        if (e.type === "tool_execution_start" && e.toolCallId && e.toolName) {
+          sessionStarts.set(e.toolCallId, Date.now());
+          send({ type: "event", event: { kind: "tool", phase: "start", callId: e.toolCallId, tool: e.toolName, input: summarise(e.args) } });
+        } else if (e.type === "tool_execution_end" && e.toolCallId && e.toolName) {
+          const started = sessionStarts.get(e.toolCallId);
+          send({
+            type: "event",
+            event: { kind: "tool", phase: "end", callId: e.toolCallId, tool: e.toolName, isError: Boolean(e.isError), durationMs: started ? Date.now() - started : undefined },
+          });
+        } else if (e.type === "message_end" && e.message?.role === "assistant") {
+          const text = (e.message.content as { type: string; text?: string }[] | undefined)
+            ?.filter((c) => c.type === "text")
+            .map((c) => c.text ?? "")
+            .join("");
+          if (text) send({ type: "event", event: { kind: "message", text } });
+        }
+      });
+      return session;
     });
-    session.subscribe((event) => {
-      const e = event as { type: string; toolCallId?: string; toolName?: string; args?: unknown; isError?: boolean; message?: { role?: string; content?: unknown } };
-      if (e.type === "tool_execution_start" && e.toolCallId && e.toolName) {
-        sessionStarts.set(e.toolCallId, Date.now());
-        send({ type: "event", event: { kind: "tool", phase: "start", callId: e.toolCallId, tool: e.toolName, input: summarise(e.args) } });
-      } else if (e.type === "tool_execution_end" && e.toolCallId && e.toolName) {
-        const started = sessionStarts.get(e.toolCallId);
-        send({
-          type: "event",
-          event: { kind: "tool", phase: "end", callId: e.toolCallId, tool: e.toolName, isError: Boolean(e.isError), durationMs: started ? Date.now() - started : undefined },
-        });
-      } else if (e.type === "message_end" && e.message?.role === "assistant") {
-        const text = (e.message.content as { type: string; text?: string }[] | undefined)
-          ?.filter((c) => c.type === "text")
-          .map((c) => c.text ?? "")
-          .join("");
-        if (text) send({ type: "event", event: { kind: "message", text } });
-      }
-    });
-    return session;
+    sessions.set(mode, created);
+    return created;
   }
 
   port.on("message", (event: { data: unknown }) => {
@@ -94,11 +111,11 @@ async function run(port: PortLike, debuggingPort: number, provider: string, apiK
       tabsArrived?.();
       tabsArrived = null;
     } else if (msg.type === "cancel") {
-      void session?.abort();
+      for (const [mode, pending] of sessions) void pending.then((s) => s.abort(), () => sessions.delete(mode));
     } else if (msg.type === "prompt") {
       void (async () => {
         try {
-          const s = await getSession();
+          const s = await sessionFor(msg.mode);
           await s.prompt(msg.text);
           send({ type: "event", event: { kind: "done", id: msg.id, text: (s.getLastAssistantText() ?? "").trim() } });
         } catch (error) {

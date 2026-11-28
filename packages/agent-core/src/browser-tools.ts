@@ -6,11 +6,12 @@
 import type { BrowserAdapter } from "@oab/browser-adapter";
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
 
-/** Every browser tool, by name. The host uses this as the active-tool allowlist. */
+/** Every browser tool that acts on a page (local mode). The host uses this as the active-tool allowlist. */
 export const BROWSER_TOOL_NAMES = [
   "list_tabs",
   "page_goto",
   "page_click",
+  "page_click_link",
   "page_fill",
   "page_type",
   "page_press",
@@ -23,6 +24,12 @@ export const BROWSER_TOOL_NAMES = [
   "page_screenshot",
   "page_evaluate",
 ] as const;
+
+/** Read-and-browse tools for chat mode (ADR 0005): reading, navigating, following links. */
+export const CHAT_TOOL_NAMES = ["list_tabs", "page_goto", "page_click_link", "page_scroll_into_view", "page_inner_text", "page_read", "page_wait_for", "page_screenshot", "page_evaluate"] as const;
+
+/** pi's built-in computer tools, enabled only in local mode. */
+export const COMPUTER_TOOL_NAMES = ["bash", "read", "write", "edit"] as const;
 
 export interface BrowserToolsHost {
   /** The adapter that owns the CDP connection to the shell. */
@@ -75,6 +82,21 @@ export function createBrowserTools(host: BrowserToolsHost): ExtensionFactory {
         const page = await resolvePage(host, input.tab);
         await page.goto(input.url, { waitUntil: "load" });
         return text(`navigated to ${page.url()}`);
+      },
+    });
+
+    pi.registerTool({
+      name: "page_click_link",
+      label: "Click link",
+      description: "Follows a link: clicks the anchor (or an element inside one) selected by the CSS selector, like locator(selector).click(). Fails if the target is not a link; use it to open search results and pages.",
+      parameters: schema({ selector: { type: "string", description: "CSS selector of an anchor." }, tab: TAB_PARAM }, ["selector"]),
+      async execute(_id, input: { selector: string; tab?: string }) {
+        const page = await resolvePage(host, input.tab);
+        const locator = page.locator(input.selector).first();
+        const href = await locator.evaluate((element) => (element.closest("a[href]") ? element.closest("a[href]")!.getAttribute("href") : null));
+        if (!href) throw new Error(`${input.selector} is not inside a link; page_click_link only follows anchors`);
+        await locator.click();
+        return text(`followed link ${href}`);
       },
     });
 

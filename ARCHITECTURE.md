@@ -70,7 +70,8 @@ Run from the repository root with Node 24 (`.nvmrc`) and the pnpm version pinned
 | `pnpm verify:pi` | Phase 1 check: pi embedded with defaults off, against a real model (needs `DEEPSEEK_API_KEY` in `.env`) |
 | `pnpm verify:cdp` | Phase 2 check: Playwright over CDP from a utility process (opens a window briefly) |
 | `pnpm verify:agent` | Phase 4 check: a real model driving tabs from a utility process — observe-act, a codemode script filling 20 rows, and the permission gate (needs `DEEPSEEK_API_KEY` in `.env`) |
-| `pnpm verify:bench [--repeat N] [--only a,b] [--json file]` | Capability benchmark against the running shell (`pnpm dev` first): 3 M0 tasks plus 9 complex-page tasks (nested iframes, virtualised list, canvas terminal). Reads the shell's debug port from its user-data directory |
+| `pnpm verify:bench [--repeat N] [--only a,b] [--json file]` | Capability benchmark against the running shell (`pnpm dev` first): 3 M0 tasks, 9 complex-page tasks (nested iframes, virtualised list, canvas terminal), a 400-row table export, cross-origin iframes (read + the terminal-action gate) and the Stop fallback. Reads the shell's debug port from its user-data directory |
+| `node packages/agent-core/verify/cross-gate.mjs <debugPort>` | Terminal-action gate inside a genuinely cross-origin (http page inside a file page) iframe, driven without a model |
 
 ## Browser tools
 
@@ -112,6 +113,7 @@ Complex pages: virtualised lists render only rows near the viewport, so the agen
 - Each mode has its own pi session (the prompt and tool set are fixed at session creation), so the modes keep separate memory.
 - The local session's `cwd` is the deliverables directory (`~/Downloads/OpenAgentBrowser`), which is also where pi's bash and file tools operate.
 - `createTerminalActionGate` is registered only in the local session. It withholds login submissions, password fields, payment / order buttons, captcha pages and a fixed list of destructive shell commands, emits a `handoff` event, and the model tells the user what to do. Matching is by command text, URL fragments and DOM facts of the target element; no model judgement is involved. In a login form only the password field and the submit control are withheld.
+- `createSiteBlocklist` is registered in both sessions: any tool call whose `url` argument points at a host in the user's "AI 不可访问的网站" list (suffix match, subdomains included) is refused and reported as a `blocked` event.
 
 ## Deliverables
 
@@ -125,24 +127,35 @@ Every produced file is reported as a `file` event and shown as a card with "在 
 
 ## Task outcome line
 
-Each prompt ends with one summary line in the panel: outcome (`完成` / `已停止` / `失败`), elapsed time, number of tool calls, number of files produced. A task the user stopped reports `cancelled`, not `done`.
+Each prompt ends with one summary line in the panel: outcome (`完成` / `已停止` / `失败`), elapsed time, number of tool calls, number of files produced. A task the user stopped reports `cancelled`, not `done`. A failed model call (bad key, unknown model id, network) is reported as `失败` with the provider's message; the factory never substitutes another model for an unknown id.
 
 ## Shell <-> agent protocol
 
 `packages/agent-core/src/protocol.ts`. The main process forks `@oab/agent-core/worker` (resolved by path, never imported), hands it a `MessagePort`, and then:
 
-- shell -> agent: `init` (debugging port, provider, key, workspace dir), `tabs` (registry with target ids, pushed on every change and on request), `prompt` (with `mode`), `cancel`
-- agent -> shell: `ready`, `tabs.request`, `event` (`tool` start/end, assistant `message`, `handoff`, `file`, `done`, `cancelled`, `error`)
+- shell -> agent: `init` (debugging port, settings, agent directory), `settings` (on every change; drops open conversations), `tabs` (registry with target ids, pushed on every change and on request), `prompt` (with `mode` and an optional `resume` session file), `reset`, `cancel`
+- agent -> shell: `ready`, `tabs.request`, `event` (`tool` start/end, assistant `message`, `handoff`, `blocked`, `file`, `session` (the conversation file, so the task record can point back to it), `done`, `cancelled`, `error`)
 
-Stop is two-step: `cancel` asks the session to abort; if it has not finished within 2 s the shell kills the process. The next prompt starts a fresh one.
+Stop is two-step: `cancel` asks the session to abort; if it has not finished within 2 s the shell kills the process. The next prompt starts a fresh one. Verified with the process frozen: the panel reports `失败 · agent process stopped` about 4 s after Stop and the next prompt works.
 
-## Demo-stage settings
+## User data and settings
 
-- Permissions follow the two modes above; there is no per-action confirmation.
-- Deliverables go to `~/Downloads/OpenAgentBrowser/`; the shell creates it at startup and passes it to the agent.
-- Tabs use an in-memory session partition, so every launch starts with a clean login state. The partition is a `TabManager` option, so persistent, user-selectable sessions can be added later.
+Everything lives under Electron's `userData` (`~/Library/Application Support/@oab/desktop` on macOS):
+
+| Path | What | Cleared by |
+|---|---|---|
+| `settings.json` | provider / model, default mode, deliverables directory, blocked sites | — |
+| `secrets.json` | the API key, encrypted with Electron `safeStorage` (OS keychain); never sent to the renderer | 保存新 Key |
+| `Partitions/oab-main` | the persistent browser profile (logins, storage, cache); temporary windows use in-memory `oab-temp-*` partitions | 设置 → 清除浏览数据 |
+| `tasks/<id>/task.json` + `task.jsonl` | one record per task: the prompt, mode, outcome, conversation file, and every agent event as a JSON line; newest 500 kept | — |
+| `agent/sessions/<mode>/*.jsonl` | pi conversation files, one current conversation per mode | 「新对话」 drops the open one; files stay |
+
+- The settings page is a renderer view (`SettingsPage`) that covers the page area; the shell hides the `WebContentsView`s meanwhile (`shell.setPageHidden`).
+- History drawer: list → detail → 「继续对话」, which sends the next prompt with `resume` = that task's conversation file; the agent is told that page state may have changed and should call `list_tabs` first.
+- If `safeStorage` is unavailable the key is not stored and the page says so; `DEEPSEEK_API_KEY` from the environment (or the repo's `.env` in development) is the fallback.
+- The app takes Electron's single-instance lock: a second launch on the same profile quits immediately (two instances would fight over the profile's databases).
 - New tabs open Bing; the address bar turns non-URL input into a Bing search.
-- The model key is read from `DEEPSEEK_API_KEY`; in development the main process also loads the repo's `.env`.
+- Deliverables go to the configured directory (default `~/Downloads/OpenAgentBrowser/`), which is also the local-mode working directory.
 
 ## Build outputs and resolution
 

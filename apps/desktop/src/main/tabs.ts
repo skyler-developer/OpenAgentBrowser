@@ -26,6 +26,7 @@ export class TabManager {
   private activeId: string | null = null;
   private seq = 0;
   private readonly listeners = new Set<() => void>();
+  private hidden = false;
 
   constructor(private readonly options: TabManagerOptions) {}
 
@@ -52,7 +53,7 @@ export class TabManager {
 
   activate(id: string | null): void {
     this.activeId = id;
-    for (const [tabId, tab] of this.tabs) tab.view.setVisible(tabId === id);
+    for (const [tabId, tab] of this.tabs) tab.view.setVisible(!this.hidden && tabId === id);
     this.notify();
   }
 
@@ -96,6 +97,12 @@ export class TabManager {
   layout(): void {
     const bounds = this.options.bounds();
     for (const tab of this.tabs.values()) tab.view.setBounds(bounds);
+  }
+
+  /** Shows or hides the page area (hidden while the settings page covers it). */
+  setHidden(hidden: boolean): void {
+    this.hidden = hidden;
+    for (const [tabId, tab] of this.tabs) tab.view.setVisible(!hidden && tabId === this.activeId);
   }
 
   onChange(listener: () => void): () => void {

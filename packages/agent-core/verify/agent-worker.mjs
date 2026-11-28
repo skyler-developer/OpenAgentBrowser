@@ -83,7 +83,8 @@ async function run({ debuggingPort }, rpc, port) {
   const session = await createBrowserAgentSession({
     cwd,
     agentDir,
-    credentials: { provider: "deepseek", apiKey: process.env.DEEPSEEK_API_KEY },
+    provider: { id: "deepseek", name: "DeepSeek", model: "deepseek-flash" },
+    apiKey: process.env.DEEPSEEK_API_KEY,
     systemPrompt: SYSTEM_PROMPT,
     extensions: [
       createBrowserTools({ adapter, refreshTabs }),

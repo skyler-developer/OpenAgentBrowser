@@ -1,7 +1,13 @@
-// Preload: exposes the shell's tab and agent operations to the renderer through contextBridge.
+// Preload: exposes the shell's operations to the renderer through contextBridge.
 
 import { contextBridge, ipcRenderer } from "electron";
-import { IPC, type AgentApi, type AgentEvent, type AgentMode, type AgentState, type TabsApi } from "../shared/ipc";
+import { IPC, type AgentApi, type AgentEvent, type AgentMode, type AgentState, type HistoryApi, type SettingsApi, type ShellApi, type TabsApi } from "../shared/ipc";
+
+function on<T>(channel: string, listener: (value: T) => void): () => void {
+  const handler = (_event: unknown, value: T) => listener(value);
+  ipcRenderer.on(channel, handler);
+  return () => ipcRenderer.removeListener(channel, handler);
+}
 
 const tabs: TabsApi = {
   list: () => ipcRenderer.invoke(IPC.TABS_LIST),
@@ -12,35 +18,38 @@ const tabs: TabsApi = {
   back: () => ipcRenderer.invoke(IPC.TABS_BACK),
   forward: () => ipcRenderer.invoke(IPC.TABS_FORWARD),
   reload: () => ipcRenderer.invoke(IPC.TABS_RELOAD),
-  onChanged(listener) {
-    const handler = (_event: unknown, list: Parameters<typeof listener>[0]) => listener(list);
-    ipcRenderer.on(IPC.TABS_CHANGED, handler);
-    return () => ipcRenderer.removeListener(IPC.TABS_CHANGED, handler);
-  },
+  onChanged: (listener) => on(IPC.TABS_CHANGED, listener),
 };
 
 const agent: AgentApi = {
   state: () => ipcRenderer.invoke(IPC.AGENT_STATE),
   mode: () => ipcRenderer.invoke(IPC.AGENT_MODE),
   setMode: (mode) => ipcRenderer.invoke(IPC.AGENT_SET_MODE, mode),
-  prompt: (text) => ipcRenderer.invoke(IPC.AGENT_PROMPT, text),
+  prompt: (text, resume) => ipcRenderer.invoke(IPC.AGENT_PROMPT, text, resume),
+  reset: () => ipcRenderer.invoke(IPC.AGENT_RESET),
   cancel: () => ipcRenderer.invoke(IPC.AGENT_CANCEL),
-  onEvent(listener) {
-    const handler = (_event: unknown, event: AgentEvent) => listener(event);
-    ipcRenderer.on(IPC.AGENT_EVENT, handler);
-    return () => ipcRenderer.removeListener(IPC.AGENT_EVENT, handler);
-  },
-  onState(listener) {
-    const handler = (_event: unknown, state: AgentState) => listener(state);
-    ipcRenderer.on(IPC.AGENT_STATE_CHANGED, handler);
-    return () => ipcRenderer.removeListener(IPC.AGENT_STATE_CHANGED, handler);
-  },
-  onMode(listener) {
-    const handler = (_event: unknown, mode: AgentMode) => listener(mode);
-    ipcRenderer.on(IPC.AGENT_MODE_CHANGED, handler);
-    return () => ipcRenderer.removeListener(IPC.AGENT_MODE_CHANGED, handler);
-  },
+  onEvent: (listener) => on<AgentEvent>(IPC.AGENT_EVENT, listener),
+  onState: (listener) => on<AgentState>(IPC.AGENT_STATE_CHANGED, listener),
+  onMode: (listener) => on<AgentMode>(IPC.AGENT_MODE_CHANGED, listener),
   reveal: (path) => ipcRenderer.invoke(IPC.AGENT_REVEAL, path),
 };
 
-contextBridge.exposeInMainWorld("oab", { tabs, agent });
+const history: HistoryApi = {
+  list: () => ipcRenderer.invoke(IPC.HISTORY_LIST),
+  get: (id) => ipcRenderer.invoke(IPC.HISTORY_GET, id),
+};
+
+const settings: SettingsApi = {
+  get: () => ipcRenderer.invoke(IPC.SETTINGS_GET),
+  save: (next) => ipcRenderer.invoke(IPC.SETTINGS_SAVE, next),
+  setApiKey: (key) => ipcRenderer.invoke(IPC.SETTINGS_SET_KEY, key),
+  clearBrowsingData: () => ipcRenderer.invoke(IPC.SETTINGS_CLEAR_DATA),
+  pickDirectory: () => ipcRenderer.invoke(IPC.SETTINGS_PICK_DIR),
+};
+
+const shell: ShellApi = {
+  setPageHidden: (hidden) => ipcRenderer.invoke(IPC.SHELL_SET_PAGE_HIDDEN, hidden),
+  newTemporaryWindow: () => ipcRenderer.invoke(IPC.SHELL_NEW_TEMP_WINDOW),
+};
+
+contextBridge.exposeInMainWorld("oab", { tabs, agent, history, settings, shell });

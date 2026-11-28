@@ -9,14 +9,40 @@ export type AgentMode = "chat" | "local";
 /** The terminal-action categories the local mode still hands back to the user. */
 export type TerminalCategory = "login" | "password" | "payment" | "captcha" | "destructive-command";
 
+export interface ModelProviderSettings {
+  /** Provider id; a built-in pi provider (e.g. "deepseek") or a custom one with `baseUrl`. */
+  id: string;
+  name: string;
+  /** Set for an OpenAI-compatible endpoint that is not built in. */
+  baseUrl?: string;
+  /** API family for a custom provider, e.g. "openai-completions". Defaults to openai-completions. */
+  api?: string;
+  /** Model id sent to the provider. */
+  model: string;
+}
+
+/** Everything the agent needs from the shell's settings. Sent on init and whenever settings change. */
+export interface AgentSettings {
+  provider: ModelProviderSettings;
+  apiKey: string;
+  /** Directory for deliverables; also the working directory of the local-mode file and bash tools. */
+  workspaceDir: string;
+  /** Domains the agent may not touch (navigation and tool calls), matched by suffix. */
+  blockedSites: string[];
+}
+
 export interface AgentInit {
   type: "init";
   /** Port of the shell's loopback remote debugging endpoint. */
   debuggingPort: number;
-  provider: string;
-  apiKey: string;
-  /** Directory for deliverables; also the working directory of the local-mode file and bash tools. */
-  workspaceDir: string;
+  settings: AgentSettings;
+  /** Directory for pi's own state and for conversation files (persisted across launches). */
+  agentDir: string;
+}
+
+export interface AgentSettingsUpdate {
+  type: "settings";
+  settings: AgentSettings;
 }
 
 export interface AgentTabsUpdate {
@@ -31,24 +57,34 @@ export interface AgentPrompt {
   text: string;
   /** The mode this prompt runs under; fixed when the prompt is sent. */
   mode: AgentMode;
+  /** Conversation file to continue (from the task history). Omit to continue the current conversation. */
+  resume?: string;
+}
+
+export interface AgentReset {
+  type: "reset";
 }
 
 export interface AgentCancel {
   type: "cancel";
 }
 
-export type HostToAgent = AgentInit | AgentTabsUpdate | AgentPrompt | AgentCancel;
+export type HostToAgent = AgentInit | AgentSettingsUpdate | AgentTabsUpdate | AgentPrompt | AgentReset | AgentCancel;
 
 export type AgentEvent =
   | { kind: "tool"; phase: "start" | "end"; callId: string; tool: string; input?: string; isError?: boolean; durationMs?: number }
   | { kind: "message"; text: string }
   /** A terminal action was withheld: the user must finish it themselves before asking the agent to continue. */
   | { kind: "handoff"; callId: string; category: TerminalCategory; reason: string }
+  /** A site in the user's blocklist was refused. */
+  | { kind: "blocked"; callId: string; host: string }
   /** A file was produced for the user. */
   | { kind: "file"; path: string }
-  | { kind: "done"; id: number; text: string }
+  /** The conversation file this task runs in, so the task record can point back to it. */
+  | { kind: "session"; sessionFile: string; mode: AgentMode }
+  | { kind: "done"; id: number; text: string; sessionFile: string }
   /** The user stopped this task before it finished. */
-  | { kind: "cancelled"; id: number }
+  | { kind: "cancelled"; id: number; sessionFile: string }
   | { kind: "error"; id: number | null; message: string };
 
 export type AgentToHost =

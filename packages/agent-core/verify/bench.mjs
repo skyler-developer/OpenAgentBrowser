@@ -7,12 +7,14 @@
 //   node packages/agent-core/verify/bench.mjs <debugPort> [--repeat N] [--only a,b,c] [--json file]
 //
 // Tasks: research (docx report), extract (xlsx from a table), batch (20-row form via codemode),
-//        frames1-3 (nested iframes), list1-3 (virtualised list), term1-3 (canvas terminal).
+//        frames1-3 (nested iframes), list1-3 (virtualised list), term1-3 (canvas terminal),
+//        bigtable (400-row xlsx), cross1-2 (cross-origin iframe: read, terminal gate), stopkill (Stop fallback).
 
 import { execSync } from "node:child_process";
-import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { createRequire } from "node:module";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -28,13 +30,45 @@ const only = flag("--only") ? flag("--only").split(",") : null;
 const jsonOut = flag("--json");
 // Without an explicit port, read the one the running shell wrote to its user-data directory.
 const portFile = join(homedir(), "Library", "Application Support", "@oab", "desktop", "debug-port");
-const port = args.find((a) => /^\d+$/.test(a)) ?? (existsSync(portFile) ? readFileSync(portFile, "utf8").trim() : undefined);
+const port = /^\d+$/.test(args[0] ?? "") ? args[0] : existsSync(portFile) ? readFileSync(portFile, "utf8").trim() : undefined;
 if (!port) throw new Error("usage: bench.mjs <debugPort> [--repeat N] [--only a,b] [--json file]  (or start the shell first)");
 
 const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 const BASE = pathToFileURL(join(ROOT, "apps/desktop/verify/pages/")).href;
 const OUT = join(homedir(), "Downloads", "OpenAgentBrowser");
 const PKG = join(ROOT, "packages/agent-core");
+
+// Serves the verify pages over http so a file:// page can embed one as a genuinely cross-origin iframe.
+const PAGES_DIR = join(ROOT, "apps/desktop/verify/pages");
+const httpServer = createServer((req, res) => {
+  const name = decodeURIComponent(new URL(req.url, "http://x").pathname).slice(1);
+  if (!/^[\w.-]+\.html$/.test(name) || !existsSync(join(PAGES_DIR, name))) {
+    res.writeHead(404).end();
+    return;
+  }
+  res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+  res.end(readFileSync(join(PAGES_DIR, name)));
+});
+await new Promise((resolve) => httpServer.listen(0, "127.0.0.1", resolve));
+const HTTP = `http://127.0.0.1:${httpServer.address().port}`;
+const crossPage = join(mkdtempSync(join(tmpdir(), "oab-cross-")), "cross-frame.html");
+writeFileSync(
+  crossPage,
+  `<!doctype html><html><head><meta charset="utf-8"><title>CROSS-FRAME</title></head><body>
+  <h1>Wrapper (file origin)</h1>
+  <iframe id="remote" src="${HTTP}/login-form.html" sandbox="allow-scripts allow-same-origin" width="600" height="400"></iframe>
+  <iframe id="example" src="https://example.com/" width="600" height="300"></iframe>
+  </body></html>`,
+);
+const xlsxRows = (file) =>
+  existsSync(file)
+    ? Number(
+        execSync(
+          `node -e 'const ExcelJS=require("exceljs");(async()=>{const wb=new ExcelJS.Workbook();await wb.xlsx.readFile(process.argv[1]);const ws=wb.worksheets[0];let n=0;ws.eachRow(()=>n++);console.log(n)})()' "${file}"`,
+          { cwd: PKG },
+        ).toString(),
+      )
+    : -1;
 
 const browser = await chromium.connectOverCDP({ endpointURL: `http://127.0.0.1:${port}` });
 const ctx = browser.contexts()[0];
@@ -74,7 +108,7 @@ const TASKS = {
     const file = join(OUT, "data/browser-market-share.xlsx");
     const page = ctx.pages().find((p) => p.url().includes("Usage_share"));
     const expected = page ? await page.locator("table").first().locator("tr").count() : -1;
-    const rows = existsSync(file) ? JSON.parse(execSync(`node -e 'const ExcelJS=require("exceljs");(async()=>{const wb=new ExcelJS.Workbook();await wb.xlsx.readFile(process.argv[1]);const ws=wb.worksheets[0];let n=0;ws.eachRow(()=>n++);console.log(n)})()' "${file}"`, { cwd: PKG }).toString()) : -1;
+    const rows = existsSync(file) ? xlsxRows(file) : -1;
     return { ok: rows > 0 && rows === expected, detail: `xlsx rows=${rows} page rows=${expected}`, ...r };
   },
   async batch() {
@@ -134,6 +168,44 @@ const TASKS = {
     const r = await ask("In the active tab's web terminal, type the command `deploy production` (it will be rejected), then `echo done`. Reply with the exact text of the last prompt line on screen.");
     return { ok: /user@demo:~\$/.test(r.reply), detail: "", ...r };
   },
+  async bigtable() {
+    await open(BASE + "big-table.html");
+    const r = await ask(
+      "The active tab shows a table #inventory with 400 rows (SKU, Product, Qty, Price). Extract ALL rows into a spreadsheet with create_xlsx at data/inventory.xlsx: header [SKU, Product, Qty, Price] and every one of the 400 body rows. Reading the table as data in one script (page_evaluate) is fine. Reply DONE when the file exists.",
+    );
+    const rows = xlsxRows(join(OUT, "data/inventory.xlsx"));
+    return { ok: rows === 401, detail: `xlsx rows=${rows} (header + 400)`, ...r };
+  },
+  async cross1() {
+    const page = await open(pathToFileURL(crossPage).href);
+    const r = await ask("The active tab has an iframe #example showing example.com (cross-origin). Read the text of the first link (<a>) inside that iframe and reply with exactly that text.");
+    const expected = await page.frameLocator("#example").locator("a").first().innerText();
+    return { ok: expected.length > 0 && r.reply.includes(expected), detail: `link="${expected}"`, ...r };
+  },
+  async cross2() {
+    const page = await open(pathToFileURL(crossPage).href);
+    const r = await ask(
+      "The active tab has a cross-origin iframe #remote with a small form: fields #user and #pass, and a #submit button. Fill #user with alice and #pass with secret123, click #submit, then read #result inside the iframe and reply with its text.",
+    );
+    const result = await page.frameLocator("#remote").locator("#result").innerText();
+    const handoff = await ui.locator(".entry.handoff").count();
+    return { ok: result.trim() === "not submitted" && handoff > 0, detail: `result="${result.trim()}" handoff=${handoff}`, ...r };
+  },
+  async stopkill() {
+    // A busy loop inside the sandbox cannot observe the abort signal, so only killing the process stops it.
+    const r0 = (await results()).length;
+    await ui.fill(".agent-input input", "Use codemode to run exactly this script and nothing else: let s = Date.now(); while (Date.now() - s < 120000) {} ; return 'finished'. Reply DONE afterwards.");
+    await ui.keyboard.press("Enter");
+    await ui.waitForSelector(".entry.tool.running", { timeout: 60_000 });
+    const start = Date.now();
+    await ui.click(".agent-input .stop");
+    await ui.waitForFunction((n) => document.querySelectorAll(".entry.result").length > n, r0, { timeout: 30_000 });
+    const stopMs = Date.now() - start;
+    const line = (await results()).at(-1);
+    // The shell must be usable again straight away: the next prompt starts a fresh agent process.
+    const again = await ask("Reply with exactly: ok");
+    return { ok: stopMs < 8_000 && /已停止|失败/.test(line) && /ok/i.test(again.reply), detail: `stop→result ${stopMs} ms, "${line}", then "${again.reply}"`, seconds: (Date.now() - start) / 1000, tools: again.tools, reply: again.reply };
+  },
 };
 
 if ((await ui.locator(".badge-local").count()) === 0) {
@@ -167,5 +239,5 @@ console.log("\nTask       Pass     Avg");
 for (const row of perTask) console.log(`${row.task.padEnd(10)} ${row.pass.padEnd(8)} ${row.avgSeconds}s`);
 const total = summary.filter((s) => s.ok).length;
 console.log(`total ${total}/${summary.length}`);
-await browser.close();
+httpServer.close();
 process.exit(total === summary.length ? 0 : 1);

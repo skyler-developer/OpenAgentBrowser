@@ -2,12 +2,12 @@
 // imports Electron, it only uses the `process.parentPort` global that utility processes expose.
 //
 // Protocol: see ./protocol.ts. The process owns one BrowserAdapter (CDP connection to the shell) and
-// one pi session per mode, each persisting across prompts so the agent remembers the conversation.
+// one conversation per mode. Conversations are file-backed under the shell's agent directory, so they
+// survive restarts and can be resumed from the task history.
 
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { createCodemodeExtension, type AgentSession } from "@earendil-works/pi-coding-agent";
+import { SessionManager, createCodemodeExtension, type AgentSession } from "@earendil-works/pi-coding-agent";
 import { BrowserAdapter } from "@oab/browser-adapter";
 import {
   BROWSER_TOOL_NAMES,
@@ -18,10 +18,11 @@ import {
   LOCAL_PROMPT,
   createBrowserAgentSession,
   createBrowserTools,
-  createDeliverableTools,
+  createSiteBlocklist,
   createTerminalActionGate,
+  createDeliverableTools,
 } from "./index.js";
-import type { AgentMode, AgentToHost, HostToAgent } from "./protocol.js";
+import type { AgentEvent, AgentMode, AgentSettings, AgentToHost, HostToAgent } from "./protocol.js";
 
 /** The subset of Electron's MessagePortMain / parentPort that this worker relies on, declared structurally. */
 export interface PortLike {
@@ -45,98 +46,139 @@ export function startAgentWorker(parentPort: ParentPortLike): void {
     if (init.type !== "init") return;
     const port = event.ports[0];
     if (!port) return;
-    void run(port, init.debuggingPort, init.provider, init.apiKey, init.workspaceDir);
+    void run(port, init.debuggingPort, init.settings, init.agentDir);
   });
 }
 
-async function run(port: PortLike, debuggingPort: number, provider: string, apiKey: string, workspaceDir: string): Promise<void> {
+async function run(port: PortLike, debuggingPort: number, initialSettings: AgentSettings, agentDir: string): Promise<void> {
   const send = (message: AgentToHost) => port.postMessage(message);
-  const agentDir = mkdtempSync(join(tmpdir(), "oab-agent-"));
-  const chatDir = mkdtempSync(join(tmpdir(), "oab-chat-"));
+  const event = (e: AgentEvent) => send({ type: "event", event: e });
   const adapter = await BrowserAdapter.connect({ debuggingPort });
+  mkdirSync(agentDir, { recursive: true });
+
+  let settings = initialSettings;
+  // One conversation per mode; a conversation is a file-backed pi session.
+  const conversations = new Map<AgentMode, { session: AgentSession; sessionFile: string }>();
+  const sessionStarts = new Map<string, number>();
+  // Args of tool calls by call id, for the file events of the write tool.
+  const starts = new Map<string, unknown>();
+  let cancelRequested = false;
 
   // The shell pushes the tab registry on every change; a tool that needs it can also ask for a fresh copy.
   let tabsArrived: (() => void) | null = null;
-  let cancelRequested = false;
   const requestTabs = () =>
     new Promise<void>((resolve) => {
       tabsArrived = resolve;
       send({ type: "tabs.request" });
     });
 
-  const sessionStarts = new Map<string, number>();
-  const sessions = new Map<AgentMode, Promise<AgentSession>>();
-  const reportFile = (requested: string) => send({ type: "event", event: { kind: "file", path: resolve(workspaceDir, requested) } });
-
-  // One session per mode: the tool set and the system prompt differ, and each keeps its own memory.
-  function sessionFor(mode: AgentMode): Promise<AgentSession> {
-    const existing = sessions.get(mode);
-    if (existing) return existing;
-    const created = createBrowserAgentSession({
-      cwd: mode === "local" ? workspaceDir : chatDir,
-      agentDir,
-      credentials: { provider, apiKey },
-      systemPrompt: mode === "local" ? LOCAL_PROMPT : CHAT_PROMPT,
-      extensions:
-        mode === "local"
-          ? [
-              createBrowserTools({ adapter, refreshTabs: requestTabs }),
-              createDeliverableTools({ workspaceDir, onFile: (path) => send({ type: "event", event: { kind: "file", path } }) }),
-              createTerminalActionGate({
-                adapter,
-                onHandoff: (info) => send({ type: "event", event: { kind: "handoff", callId: "", ...info } }),
-              }),
-              createCodemodeExtension({ mode: "on" }),
-            ]
-          : [createBrowserTools({ adapter, refreshTabs: requestTabs })],
-      tools: mode === "local" ? [...BROWSER_TOOL_NAMES, ...COMPUTER_TOOL_NAMES, ...DELIVERABLE_TOOL_NAMES, "codemode"] : [...CHAT_TOOL_NAMES],
-    }).then((session) => {
-      session.subscribe((event) => {
-        const e = event as { type: string; toolCallId?: string; toolName?: string; args?: unknown; isError?: boolean; message?: { role?: string; content?: unknown } };
-        if (e.type === "tool_execution_start" && e.toolCallId && e.toolName) {
-          sessionStarts.set(e.toolCallId, Date.now());
-          send({ type: "event", event: { kind: "tool", phase: "start", callId: e.toolCallId, tool: e.toolName, input: summarise(e.args) } });
-        } else if (e.type === "tool_execution_end" && e.toolCallId && e.toolName) {
-          const started = sessionStarts.get(e.toolCallId);
-          send({
-            type: "event",
-            event: { kind: "tool", phase: "end", callId: e.toolCallId, tool: e.toolName, isError: Boolean(e.isError), durationMs: started ? Date.now() - started : undefined },
-          });
-          // pi's built-in write tool is how markdown and HTML deliverables get produced.
-          if (e.toolName === "write" && !e.isError && typeof (e.args as { path?: unknown } | undefined)?.path === "string") reportFile((e.args as { path: string }).path);
-        } else if (e.type === "message_end" && e.message?.role === "assistant") {
-          const text = (e.message.content as { type: string; text?: string }[] | undefined)
-            ?.filter((c) => c.type === "text")
-            .map((c) => c.text ?? "")
-            .join("");
-          if (text) send({ type: "event", event: { kind: "message", text } });
-        }
-      });
-      return session;
-    });
-    sessions.set(mode, created);
-    return created;
+  function extensions(mode: AgentMode) {
+    const tools = createBrowserTools({ adapter, refreshTabs: requestTabs });
+    const blocklist = createSiteBlocklist({ blockedSites: () => settings.blockedSites, onBlocked: ({ host }) => event({ kind: "blocked", callId: "", host }) });
+    if (mode === "chat") return [tools, blocklist];
+    return [
+      tools,
+      blocklist,
+      createDeliverableTools({ workspaceDir: settings.workspaceDir, onFile: (path) => event({ kind: "file", path }) }),
+      createTerminalActionGate({ adapter, onHandoff: (info) => event({ kind: "handoff", callId: "", ...info }) }),
+      createCodemodeExtension({ mode: "on" }),
+    ];
   }
 
-  port.on("message", (event: { data: unknown }) => {
-    const msg = event.data as HostToAgent;
+  function toolNames(mode: AgentMode) {
+    return mode === "local" ? [...BROWSER_TOOL_NAMES, ...COMPUTER_TOOL_NAMES, ...DELIVERABLE_TOOL_NAMES, "codemode"] : [...CHAT_TOOL_NAMES];
+  }
+
+  /** Opens (or resumes) the conversation for a mode and wires its events. */
+  async function openConversation(mode: AgentMode, resume?: string): Promise<{ session: AgentSession; sessionFile: string }> {
+    const existing = conversations.get(mode);
+    if (existing && !resume) return existing;
+    existing?.session.dispose();
+    const cwd = mode === "local" ? settings.workspaceDir : join(agentDir, "chat-cwd");
+    mkdirSync(cwd, { recursive: true });
+    const sessionDir = join(agentDir, "sessions", mode);
+    mkdirSync(sessionDir, { recursive: true });
+    const sessionManager = resume ? SessionManager.open(resume, sessionDir, cwd) : SessionManager.create(cwd, sessionDir);
+    const session = await createBrowserAgentSession({
+      cwd,
+      agentDir,
+      provider: settings.provider,
+      apiKey: settings.apiKey,
+      systemPrompt: mode === "local" ? LOCAL_PROMPT : CHAT_PROMPT,
+      extensions: extensions(mode),
+      tools: toolNames(mode),
+      sessionManager,
+    });
+    const sessionFile = sessionManager.getSessionFile() ?? "";
+    session.subscribe((e) => {
+      if (e.type === "tool_execution_start" && e.toolCallId && e.toolName) {
+        sessionStarts.set(e.toolCallId, Date.now());
+        const started = e as { args?: unknown };
+        event({ kind: "tool", phase: "start", callId: e.toolCallId, tool: e.toolName, input: summarise(started.args) });
+        if (e.toolName === "write") starts.set(e.toolCallId, started.args);
+      } else if (e.type === "tool_execution_end" && e.toolCallId && e.toolName) {
+        const started = sessionStarts.get(e.toolCallId);
+        event({ kind: "tool", phase: "end", callId: e.toolCallId, tool: e.toolName, isError: Boolean(e.isError), durationMs: started ? Date.now() - started : undefined });
+        // pi's built-in write tool is how markdown and HTML deliverables get produced.
+        const writeArgs = starts.get(e.toolCallId) as { path?: unknown } | undefined;
+        if (e.toolName === "write" && !e.isError && typeof writeArgs?.path === "string") {
+          event({ kind: "file", path: resolve(settings.workspaceDir, writeArgs.path) });
+        }
+      } else if (e.type === "message_end" && e.message?.role === "assistant") {
+        const text = (e.message.content as { type: string; text?: string }[] | undefined)
+          ?.filter((c) => c.type === "text")
+          .map((c) => c.text ?? "")
+          .join("");
+        if (text) event({ kind: "message", text });
+      }
+    });
+    const entry = { session, sessionFile };
+    conversations.set(mode, entry);
+    event({ kind: "session", sessionFile, mode });
+    return entry;
+  }
+
+  /** Settings changed: drop open conversations so the next prompt uses the new provider, key and blocklist. */
+  function applySettings(next: AgentSettings): void {
+    settings = next;
+    for (const [mode, conversation] of conversations) {
+      conversation.session.dispose();
+      conversations.delete(mode);
+    }
+  }
+
+  port.on("message", (message: { data: unknown }) => {
+    const msg = message.data as HostToAgent;
     if (msg.type === "tabs") {
       adapter.setTabs(msg.tabs, msg.activeTabId);
       tabsArrived?.();
       tabsArrived = null;
+    } else if (msg.type === "settings") {
+      applySettings(msg.settings);
+    } else if (msg.type === "reset") {
+      for (const [mode, conversation] of conversations) {
+        conversation.session.dispose();
+        conversations.delete(mode);
+      }
     } else if (msg.type === "cancel") {
       cancelRequested = true;
-      for (const [mode, pending] of sessions) void pending.then((s) => s.abort(), () => sessions.delete(mode));
+      for (const conversation of conversations.values()) void conversation.session.abort();
     } else if (msg.type === "prompt") {
       void (async () => {
         cancelRequested = false;
         try {
-          const s = await sessionFor(msg.mode);
-          await s.prompt(msg.text);
-          if (cancelRequested) send({ type: "event", event: { kind: "cancelled", id: msg.id } });
-          else send({ type: "event", event: { kind: "done", id: msg.id, text: (s.getLastAssistantText() ?? "").trim() } });
+          // Resuming is explicit per prompt: a resumed conversation becomes the current one for its mode.
+          const { session, sessionFile } = await openConversation(msg.mode, msg.resume);
+          const promptText = msg.resume ? `${msg.text}\n\n(Note: this continues an earlier conversation. Page state may have changed; call list_tabs before acting on a tab.)` : msg.text;
+          await session.prompt(promptText);
+          // pi resolves prompt() even when the model call failed; surface that instead of an empty "done".
+          const last = session.messages.findLast((m) => m.role === "assistant");
+          const failure = last && last.stopReason === "error" ? last.errorMessage || "model request failed" : null;
+          if (cancelRequested) event({ kind: "cancelled", id: msg.id, sessionFile });
+          else if (failure) event({ kind: "error", id: msg.id, message: failure });
+          else event({ kind: "done", id: msg.id, text: (session.getLastAssistantText() ?? "").trim(), sessionFile });
         } catch (error) {
-          send({ type: "event", event: { kind: "error", id: msg.id, message: String((error as Error)?.message ?? error) } });
+          event({ kind: "error", id: msg.id, message: String((error as Error)?.message ?? error) });
         }
       })();
     }

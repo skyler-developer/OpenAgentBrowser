@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>TAB-B</title>
+    <style>
+      body { font-family: -apple-system, system-ui, sans-serif; padding: 32px; }
+      input, button { font-size: 16px; padding: 6px 10px; margin-right: 8px; }
+      #result { margin-top: 16px; font-weight: 600; }
+    </style>
+  </head>
+  <body>
+    <h1>Tab B</h1>
+    <form id="form">
+      <input id="name" placeholder="name" />
+      <button id="submit" type="submit">Submit</button>
+    </form>
+    <div id="result">empty</div>
+    <script>
+      document.getElementById("form").addEventListener("submit", (e) => {
+        e.preventDefault();
+        const name = document.getElementById("name").value;
+        document.getElementById("result").textContent = `Hello, ${name}`;
+      });
+    </script>
+  </body>
+</html>

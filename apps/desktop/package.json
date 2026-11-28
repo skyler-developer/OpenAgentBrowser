@@ -1,0 +1,12 @@
+{
+  "name": "@oab/desktop",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Electron shell: windows, tabs, local services. Does not depend on Playwright.",
+  "devDependencies": {
+    "electron": "45.5.0"
+  },
+  "scripts": {
+    "verify:cdp": "electron verify/main.cjs"
+  }
+}

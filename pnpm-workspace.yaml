@@ -1,0 +1,8 @@
+packages:
+  - apps/*
+  - packages/*
+
+# 构建脚本策略：默认不执行任何依赖的安装脚本；每个带脚本的依赖都在这里显式审阅并标注 true / false。
+# protobufjs@7.6.6：postinstall 只读取依赖方 package.json 并打印版本前缀警告，无必要，不放行。
+allowBuilds:
+  protobufjs: false

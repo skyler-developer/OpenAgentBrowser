@@ -1,0 +1,12 @@
+{
+  "name": "openagentbrowser",
+  "private": true,
+  "version": "0.0.0",
+  "packageManager": "pnpm@12.23.0",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "verify:pi": "node packages/agent-core/verify/pi-integration.mjs"
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "name": "@oab/browser-adapter",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "Browser access layer: the abstraction the agent core calls, implemented with Playwright (CDP fallback).",
+  "dependencies": {
+    "playwright": "1.65.1"
+  }
+}

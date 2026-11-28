@@ -6,15 +6,19 @@ This file maps the repository as it is built. Design intent lives in the archite
 
 ```
 apps/desktop/            Electron shell
-  src/main/              Main process: window, tabs (WebContentsView), IPC, loopback remote debugging
-  src/preload/           Sand preload exposing window.oab.tabs to the renderer
-  src/renderer/          React UI (tab strip for now); page views are native, laid out below it
+  src/main/              Main process: window, TabManager (WebContentsView per tab), address normalisation,
+                         AgentProcess (forks the agent utility process), IPC, loopback remote debugging
+  src/preload/           Sand preload exposing window.oab.tabs and window.oab.agent to the renderer
+  src/renderer/          React UI: top strip (tabs + address bar) and the right-side agent panel
   src/shared/            IPC channel names and shapes shared by main, preload and renderer
-  verify/                Phase 2 verification (Electron + CDP from a utility process)
+  verify/                Phase 2 and phase 4 verification (Electron + CDP / real model from a utility process)
 packages/agent-core/     Agent core on the pi SDK. No Electron, no Playwright.
   src/index.ts           createBrowserAgentSession: pi session with coding-agent defaults off
-  src/browser-tools.ts   Browser tools as a pi extension, mirroring Playwright's page API
-  src/permission-gate.ts Minimal policy on the tool_call event (navigation allowlist)
+  src/browser-tools.ts   Browser tools as a pi extension, mirroring Playwright's page API (BROWSER_TOOL_NAMES)
+  src/permission-gate.ts Minimal policy on the tool_call event (not registered in the Demo: permissions are open)
+  src/prompt.ts          The agent's persona and guidance (SYSTEM_PROMPT)
+  src/protocol.ts        MessagePort message shapes between shell and agent (types only)
+  src/worker.ts          Utility-process entry: owns the BrowserAdapter and the pi session
   verify/                Phase 1 script and the phase 4 utility-process agent worker
 packages/browser-adapter/ Browser access layer. The only place that imports Playwright.
   src/index.ts           BrowserAdapter: connect over CDP, tab registry, tab -> Page by target id
@@ -76,11 +80,33 @@ Registered by `packages/agent-core/src/browser-tools.ts`; names follow Playwrigh
 | `page_click` | `locator(selector).click()` |
 | `page_fill` | `locator(selector).fill(value)` |
 | `page_inner_text` | `locator(selector).innerText()` |
+| `page_type` | `locator(selector).pressSequentially(text)` |
+| `page_press` | `locator(selector).press(key)` |
+| `page_select_option` | `locator(selector).selectOption(value)` |
+| `page_hover` | `locator(selector).hover()` |
+| `page_scroll_into_view` | `locator(selector).scrollIntoViewIfNeeded()` |
+| `page_read` | `locator("body").innerText()`, truncated |
 | `page_wait_for` | `locator(selector).waitFor({ state })` |
 | `page_screenshot` | `page.screenshot()` |
 | `page_evaluate` | `page.evaluate(expression)` (escape hatch) |
 
-Every tool takes an optional `tab` id (defaults to the active tab). Tool calls made from inside a codemode script are reported as ordinary tool executions, so a progress UI can show them and the permission gate sees them.
+Every tool takes an optional `tab` id (defaults to the active tab). Tool calls made from inside a codemode script are reported as ordinary tool executions, so the agent panel can show them.
+
+## Shell <-> agent protocol
+
+`packages/agent-core/src/protocol.ts`. The main process forks `@oab/agent-core/worker` (resolved by path, never imported), hands it a `MessagePort`, and then:
+
+- shell -> agent: `init` (debugging port, provider, key), `tabs` (registry with target ids, pushed on every change and on request), `prompt`, `cancel`
+- agent -> shell: `ready`, `tabs.request`, `event` (`tool` start/end, assistant `message`, `done`, `error`)
+
+Stop is two-step: `cancel` asks the session to abort; if it has not finished within 2 s the shell kills the process. The next prompt starts a fresh one.
+
+## Demo-stage settings
+
+- Permissions are open: the permission gate is not registered (decided for the trial phase).
+- Tabs use an in-memory session partition, so every launch starts with a clean login state. The partition is a `TabManager` option, so persistent, user-selectable sessions can be added later.
+- New tabs open Bing; the address bar turns non-URL input into a Bing search.
+- The model key is read from `DEEPSEEK_API_KEY`; in development the main process also loads the repo's `.env`.
 
 ## Build outputs and resolution
 

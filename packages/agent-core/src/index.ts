@@ -15,8 +15,11 @@ import {
   type ExtensionFactory,
 } from "@earendil-works/pi-coding-agent";
 
-export { createBrowserTools, type BrowserToolsHost } from "./browser-tools.js";
+export { createBrowserTools, BROWSER_TOOL_NAMES, type BrowserToolsHost } from "./browser-tools.js";
 export { createPermissionGate, type NavigationPolicy } from "./permission-gate.js";
+export { SYSTEM_PROMPT } from "./prompt.js";
+export type { AgentEvent, AgentToHost, HostToAgent } from "./protocol.js";
+export type { TabInfo } from "@oab/browser-adapter";
 
 export interface BrowserAgentSessionOptions {
   /** Working directory pi reports in its prompt. Point it at an app-owned directory, not a user one. */

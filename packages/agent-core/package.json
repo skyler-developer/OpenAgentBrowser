@@ -5,7 +5,8 @@
   "type": "module",
   "description": "Agent core built on the pi SDK; no Electron, no Playwright imports.",
   "exports": {
-    ".": "./dist/index.js"
+    ".": "./dist/index.js",
+    "./worker": "./dist/worker.js"
   },
   "types": "./dist/index.d.ts",
   "scripts": {

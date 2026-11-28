@@ -3,8 +3,26 @@
 // (`page.goto` -> page_goto, `locator.fill` -> page_fill, ...). Everything goes through the
 // BrowserAdapter; this module never imports Playwright.
 
-import type { BrowserAdapter, TabInfo } from "@oab/browser-adapter";
+import type { BrowserAdapter } from "@oab/browser-adapter";
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
+
+/** Every browser tool, by name. The host uses this as the active-tool allowlist. */
+export const BROWSER_TOOL_NAMES = [
+  "list_tabs",
+  "page_goto",
+  "page_click",
+  "page_fill",
+  "page_type",
+  "page_press",
+  "page_select_option",
+  "page_hover",
+  "page_scroll_into_view",
+  "page_inner_text",
+  "page_read",
+  "page_wait_for",
+  "page_screenshot",
+  "page_evaluate",
+] as const;
 
 export interface BrowserToolsHost {
   /** The adapter that owns the CDP connection to the shell. */
@@ -32,8 +50,7 @@ async function resolvePage(host: BrowserToolsHost, tabId: string | undefined) {
 
 const text = (value: string) => ({ content: [{ type: "text" as const, text: value }], details: {} });
 
-/** Registers the browser tools. Tools: list_tabs, page_goto, page_click, page_fill, page_inner_text,
- * page_screenshot, page_wait_for, page_evaluate. */
+/** Registers the browser tools (see BROWSER_TOOL_NAMES). */
 export function createBrowserTools(host: BrowserToolsHost): ExtensionFactory {
   return (pi) => {
     pi.registerTool({
@@ -100,6 +117,85 @@ export function createBrowserTools(host: BrowserToolsHost): ExtensionFactory {
     });
 
     pi.registerTool({
+      name: "page_type",
+      label: "Page type",
+      description: "Mirrors Playwright locator(selector).pressSequentially(text): types character by character into the focused input, triggering key events (use this for search boxes and autocomplete).",
+      parameters: schema(
+        { selector: { type: "string", description: "CSS selector of an input." }, text: { type: "string" }, delay: { type: "number", description: "Delay between keys in ms. Defaults to 0." }, tab: TAB_PARAM },
+        ["selector", "text"],
+      ),
+      async execute(_id, input: { selector: string; text: string; delay?: number; tab?: string }) {
+        const page = await resolvePage(host, input.tab);
+        await page.locator(input.selector).pressSequentially(input.text, { delay: input.delay ?? 0 });
+        return text(`typed ${input.text.length} chars into ${input.selector}`);
+      },
+    });
+
+    pi.registerTool({
+      name: "page_press",
+      label: "Page press",
+      description: "Mirrors Playwright locator(selector).press(key): presses a key on the element, e.g. Enter, ArrowDown, Escape.",
+      parameters: schema({ selector: { type: "string" }, key: { type: "string", description: "Key name such as Enter, Tab, ArrowDown." }, tab: TAB_PARAM }, ["selector", "key"]),
+      async execute(_id, input: { selector: string; key: string; tab?: string }) {
+        const page = await resolvePage(host, input.tab);
+        await page.locator(input.selector).press(input.key);
+        return text(`pressed ${input.key} on ${input.selector}`);
+      },
+    });
+
+    pi.registerTool({
+      name: "page_select_option",
+      label: "Page select option",
+      description: "Mirrors Playwright locator(selector).selectOption(value): picks an option in a <select> by value or label.",
+      parameters: schema(
+        { selector: { type: "string" }, value: { type: "string", description: "Option value or visible label." }, tab: TAB_PARAM },
+        ["selector", "value"],
+      ),
+      async execute(_id, input: { selector: string; value: string; tab?: string }) {
+        const page = await resolvePage(host, input.tab);
+        await page.locator(input.selector).selectOption({ value: input.value }).catch(() => page.locator(input.selector).selectOption({ label: input.value }));
+        return text(`selected ${input.value} in ${input.selector}`);
+      },
+    });
+
+    pi.registerTool({
+      name: "page_hover",
+      label: "Page hover",
+      description: "Mirrors Playwright locator(selector).hover(): moves the mouse over the element (opens menus and tooltips).",
+      parameters: schema({ selector: { type: "string" }, tab: TAB_PARAM }, ["selector"]),
+      async execute(_id, input: { selector: string; tab?: string }) {
+        const page = await resolvePage(host, input.tab);
+        await page.locator(input.selector).hover();
+        return text(`hovered ${input.selector}`);
+      },
+    });
+
+    pi.registerTool({
+      name: "page_scroll_into_view",
+      label: "Page scroll into view",
+      description: "Mirrors Playwright locator(selector).scrollIntoViewIfNeeded().",
+      parameters: schema({ selector: { type: "string" }, tab: TAB_PARAM }, ["selector"]),
+      async execute(_id, input: { selector: string; tab?: string }) {
+        const page = await resolvePage(host, input.tab);
+        await page.locator(input.selector).first().scrollIntoViewIfNeeded();
+        return text(`scrolled ${input.selector} into view`);
+      },
+    });
+
+    pi.registerTool({
+      name: "page_read",
+      label: "Page read",
+      description: "Mirrors locator(\"body\").innerText(): returns the page's visible text (trimmed to maxChars) so you can read the content. Prefer this over page_inner_text when you need the whole page.",
+      parameters: schema({ maxChars: { type: "number", description: "Defaults to 8000." }, tab: TAB_PARAM }),
+      async execute(_id, input: { maxChars?: number; tab?: string }) {
+        const page = await resolvePage(host, input.tab);
+        const limit = input.maxChars ?? 8000;
+        const body = (await page.locator("body").innerText()).trim();
+        return text(body.length > limit ? `${body.slice(0, limit)}\n… [truncated, ${body.length - limit} more chars]` : body);
+      },
+    });
+
+    pi.registerTool({
       name: "page_wait_for",
       label: "Page wait for",
       description: "Mirrors Playwright locator(selector).waitFor({ state }): waits until the element is in the given state.",
@@ -144,4 +240,4 @@ export function createBrowserTools(host: BrowserToolsHost): ExtensionFactory {
   };
 }
 
-export type { TabInfo };
+export type { TabInfo } from "@oab/browser-adapter";

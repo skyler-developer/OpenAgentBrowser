@@ -1,43 +1,70 @@
 :root {
   color-scheme: light dark;
   font-family: -apple-system, system-ui, sans-serif;
+  --bg: light-dark(#f4f4f5, #1f1f23);
+  --panel: light-dark(#ffffff, #2c2c31);
+  --fg: light-dark(#18181b, #f4f4f5);
+  --muted: light-dark(#71717a, #a1a1aa);
+  --accent: light-dark(#2563eb, #60a5fa);
+}
+
+* {
+  box-sizing: border-box;
 }
 
 html,
 body,
 #root {
   margin: 0;
-  height: 44px;
+  height: 100%;
   overflow: hidden;
-  background: light-dark(#f4f4f5, #1f1f23);
-  color: light-dark(#18181b, #f4f4f5);
+  background: var(--bg);
+  color: var(--fg);
+  font-size: 13px;
 }
 
+button {
+  font: inherit;
+  color: inherit;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+/* ---- top strip: tabs + address bar ---- */
 .strip {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 8px;
+}
+
+.tabs {
   display: flex;
   align-items: center;
   gap: 4px;
-  height: 44px;
-  padding: 0 8px;
+  max-width: 50%;
+  overflow: hidden;
 }
 
 .tab {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  max-width: 220px;
+  max-width: 200px;
   height: 30px;
   padding: 0 10px;
-  border: 0;
   border-radius: 8px;
-  background: transparent;
-  color: inherit;
-  font: inherit;
   cursor: default;
 }
 
 .tab.active {
-  background: light-dark(#ffffff, #2c2c31);
+  background: var(--panel);
 }
 
 .title {
@@ -54,9 +81,169 @@ body,
 .new {
   width: 30px;
   height: 30px;
+  border-radius: 8px;
+  font-size: 18px;
+}
+
+.address {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.nav {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  color: var(--muted);
+}
+
+.nav:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
+.input {
+  flex: 1;
+  height: 30px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 15px;
+  background: var(--panel);
+  color: var(--fg);
+  font: inherit;
+  outline: none;
+}
+
+/* ---- right sidebar: agent panel ---- */
+.sidebar {
+  position: absolute;
+  top: 44px;
+  right: 0;
+  bottom: 0;
+  width: 360px;
+  border-left: 1px solid light-dark(#e4e4e7, #3f3f46);
+  background: var(--bg);
+}
+
+.agent {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.agent-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid light-dark(#e4e4e7, #3f3f46);
+}
+
+.status {
+  padding: 2px 8px;
+  border-radius: 10px;
+  background: var(--panel);
+  font-size: 11px;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.status.running {
+  color: var(--accent);
+}
+
+.context {
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-log {
+  flex: 1;
+  overflow-y: auto;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.hint {
+  color: var(--muted);
+}
+
+.entry {
+  padding: 6px 10px;
+  border-radius: 8px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  line-height: 1.4;
+}
+
+.entry.user {
+  align-self: flex-end;
+  max-width: 90%;
+  background: var(--accent);
+  color: #fff;
+}
+
+.entry.agent {
+  background: var(--panel);
+}
+
+.entry.tool {
+  color: var(--muted);
+  font-family: ui-monospace, monospace;
+  font-size: 12px;
+}
+
+.entry.tool.running {
+  color: var(--fg);
+}
+
+.entry.error {
+  color: light-dark(#b91c1c, #f87171);
+}
+
+.tool-dot {
+  margin-right: 6px;
+}
+
+.agent-input {
+  display: flex;
+  gap: 6px;
+  padding: 10px;
+  border-top: 1px solid light-dark(#e4e4e7, #3f3f46);
+}
+
+.agent-input input {
+  flex: 1;
+  height: 32px;
+  padding: 0 12px;
   border: 0;
   border-radius: 8px;
-  background: transparent;
-  color: inherit;
-  font-size: 18px;
+  background: var(--panel);
+  color: var(--fg);
+  font: inherit;
+  outline: none;
+}
+
+.send,
+.stop {
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 8px;
+  background: var(--accent);
+  color: #fff;
+}
+
+.send:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.stop {
+  background: light-dark(#dc2626, #ef4444);
 }

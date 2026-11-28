@@ -1,6 +1,9 @@
 // Browser access layer. The agent core only sees this module; Playwright stays behind it.
 
-import { chromium, type Browser, type Page } from "playwright";
+import { chromium, type Browser, type FrameLocator, type Locator, type Page } from "playwright";
+
+// Re-exported so the agent core can type its tools without importing Playwright itself.
+export type { FrameLocator, Locator, Page };
 
 /** A tab as the shell sees it. `targetId` is the CDP target id of the tab's WebContents. */
 export interface TabInfo {

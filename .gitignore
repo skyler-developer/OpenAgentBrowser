@@ -11,6 +11,7 @@ node_modules/
 dist/
 out/
 *.tsbuildinfo
+apps/desktop/verify/pages/vendor/
 
 # ---- 环境变量与密钥 ----
 .env

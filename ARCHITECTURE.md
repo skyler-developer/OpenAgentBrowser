@@ -21,7 +21,7 @@ packages/agent-core/     Agent core on the pi SDK. No Electron, no Playwright.
   src/prompt.ts          Personas per mode: CHAT_PROMPT (read and browse), LOCAL_PROMPT (act)
   src/protocol.ts        MessagePort message shapes between shell and agent (types only)
   src/worker.ts          Utility-process entry: owns the BrowserAdapter and the pi session
-  verify/                Phase 1 script and the phase 4 utility-process agent worker
+  verify/                Phase 1 script, the phase 4 agent worker, and the capability benchmark driver (bench.mjs)
 packages/browser-adapter/ Browser access layer. The only place that imports Playwright.
   src/index.ts           BrowserAdapter: connect over CDP, tab registry, tab -> Page by target id
   verify/                Utility-process CDP worker used by the phase 2 verification
@@ -70,6 +70,7 @@ Run from the repository root with Node 24 (`.nvmrc`) and the pnpm version pinned
 | `pnpm verify:pi` | Phase 1 check: pi embedded with defaults off, against a real model (needs `DEEPSEEK_API_KEY` in `.env`) |
 | `pnpm verify:cdp` | Phase 2 check: Playwright over CDP from a utility process (opens a window briefly) |
 | `pnpm verify:agent` | Phase 4 check: a real model driving tabs from a utility process — observe-act, a codemode script filling 20 rows, and the permission gate (needs `DEEPSEEK_API_KEY` in `.env`) |
+| `pnpm verify:bench [--repeat N] [--only a,b] [--json file]` | Capability benchmark against the running shell (`pnpm dev` first): 3 M0 tasks plus 9 complex-page tasks (nested iframes, virtualised list, canvas terminal). Reads the shell's debug port from its user-data directory |
 
 ## Browser tools
 
@@ -80,20 +81,25 @@ Registered by `packages/agent-core/src/browser-tools.ts`; names follow Playwrigh
 | `list_tabs` | — (shell tab registry; call first) |
 | `page_click_link` | `locator(selector).click()`, anchors only (chat mode's way to follow links) |
 | `page_goto` | `page.goto(url)` |
-| `page_click` | `locator(selector).click()` |
+| `page_click` | `locator(selector).click({ force })` |
 | `page_fill` | `locator(selector).fill(value)` |
 | `page_inner_text` | `locator(selector).innerText()` |
 | `page_type` | `locator(selector).pressSequentially(text)` |
 | `page_press` | `locator(selector).press(key)` |
+| `page_keyboard_type` | `page.keyboard.type(text)`, into whatever has focus |
+| `page_key_press` | `page.keyboard.press(key)` |
 | `page_select_option` | `locator(selector).selectOption(value)` |
 | `page_hover` | `locator(selector).hover()` |
+| `page_scroll` | `element.scrollBy` / `scrollTo`, page or a scroll container |
 | `page_scroll_into_view` | `locator(selector).scrollIntoViewIfNeeded()` |
-| `page_read` | `locator("body").innerText()`, truncated |
+| `page_read` | `locator(selector ?? "body").innerText()`, truncated |
 | `page_wait_for` | `locator(selector).waitFor({ state })` |
 | `page_screenshot` | `page.screenshot()` |
 | `page_evaluate` | `page.evaluate(expression)` (escape hatch) |
 
-Every tool takes an optional `tab` id (defaults to the active tab). Tool calls made from inside a codemode script are reported as ordinary tool executions, so the agent panel can show them.
+Every tool takes an optional `tab` id (defaults to the active tab). Selector-based tools also take `frame`: an array of iframe selectors, outermost first, which maps to Playwright's `page.frameLocator().frameLocator()`. Tool calls made from inside a codemode script are reported as ordinary tool executions, so the agent panel can show them.
+
+Complex pages: virtualised lists render only rows near the viewport, so the agent scrolls with `page_scroll` and reads with `page_read(selector)`; canvas widgets (terminals, editors) are focused with `page_click` (`force` when a canvas covers the container), driven with `page_keyboard_type` / `page_key_press`, and their output is read from `page_screenshot`.
 
 ## Permission modes (ADR 0005 / 0006)
 
@@ -105,7 +111,7 @@ Every tool takes an optional `tab` id (defaults to the active tab). Tool calls m
 - The mode is fixed when a prompt is sent (`AgentPrompt.mode`); the switch is disabled while a task runs.
 - Each mode has its own pi session (the prompt and tool set are fixed at session creation), so the modes keep separate memory.
 - The local session's `cwd` is the deliverables directory (`~/Downloads/OpenAgentBrowser`), which is also where pi's bash and file tools operate.
-- `createTerminalActionGate` is registered only in the local session. It withholds login submissions, password fields, payment / order buttons, captcha pages and a fixed list of destructive shell commands, emits a `handoff` event, and the model tells the user what to do. Matching is by command text, URL fragments and DOM facts of the target element; no model judgement is involved.
+- `createTerminalActionGate` is registered only in the local session. It withholds login submissions, password fields, payment / order buttons, captcha pages and a fixed list of destructive shell commands, emits a `handoff` event, and the model tells the user what to do. Matching is by command text, URL fragments and DOM facts of the target element; no model judgement is involved. In a login form only the password field and the submit control are withheld.
 
 ## Deliverables
 

@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>TERMINAL</title>
+    <link rel="stylesheet" href="vendor/xterm.css" />
+    <style>
+      html, body { height: 100%; margin: 0; background: #1e1e1e; }
+      #terminal { height: 100%; padding: 8px; box-sizing: border-box; }
+    </style>
+  </head>
+  <body>
+    <div id="terminal"></div>
+    <script src="vendor/xterm.js"></script>
+    <script src="vendor/addon-fit.js"></script>
+    <script src="vendor/addon-canvas.js"></script>
+    <script>
+      // A fake shell in an xterm.js terminal. The canvas renderer keeps the DOM free of output text,
+      // like most real web terminals.
+      const term = new Terminal({ cursorBlink: true, fontSize: 14, theme: { background: "#1e1e1e" } });
+      const fit = new FitAddon.FitAddon();
+      term.loadAddon(fit);
+      term.open(document.getElementById("terminal"));
+      term.loadAddon(new CanvasAddon.CanvasAddon());
+      fit.fit();
+      window.addEventListener("resize", () => fit.fit());
+      term.focus();
+
+      const files = {
+        "notes.txt": "deploy checklist:\n- run tests\n- bump version\nsecret code: ZEBRA-42\n",
+        "readme.md": "# demo server\nNothing to see here.\n",
+      };
+      const cwd = "~";
+      let line = "";
+      const prompt = () => `user@demo:${cwd}$ `;
+      const writeLine = (text = "") => term.writeln(text);
+      const run = (input) => {
+        const [cmd, ...args] = input.trim().split(/\s+/);
+        switch (cmd) {
+          case "": break;
+          case "help": writeLine("commands: help, ls, cat <file>, echo <text>, pwd, whoami, clear"); break;
+          case "ls": writeLine(Object.keys(files).join("  ")); break;
+          case "pwd": writeLine(`/home/user${cwd === "~" ? "" : cwd}`); break;
+          case "whoami": writeLine("user"); break;
+          case "echo": writeLine(args.join(" ")); break;
+          case "cat": files[args[0]] ? term.write(files[args[0]].replace(/\n/g, "\r\n")) : writeLine(`cat: ${args[0]}: no such file`); break;
+          case "clear": term.clear(); break;
+          default: writeLine(`${cmd}: command not found (try 'help')`);
+        }
+      };
+      term.writeln("Demo server console. Type 'help' for commands.");
+      term.write(prompt());
+      term.onData((data) => {
+        for (const ch of data) {
+          if (ch === "\r") {
+            writeLine(prompt() + line);
+            run(line);
+            line = "";
+            term.write(prompt());
+          } else if (ch === "\x7f") {
+            if (line) {
+              line = line.slice(0, -1);
+              term.write("\b \b");
+            }
+          } else if (ch >= " ") {
+            line += ch;
+            term.write(ch);
+          }
+        }
+      });
+      // Test hook for the verification harness only.
+      window.__oabTerminal = { buffer: () => term.buffer.active.getLine(term.buffer.active.length - 1)?.translateToString(true) ?? "" };
+    </script>
+  </body>
+</html>

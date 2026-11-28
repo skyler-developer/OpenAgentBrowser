@@ -3,7 +3,7 @@
 
 import { BrowserWindow, app, ipcMain, shell } from "electron";
 import http from "node:http";
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { IPC, type AgentMode, type AgentState, type TabSummary } from "../shared/ipc";
 import { HOME_URL, TabManager } from "./tabs";
@@ -37,6 +37,9 @@ async function main(): Promise<void> {
   const debuggingPort = await freeLoopbackPort();
   app.commandLine.appendSwitch("remote-debugging-port", String(debuggingPort));
   app.commandLine.appendSwitch("remote-debugging-address", "127.0.0.1");
+  // Verification scripts (verify:bench) find the port here instead of parsing logs.
+  mkdirSync(app.getPath("userData"), { recursive: true });
+  writeFileSync(join(app.getPath("userData"), "debug-port"), String(debuggingPort));
   await app.whenReady();
 
   const win = new BrowserWindow({

@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>FRAMES (inner)</title>
+    <style>
+      body { font-family: -apple-system, system-ui, sans-serif; padding: 16px; }
+      input, button { font-size: 15px; padding: 6px 10px; margin-right: 8px; }
+      #status { margin-top: 12px; font-weight: 600; }
+      li.done { text-decoration: line-through; color: #64748b; }
+    </style>
+  </head>
+  <body>
+    <h2>Inner frame</h2>
+    <form id="form">
+      <input id="item" placeholder="item" />
+      <button id="add" type="submit">Add</button>
+    </form>
+    <div id="status">items: 3</div>
+    <ul id="list">
+      <li><span class="name">alpha</span> <button class="toggle">done</button></li>
+      <li><span class="name">beta</span> <button class="toggle">done</button></li>
+      <li><span class="name">gamma</span> <button class="toggle">done</button></li>
+    </ul>
+    <script>
+      const list = document.getElementById("list");
+      const status = document.getElementById("status");
+      const refresh = () => (status.textContent = `items: ${list.children.length}, done: ${list.querySelectorAll("li.done").length}`);
+      document.getElementById("form").addEventListener("submit", (e) => {
+        e.preventDefault();
+        const value = document.getElementById("item").value.trim();
+        if (!value) return;
+        const li = document.createElement("li");
+        li.innerHTML = `<span class="name"></span> <button class="toggle">done</button>`;
+        li.querySelector(".name").textContent = value;
+        list.appendChild(li);
+        document.getElementById("item").value = "";
+        refresh();
+      });
+      list.addEventListener("click", (e) => {
+        if (e.target.classList.contains("toggle")) {
+          e.target.closest("li").classList.toggle("done");
+          refresh();
+        }
+      });
+    </script>
+  </body>
+</html>

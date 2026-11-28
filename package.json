@@ -16,7 +16,8 @@
     "electron:install": "node apps/desktop/node_modules/electron/install.js",
     "verify:pi": "node packages/agent-core/verify/pi-integration.mjs",
     "verify:cdp": "pnpm --filter @oab/desktop verify:cdp",
-    "verify:agent": "pnpm build && pnpm --filter @oab/desktop verify:agent"
+    "verify:agent": "pnpm build && pnpm --filter @oab/desktop verify:agent",
+    "verify:bench": "node packages/agent-core/verify/bench.mjs"
   },
   "devDependencies": {
     "@types/node": "24.19.4",

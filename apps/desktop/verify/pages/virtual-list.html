@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>VIRTUAL-LIST</title>
+    <style>
+      body { margin: 0; font-family: -apple-system, system-ui, sans-serif; }
+      header { padding: 10px 20px; background: #ecfdf5; }
+      #viewport { height: 420px; overflow-y: auto; border: 1px solid #cbd5e1; margin: 12px 20px; position: relative; }
+      #spacer { position: relative; }
+      .row { position: absolute; left: 0; right: 0; height: 32px; display: flex; align-items: center; gap: 12px; padding: 0 12px; border-bottom: 1px solid #f1f5f9; box-sizing: border-box; }
+      .row .idx { width: 60px; color: #64748b; font-variant-numeric: tabular-nums; }
+      .row .label { flex: 1; }
+      .row.done .label { text-decoration: line-through; color: #94a3b8; }
+    </style>
+  </head>
+  <body>
+    <header>Virtual list: 1000 rows, only the visible window is rendered. <span id="acted">acted: 0</span></header>
+    <div id="viewport"><div id="spacer"></div></div>
+    <script>
+      const TOTAL = 1000, ROW = 32, OVERSCAN = 10;
+      const viewport = document.getElementById("viewport");
+      const spacer = document.getElementById("spacer");
+      const done = new Set();
+      spacer.style.height = `${TOTAL * ROW}px`;
+      function render() {
+        const top = viewport.scrollTop;
+        const first = Math.max(0, Math.floor(top / ROW) - OVERSCAN);
+        const last = Math.min(TOTAL, Math.ceil((top + viewport.clientHeight) / ROW) + OVERSCAN);
+        spacer.replaceChildren();
+        for (let i = first; i < last; i++) {
+          const row = document.createElement("div");
+          row.className = `row${done.has(i) ? " done" : ""}`;
+          row.dataset.index = String(i);
+          row.style.top = `${i * ROW}px`;
+          row.innerHTML = `<span class="idx">#${i}</span><span class="label">Item ${i}</span><button class="act">Act</button>`;
+          spacer.appendChild(row);
+        }
+        document.getElementById("acted").textContent = `acted: ${done.size}`;
+      }
+      viewport.addEventListener("scroll", render);
+      spacer.addEventListener("click", (e) => {
+        if (e.target.classList.contains("act")) {
+          done.add(Number(e.target.closest(".row").dataset.index));
+          render();
+        }
+      });
+      render();
+    </script>
+  </body>
+</html>

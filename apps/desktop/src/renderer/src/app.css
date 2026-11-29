@@ -979,3 +979,10 @@ button {
   color: var(--muted);
   font-family: ui-monospace, monospace;
 }
+
+
+/* Scrollable blank tail at the end of a history detail (see HistoryDrawer). */
+.history-tail {
+  flex: none;
+  height: 40px;
+}

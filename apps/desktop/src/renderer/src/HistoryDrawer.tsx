@@ -82,6 +82,9 @@ export function HistoryDrawer({ onClose, onContinue }: { onClose: () => void; on
               <Markdown text={text} />
             </div>
           ))}
+          {/* Real trailing spacer: guarantees extra scrollable blank space at the bottom, so it is
+              obvious when the last message has been reached (a padding-only gap was too subtle). */}
+          <div className="history-tail" aria-hidden />
         </div>
         {detail.sessionFile ? (
           <button className="send history-continue" onClick={() => onContinue(detail.sessionFile!)}>

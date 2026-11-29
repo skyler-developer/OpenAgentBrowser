@@ -402,6 +402,12 @@
   font-weight: 600;
 }
 
+/* Blank space at the very end of the log (see AgentPanel). */
+.agent-tail {
+  flex: none;
+  height: 24px;
+}
+
 /* ---- step groups ---- */
 .tool-group {
   margin: 0;

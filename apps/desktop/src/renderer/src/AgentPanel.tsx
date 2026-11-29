@@ -451,6 +451,8 @@ export const AgentPanel = forwardRef<
             </div>
           );
         })}
+        {/* Scrollable blank tail: reaching the true end is visually obvious. */}
+        {entries.length > 0 ? <div className="agent-tail" aria-hidden /> : null}
       </div>
       {!atBottom && entries.length > 0 ? (
         <button className="jump-bottom" aria-label="回到底部" onClick={jumpToBottom}>

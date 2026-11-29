@@ -1,5 +1,4 @@
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
-import type { RefObject } from "react";
 import type { AgentEvent, AgentMode, AgentState, TabSummary } from "../../shared/ipc";
 import { Markdown } from "./Markdown";
 
@@ -201,58 +200,6 @@ function fileBadge(name: string): string {
   return ext ? ext.toUpperCase().slice(0, 4) : "文件";
 }
 
-const BOUNCE_LIMIT = 60;
-
-/** macOS-style rubber band on the conversation log: a wheel past either end drags the rows with a
- * damped offset (`--elastic`) and they spring back when the gesture stops. Rows are translated
- * rather than the container, so the scrollbar, the scroll position and auto-follow stay untouched. */
-function useElasticScroll(ref: RefObject<HTMLDivElement | null>) {
-  useEffect(() => {
-    const node = ref.current;
-    if (!node) return;
-    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
-    let raw = 0;
-    let settleTimer = 0;
-
-    const paint = () => {
-      // `raw` is signed like the wheel deltas, so it is negated: at the top the rows follow the
-      // gesture downward, at the bottom they lead it upward.
-      node.style.setProperty("--elastic", `${-BOUNCE_LIMIT * Math.tanh(raw / BOUNCE_LIMIT)}px`);
-    };
-    const settle = () => {
-      raw = 0;
-      node.dataset.elastic = "settling";
-      paint();
-      settleTimer = window.setTimeout(() => node.removeAttribute("data-elastic"), 260);
-    };
-
-    const onWheel = (event: WheelEvent) => {
-      if (reduced.matches || Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
-      const atTop = node.scrollTop <= 0;
-      const atBottom = node.scrollTop >= node.scrollHeight - node.clientHeight - 1;
-      // Which sign the offset may take here: negative at the top, positive at the bottom.
-      const edge = atTop ? -1 : atBottom ? 1 : 0;
-      const outward = edge !== 0 && Math.sign(event.deltaY) === edge;
-      if (!outward && raw === 0) return;
-      event.preventDefault();
-      node.removeAttribute("data-elastic");
-      window.clearTimeout(settleTimer);
-      raw += event.deltaY * 0.5;
-      // Wheeling back toward the edge only unwinds the band; it never invert it.
-      raw = edge < 0 ? Math.min(0, raw) : Math.max(0, raw);
-      paint();
-      // Trackpads keep firing after the finger lifts; a short idle gap means the gesture is over.
-      settleTimer = window.setTimeout(settle, 120);
-    };
-
-    node.addEventListener("wheel", onWheel, { passive: false });
-    return () => {
-      node.removeEventListener("wheel", onWheel);
-      window.clearTimeout(settleTimer);
-    };
-  }, [ref]);
-}
-
 // The agent sidebar (panel UI v1): Chrome-calibre spacing scale, markdown for both sides of the
 // conversation, aggregated step blocks, a two-row composer/status bar, and a log that stops
 // auto-scrolling once the reader scrolls up.
@@ -274,7 +221,6 @@ export const AgentPanel = forwardRef<
   const key = useRef(0);
   const pendingStarts = useRef(new Map<string, number>());
   const listRef = useRef<HTMLDivElement>(null);
-  useElasticScroll(listRef);
   const atBottomRef = useRef(true);
   const task = useRef<TaskCounters>({ startedAt: 0, tools: 0, files: 0 });
   /** Set when the user chose "continue conversation" in the history: the next prompt resumes it. */
@@ -515,8 +461,6 @@ export const AgentPanel = forwardRef<
           </span>
         </div>
       ) : null}
-      {/* The viewport clips the rubber band so translated rows never paint over the head or composer. */}
-      <div className="agent-log-viewport">
         <div className="agent-log" role="log" aria-live="polite" aria-relevant="additions" aria-busy={running} ref={listRef} onScroll={onScroll}>
           {entries.length === 0 ? (
             <div className="agent-empty">
@@ -581,7 +525,6 @@ export const AgentPanel = forwardRef<
           })}
           {/* Scrollable blank tail: reaching the true end is visually obvious. */}
           {entries.length > 0 ? <div className="agent-tail" aria-hidden /> : null}
-        </div>
       </div>
       {!atBottom && entries.length > 0 ? (
         <button className="jump-bottom" aria-label="回到底部" onClick={jumpToBottom}>

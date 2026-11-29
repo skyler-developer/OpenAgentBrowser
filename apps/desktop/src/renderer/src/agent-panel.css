@@ -27,12 +27,6 @@
   line-height: 21px;
 }
 
-/* Rubber band (see useElasticScroll): the log itself is nudged inside its clipping viewport, so the
-   scroll offset, the scroll height and the auto-follow are untouched while it moves. */
-.agent-log[data-elastic="settling"] {
-  transition: translate 240ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
 .agent-head {
   flex: none;
   display: flex;
@@ -108,16 +102,11 @@
 }
 
 /* ---- log ---- */
-.agent-log-viewport {
+/* Overscroll bounce is the compositor's: Chromium gives macOS elastic rubber-banding to any
+   composited scroller since 145, so the log must not intercept wheel events itself. */
+.agent-log {
   flex: 1;
   min-height: 0;
-  overflow: hidden;
-}
-
-.agent-log {
-  --elastic: 0px;
-  height: 100%;
-  translate: 0 var(--elastic);
   overflow-y: auto;
   overflow-x: hidden;
   overscroll-behavior: contain;

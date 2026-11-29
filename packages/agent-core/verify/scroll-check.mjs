@@ -1,0 +1,113 @@
+// Checks that the conversation log leaves overscrolling to the compositor: macOS elastic
+// rubber-banding only fires if nothing cancels the wheel gesture, so this asserts we never do.
+// The bounce itself can only be judged on a trackpad.
+//
+//   node packages/agent-core/verify/scroll-check.mjs [debugPort]
+
+import { existsSync, readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+const require = createRequire(import.meta.url);
+const pw = await import(createRequire(require.resolve("@oab/browser-adapter")).resolve("playwright"));
+const chromium = pw.chromium ?? pw.default.chromium;
+
+const portFile = join(homedir(), "Library", "Application Support", "@oab", "desktop", "debug-port");
+const port = /^\d+$/.test(process.argv[2] ?? "") ? process.argv[2] : existsSync(portFile) ? readFileSync(portFile, "utf8").trim() : undefined;
+if (!port) throw new Error("usage: scroll-check.mjs [debugPort] (or start the shell first)");
+
+const browser = await chromium.connectOverCDP({ endpointURL: `http://127.0.0.1:${port}` });
+const ctx = browser.contexts()[0];
+const ui = ctx.pages().find((p) => /localhost:517\d/.test(p.url()));
+if (!ui) throw new Error(`shell UI page not found; pages: ${ctx.pages().map((p) => p.url()).join(", ")}`);
+await ui.reload();
+await ui.waitForTimeout(2000);
+
+// Rank stored tasks by how much visible text their messages carry, then open them until one
+// overflows the log: only an overflowing log has edges to overscroll.
+const candidates = await ui.evaluate(async () => {
+  const scored = [];
+  for (const task of (await window.oab.history.list()).filter((t) => t.sessionFile)) {
+    const detail = await window.oab.history.get(task.id);
+    const text = detail.events.reduce((sum, event) => sum + (event.kind === "message" ? event.text.length : 0), 0);
+    scored.push({ id: task.id, text });
+  }
+  return scored.sort((a, b) => b.text - a.text).slice(0, 8);
+});
+const list = await ui.evaluate(() => window.oab.history.list());
+for (const candidate of candidates) {
+  await ui.click('button[title="历史"]');
+  await ui.waitForSelector(".history-item", { timeout: 5000 });
+  await ui.click(`.history-item:nth-of-type(${list.findIndex((task) => task.id === candidate.id) + 1})`);
+  await ui.waitForTimeout(900);
+  const overflows = await ui.evaluate(() => {
+    const node = document.querySelector(".agent-log");
+    return node.scrollHeight - node.clientHeight > 200;
+  });
+  if (overflows) break;
+}
+
+const log = await ui.$(".agent-log");
+const box = await log.boundingBox();
+if (!box) throw new Error("agent log not laid out");
+await ui.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+
+const read = () =>
+  ui.evaluate(() => {
+    const node = document.querySelector(".agent-log");
+    const style = getComputedStyle(node);
+    return {
+      scrollTop: Math.round(node.scrollTop),
+      max: Math.round(node.scrollHeight - node.clientHeight),
+      overscrollY: style.overscrollBehaviorY,
+      translate: style.translate,
+      elasticVar: node.style.getPropertyValue("--elastic").trim(),
+      viewport: document.querySelectorAll(".agent-log-viewport").length,
+    };
+  });
+
+const passive = await ui.evaluate(() =>
+  [...document.querySelectorAll(".agent-log")].every((node) => {
+    // A wheel listener that cancels the gesture would starve the compositor's elastic controller.
+    const cancelled = node.onwheel !== null;
+    return !cancelled;
+  }),
+);
+
+await ui.evaluate(() => document.querySelector(".agent-log").scrollTo({ top: 0 }));
+await ui.waitForTimeout(150);
+await ui.mouse.wheel(0, -300);
+await ui.waitForTimeout(150);
+const top = await read();
+
+await ui.evaluate(() => {
+  const node = document.querySelector(".agent-log");
+  node.scrollTo({ top: node.scrollHeight });
+});
+await ui.waitForTimeout(250);
+const bottomBefore = await read();
+await ui.mouse.wheel(0, 300);
+await ui.waitForTimeout(150);
+const bottom = await read();
+
+// Inward wheels must still scroll: the log is not virtualising anything.
+await ui.mouse.wheel(0, -400);
+await ui.waitForTimeout(300);
+const inward = await read();
+
+await ui.screenshot({ path: "/tmp/oab-scroll-native.png" });
+console.log(JSON.stringify({ passive, top, bottomBefore, bottom, inward }, null, 2));
+
+const ok =
+  passive &&
+  top.overscrollY !== "none" &&
+  top.scrollTop === 0 &&
+  bottom.scrollTop === bottomBefore.scrollTop &&
+  bottomBefore.max > 0 &&
+  inward.scrollTop < bottomBefore.scrollTop &&
+  top.translate === "none" &&
+  top.elasticVar === "" &&
+  top.viewport === 0;
+console.log(ok ? "PASS" : "FAIL");
+process.exit(ok ? 0 : 1);

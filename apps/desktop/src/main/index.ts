@@ -26,6 +26,7 @@ import { SettingsStore, loadDevEnv, type AppSettings } from "./settings";
 import { HOME_URL, TabManager, type PageContextMenu } from "./tabs";
 import { TaskStore } from "./task-store";
 import { buildAppMenu } from "./menu";
+import { NetworkLog } from "./network-log";
 import { fetchSuggestions } from "./search";
 import { ZoomStore } from "./zoom-store";
 
@@ -73,6 +74,8 @@ export class ShellApp {
   /** Debounces panel-width persistence: a drag sends a width every frame. */
   private panelWidthSaveTimer: NodeJS.Timeout | null = null;
   private readonly pendingPermissions = new Map<number, { webContentsId: number; origin: string; permission: PermissionKind; callback: (granted: boolean) => void }>();
+  /** Distinguishes the network log directories of successive windows (tab ids restart at tab-1 in each). */
+  private windowSeq = 0;
 
   constructor(
     private readonly debuggingPort: number,
@@ -102,6 +105,8 @@ export class ShellApp {
 
   async start(): Promise<void> {
     this.settings = this.settingsStore.load();
+    // Network logs die with their tabs; whatever is on disk is from a crashed or killed previous run.
+    await NetworkLog.purge(this.userData);
     this.registerIpc();
     this.rebuildMenu();
     nativeTheme.themeSource = "system";
@@ -229,6 +234,7 @@ export class ShellApp {
     const temporary = !options.partition.startsWith("persist:");
     win.setTitle(temporary ? "OpenAgentBrowser — 临时窗口" : "OpenAgentBrowser");
     const shellRecord: Shell = { win, tabs: null as unknown as TabManager, agent: null as unknown as AgentProcess, railCollapsed: false, panelVisible: true };
+    const networkLog = new NetworkLog(join(this.userData, "network", `w-${++this.windowSeq}`));
     const tabs = new TabManager({
       contentView: win.contentView,
       partition: options.partition,
@@ -239,6 +245,7 @@ export class ShellApp {
       zoomLevel: (host) => this.zoom.get(host),
       onZoomChange: (host, level) => this.zoom.set(host, level),
       onFindResult: (result) => win.webContents.send(IPC.TABS_FIND_RESULT, result),
+      networkLog,
     });
     shellRecord.tabs = tabs;
     win.on("resize", () => tabs.layout());
@@ -247,6 +254,7 @@ export class ShellApp {
     const agent = new AgentProcess({
       debuggingPort: this.debuggingPort,
       agentDir: this.agentDir,
+      networkDir: networkLog.root,
       settings: () => this.agentSettings(),
       tabs,
       tasks: this.tasks,

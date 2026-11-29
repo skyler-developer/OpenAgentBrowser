@@ -18,6 +18,8 @@ export interface AgentProcessOptions {
   debuggingPort: number;
   /** Directory for the agent's own state and conversation files. */
   agentDir: string;
+  /** This window's network log directory (ADR 0008); the agent reads it with ordinary file tools. */
+  networkDir: string;
   /** Current agent-facing settings; re-read on every start and on `updateSettings`. */
   settings(): Promise<AgentSettings>;
   tabs: TabManager;
@@ -57,7 +59,7 @@ export class AgentProcess {
       child.on("exit", () => this.handleExit());
       port1.on("message", (event: Electron.MessageEvent) => this.handleMessage(event.data));
       port1.start();
-      child.postMessage({ type: "init", debuggingPort: this.options.debuggingPort, settings, agentDir: this.options.agentDir }, [port2]);
+      child.postMessage({ type: "init", debuggingPort: this.options.debuggingPort, settings, agentDir: this.options.agentDir, networkDir: this.options.networkDir }, [port2]);
       this.child = child;
       this.port = port1;
       this.setState("idle");

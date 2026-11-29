@@ -38,6 +38,8 @@ export interface AgentInit {
   settings: AgentSettings;
   /** Directory for pi's own state and for conversation files (persisted across launches). */
   agentDir: string;
+  /** The shell window's network log directory, one sub-directory per tab (ADR 0008). */
+  networkDir: string;
 }
 
 export interface AgentSettingsUpdate {

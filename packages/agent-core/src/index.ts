@@ -24,7 +24,7 @@ export { createPermissionGate, type NavigationPolicy } from "./permission-gate.j
 export { createSiteBlocklist } from "./site-blocklist.js";
 export { createTerminalActionGate } from "./terminal-gate.js";
 export { createDeliverableTools, DELIVERABLE_TOOL_NAMES, resolveDeliverablePath } from "./deliverables.js";
-export { CHAT_PROMPT, LOCAL_PROMPT } from "./prompt.js";
+export { CHAT_PROMPT, LOCAL_PROMPT, networkLogSection, withNetworkLog } from "./prompt.js";
 export type { AgentEvent, AgentMode, AgentSettings, AgentToHost, HostToAgent, ModelProviderSettings, TerminalCategory } from "./protocol.js";
 export type { TabInfo } from "@oab/browser-adapter";
 

@@ -35,8 +35,8 @@ export const BROWSER_TOOL_NAMES = [
   "page_evaluate",
 ] as const;
 
-/** Read-and-browse tools for chat mode (ADR 0005): reading, navigating, following links. */
-export const CHAT_TOOL_NAMES = ["list_tabs", "page_goto", "page_click_link", "page_scroll", "page_scroll_into_view", "page_inner_text", "page_read", "page_wait_for", "page_screenshot", "page_evaluate"] as const;
+/** Read-and-browse tools for chat mode (ADR 0005): reading, navigating, following links; pi's read is for the network logs (ADR 0008). */
+export const CHAT_TOOL_NAMES = ["list_tabs", "page_goto", "page_click_link", "page_scroll", "page_scroll_into_view", "page_inner_text", "page_read", "page_wait_for", "page_screenshot", "page_evaluate", "read"] as const;
 
 /** pi's built-in computer tools, enabled only in local mode. */
 export const COMPUTER_TOOL_NAMES = ["bash", "read", "write", "edit"] as const;

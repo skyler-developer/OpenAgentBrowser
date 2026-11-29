@@ -6,11 +6,14 @@ import type { TabInfo } from "@oab/agent-core";
 import type { FindResult, SearchEngine, TabSummary } from "../shared/ipc";
 import { resolveInput } from "./address";
 import { buildErrorPage } from "./error-page";
+import type { NetworkLog, TabNetworkLog } from "./network-log";
 
 interface Tab {
   id: string;
   view: WebContentsView;
   targetId: string;
+  /** API traffic of this page, written under the window's network log directory (ADR 0008). */
+  log: TabNetworkLog;
   /** True from navigation commit until the page finishes loading. */
   loading: boolean;
   favicon: string | null;
@@ -46,6 +49,8 @@ export interface TabManagerOptions {
   onZoomChange: (host: string, level: number) => void;
   /** ⌘F match counter for the active tab (E2). */
   onFindResult: (result: FindResult) => void;
+  /** Where each tab's API traffic is logged (ADR 0008). */
+  networkLog: NetworkLog;
 }
 
 /** The webContents 'context-menu' fields the shell needs to build Chrome's four menu variants. */
@@ -83,9 +88,12 @@ export class TabManager {
     const view = new WebContentsView({ webPreferences: { partition: this.options.partition } });
     this.options.contentView.addChildView(view);
     view.setBounds(this.options.bounds());
+    const targetId = await targetIdOf(view.webContents);
+    // Recording starts before the first load so that a page's startup requests are captured too.
+    const log = this.options.networkLog.attach(view.webContents, id);
+    log.start();
+    const tab: Tab = { id, view, targetId, log, loading: true, favicon: null, audible: false, pinned: false };
     void view.webContents.loadURL(url);
-    const tab: Tab = { id, view, targetId: "", loading: true, favicon: null, audible: false, pinned: false };
-    tab.targetId = await targetIdOf(view.webContents);
     // Mute Site applies to tabs opened later on the same site, not just the ones open now.
     if (this.mutedSites.has(hostOf(url))) view.webContents.setAudioMuted(true);
     this.tabs.set(id, tab);
@@ -138,6 +146,7 @@ export class TabManager {
       else this.activateIndex(n - 1);
     });
     view.webContents.on("destroyed", () => {
+      tab.log.close();
       this.tabs.delete(id);
       this.order = this.order.filter((tabId) => tabId !== id);
       if (this.activeId === id) this.activate(this.order[0] ?? null);

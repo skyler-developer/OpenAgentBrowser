@@ -20,6 +20,7 @@ apps/desktop/            Electron shell
     agent.ts             AgentProcess: forks the agent utility process and relays MessagePort events
     settings.ts          settings.json / secrets.json (safeStorage) and the dev .env loader
     task-store.ts        task records (task.json + task.jsonl, newest 500)
+    network-log.ts       per-tab API log (ADR 0008): CDP Network session per page view -> index.jsonl + <seq>.json / .jsonl
   src/preload/           Sandboxed preload exposing window.oab.{tabs,omnibox,agent,history,browserHistory,
                          bookmarks,downloads,permissions,settings,shell}
   src/renderer/src/      React UI: TabRail, top bar (AddressBar), AgentPanel sidebar, BookmarksBar, FindBar,
@@ -140,7 +141,7 @@ Complex pages: virtualised lists render only rows near the viewport, so the agen
 
 | Mode | Tools | System prompt |
 |---|---|---|
-| `chat` (default) | `CHAT_TOOL_NAMES`: read, navigate, `page_click_link`, screenshot | `CHAT_PROMPT` |
+| `chat` (default) | `CHAT_TOOL_NAMES`: read, navigate, `page_click_link`, screenshot, pi's built-in `read` (for the network logs, ADR 0008) | `CHAT_PROMPT` |
 | `local` | every browser tool + pi's built-in `bash` / `read` / `write` / `edit` + `codemode` | `LOCAL_PROMPT` |
 
 - The mode is fixed when a prompt is sent (`AgentPrompt.mode`); the switch is disabled while a task runs.
@@ -167,7 +168,7 @@ Each prompt ends with one summary line in the panel: outcome (`完成` / `已停
 
 `packages/agent-core/src/protocol.ts`. The main process forks `@oab/agent-core/worker` (resolved by path, never imported), hands it a `MessagePort`, and then:
 
-- shell -> agent: `init` (debugging port, settings, agent directory), `settings` (on every change; drops open conversations), `tabs` (registry with target ids, pushed on every change and on request), `prompt` (with `mode` and an optional `resume` session file), `reset`, `cancel`
+- shell -> agent: `init` (debugging port, settings, agent directory, the window's network log directory), `settings` (on every change; drops open conversations), `tabs` (registry with target ids, pushed on every change and on request), `prompt` (with `mode` and an optional `resume` session file), `reset`, `cancel`
 - agent -> shell: `ready`, `tabs.request`, `event` (`tool` start/end with the raw tool name, arguments and a scrubbed result summary, assistant `message`, `usage` (per-turn token counts for the panel footer), `handoff`, `blocked`, `file`, `session` (the conversation file, so the task record can point back to it), `done`, `cancelled`, `error`)
 
 Stop is two-step: `cancel` asks the session to abort; if it has not finished within 2 s the shell kills the process. The next prompt starts a fresh one. Verified with the process frozen: the panel reports `失败 · agent process stopped` about 4 s after Stop and the next prompt works.
@@ -186,6 +187,7 @@ Everything lives under Electron's `userData` (`~/Library/Application Support/@oa
 | `history.json` | browser history (title, URL, visited time; newest 500, 30 s de-duplication) | 历史页「清空」 |
 | `bookmarks.json` | flat bookmarks (no folders by design) | 取消收藏 |
 | `zoom.json` | per-site zoom levels | 重置缩放 |
+| `network/<window>/<tabId>/` | per-tab network log (below) | tab close; wiped on every launch |
 
 - The settings page is a renderer view (`SettingsPage`, left section nav) that covers the page area; the shell hides the `WebContentsView`s meanwhile (`shell.setPageHidden`). Settings hold provider/model, default mode, deliverables directory, blocked sites, warn-before-quit, search engine, full-URL display, bookmarks bar and panel width.
 - History drawer: list → detail → 「继续对话」, which sends the next prompt with `resume` = that task's conversation file; the agent is told that page state may have changed and should call `list_tabs` first.
@@ -195,6 +197,21 @@ Everything lives under Electron's `userData` (`~/Library/Application Support/@oa
   resolves input through `address.ts` — explicit schemes and host-like input navigate, everything
   else searches the configured engine (Google by default, DuckDuckGo or Bing selectable).
 - Deliverables go to the configured directory (default `~/Downloads/OpenAgentBrowser/`), which is also the local-mode working directory.
+
+## Network log (ADR 0008)
+
+Every page view gets a CDP `Network` session through `webContents.debugger` (`network-log.ts`), attached before its first load. Only API traffic is recorded (`XHR`, `Fetch`, `EventSource`, `WebSocket`); headers are never written and values of secret-looking keys (`password`, `token`, `secret`, `apikey`, `authorization`, suffix match) are `***` in urls and bodies. Per tab, under `network/<window>/<tabId>/`:
+
+| File | Content |
+|---|---|
+| `index.jsonl` | one line per request in `seq` (start) order, written when the request completes: `t`, `type`, `method`, `url`, `status`, `mime`, `ms`, `reqBytes`, `resBytes`, `redirectedFrom`, `error`, and `detail` pointing at the body file; `ws-close` / `eventsource-close` lines reuse the connection's seq |
+| `<seq>.json` | the request and response bodies of request `seq`: JSON / form bodies as `body` objects, other text as `lines` arrays (every line stays under pi `read`'s 50 KB per-line limit); `truncated` past 64 KB; binary bodies are only sized |
+| `<seq>.jsonl` | WebSocket frames (`dir: sent/recv`) or EventSource messages (`event`) |
+
+- Writes go through one async queue per tab; a finished line waits up to 2 s for earlier requests still in flight, so the index stays in seq order.
+- Caps: the index is cut to the newest 1500 requests at 2000 lines (their detail files go too); frame files stop at 20 MB.
+- The agent reads the log with pi's `read` (both modes) or `bash` (local mode); the directory is passed in `init.networkDir` and spelled out in the system prompt (`networkLogSection`). There is no dedicated tool.
+- Verified by a standalone Electron check (26 checks: masking, truncation, binary, redirect, WS/SSE, ordering, compaction, close cleanup) and `node packages/agent-core/verify/network-log-session.mjs` (chat session exposes `read`, prompts carry the directory). A real-model run of a diagnosis prompt is still open.
 
 ## Build outputs and resolution
 

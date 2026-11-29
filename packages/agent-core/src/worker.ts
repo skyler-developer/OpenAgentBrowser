@@ -21,6 +21,7 @@ import {
   createSiteBlocklist,
   createTerminalActionGate,
   createDeliverableTools,
+  withNetworkLog,
 } from "./index.js";
 import type { AgentEvent, AgentMode, AgentSettings, AgentToHost, HostToAgent } from "./protocol.js";
 
@@ -46,11 +47,11 @@ export function startAgentWorker(parentPort: ParentPortLike): void {
     if (init.type !== "init") return;
     const port = event.ports[0];
     if (!port) return;
-    void run(port, init.debuggingPort, init.settings, init.agentDir);
+    void run(port, init.debuggingPort, init.settings, init.agentDir, init.networkDir);
   });
 }
 
-async function run(port: PortLike, debuggingPort: number, initialSettings: AgentSettings, agentDir: string): Promise<void> {
+async function run(port: PortLike, debuggingPort: number, initialSettings: AgentSettings, agentDir: string, networkDir: string): Promise<void> {
   const send = (message: AgentToHost) => port.postMessage(message);
   const event = (e: AgentEvent) => send({ type: "event", event: e });
   const adapter = await BrowserAdapter.connect({ debuggingPort });
@@ -104,7 +105,7 @@ async function run(port: PortLike, debuggingPort: number, initialSettings: Agent
       agentDir,
       provider: settings.provider,
       apiKey: settings.apiKey,
-      systemPrompt: mode === "local" ? LOCAL_PROMPT : CHAT_PROMPT,
+      systemPrompt: withNetworkLog(mode === "local" ? LOCAL_PROMPT : CHAT_PROMPT, networkDir),
       extensions: extensions(mode),
       tools: toolNames(mode),
       sessionManager,

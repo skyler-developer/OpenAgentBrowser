@@ -158,15 +158,20 @@ export function App() {
             className="panel-resizer"
             role="separator"
             aria-label="调整面板宽度"
-            style={{ right: panelWidth }}
+            style={{ right: panelWidth - 6 }}
             onMouseDown={(event) => {
               event.preventDefault();
               const startX = event.clientX;
               const startWidth = panelWidth;
+              // The native page view sits above the renderer and would swallow mousemove once the
+              // cursor crosses into it; hiding it for the duration keeps the whole drag in the shell
+              // (this was why the second drag after navigating did nothing).
+              void window.oab.shell.setPageHidden(true);
               const onMove = (move: MouseEvent) => setPanelWidth(Math.max(280, Math.min(560, startWidth + (startX - move.clientX))));
               const onUp = (up: MouseEvent) => {
                 window.removeEventListener("mousemove", onMove);
                 window.removeEventListener("mouseup", onUp);
+                void window.oab.shell.setPageHidden(PAGE_OVERLAYS.includes(overlay));
                 void window.oab.shell.setPanelWidth(Math.max(280, Math.min(560, startWidth + (startX - up.clientX))));
               };
               window.addEventListener("mousemove", onMove);

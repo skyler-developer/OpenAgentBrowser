@@ -1140,7 +1140,8 @@ button {
   top: 44px;
   bottom: 0;
   width: 6px;
-  z-index: 20;
+  /* Above the sidebar (which is a later sibling and would otherwise paint over the handle). */
+  z-index: 30;
   cursor: col-resize;
 }
 

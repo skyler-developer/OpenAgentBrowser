@@ -190,8 +190,17 @@ export function App() {
             {overlay === "taskHistory" ? (
               <HistoryDrawer
                 onClose={() => setOverlay("none")}
-                onContinue={(sessionFile) => {
-                  panel.current?.continueConversation(sessionFile);
+                onContinue={(detail) => {
+                  if (detail.sessionFile) {
+                    panel.current?.continueConversation({
+                      sessionFile: detail.sessionFile,
+                      prompt: detail.text,
+                      mode: detail.mode,
+                      outcome: detail.outcome,
+                      startedAt: detail.startedAt,
+                      events: detail.events,
+                    });
+                  }
                   setOverlay("none");
                 }}
               />

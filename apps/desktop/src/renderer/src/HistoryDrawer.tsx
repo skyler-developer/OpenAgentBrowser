@@ -4,7 +4,7 @@ import { fileBadge, TOOL_LABEL, toolDetail } from "./AgentPanel";
 import { Markdown } from "./Markdown";
 
 // Task history drawer: list of past tasks, detail view, and "continue conversation".
-export function HistoryDrawer({ onClose, onContinue }: { onClose: () => void; onContinue: (sessionFile: string) => void }) {
+export function HistoryDrawer({ onClose, onContinue }: { onClose: () => void; onContinue: (detail: TaskDetail) => void }) {
   const [tasks, setTasks] = useState<TaskMeta[]>([]);
   const [detail, setDetail] = useState<TaskDetail | null>(null);
   const [expandedTools, setExpandedTools] = useState<ReadonlySet<number>>(new Set());
@@ -87,7 +87,7 @@ export function HistoryDrawer({ onClose, onContinue }: { onClose: () => void; on
           <div className="history-tail" aria-hidden />
         </div>
         {detail.sessionFile ? (
-          <button className="send history-continue" onClick={() => onContinue(detail.sessionFile!)}>
+          <button className="send history-continue" onClick={() => onContinue(detail)}>
             继续对话
           </button>
         ) : null}

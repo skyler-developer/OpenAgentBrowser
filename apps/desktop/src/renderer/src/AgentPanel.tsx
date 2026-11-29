@@ -20,9 +20,19 @@ interface Entry {
   startedAt?: number;
 }
 
+/** A stored task, replayed into the panel when the user picks 继续对话 in the history drawer. */
+export interface ReplayTask {
+  sessionFile: string;
+  prompt: string;
+  mode: AgentMode;
+  outcome?: "done" | "cancelled" | "failed";
+  startedAt: string;
+  events: AgentEvent[];
+}
+
 export interface AgentPanelHandle {
-  /** Loads a stored conversation; the next prompt continues it. */
-  continueConversation(sessionFile: string): void;
+  /** Replays a stored conversation into the log; the next prompt continues the same session. */
+  continueConversation(task: ReplayTask): void;
 }
 
 const MODE_LABEL: Record<AgentMode, string> = { chat: "对话", local: "本机" };
@@ -121,6 +131,42 @@ function entriesFor(event: AgentEvent, key: { current: number }, task: TaskCount
   }
 }
 
+/** Rebuilds panel entries from a stored task. Tool start events are skipped because the end events
+ * carry the duration and output; the runner's own timing is unknown, so the result line omits seconds. */
+function replayEntries(task: ReplayTask): { entries: Entry[]; usage: { input: number; output: number } } {
+  const key = { current: 0 };
+  const counters: TaskCounters = { startedAt: 0, tools: 0, files: 0 };
+  const usage = { input: 0, output: 0 };
+  // Tool inputs only exist on start events; pair them by callId so replayed rows still expand to content.
+  const inputs = new Map(task.events.flatMap((event) => (event.kind === "tool" && event.phase === "start" ? [[event.callId, event.input] as const] : [])));
+  const entries: Entry[] = [
+    { key: ++key.current, kind: "user", text: task.prompt },
+    {
+      key: ++key.current,
+      kind: "mode",
+      text: `${MODE_LABEL[task.mode]} · ${task.outcome ? OUTCOME_LABEL[task.outcome] : "未完成"} · ${new Date(task.startedAt).toLocaleString()}`,
+    },
+  ];
+  for (const event of task.events) {
+    if (event.kind === "usage") {
+      usage.input += event.input;
+      usage.output += event.output;
+      continue;
+    }
+    if (event.kind === "session" || (event.kind === "tool" && event.phase === "start")) continue;
+    if (event.kind === "tool") {
+      // Start rows are folded into their end row, so replay counts tool calls on the end events.
+      counters.tools += 1;
+      const input = inputs.get(event.callId);
+      entries.push(...entriesFor(event, key, counters).map((entry) => (input === undefined ? entry : { ...entry, input })));
+      continue;
+    }
+    entries.push(...entriesFor(event, key, counters));
+  }
+  entries.push({ key: ++key.current, kind: "mode", text: "已加载历史对话。继续提问即可接着聊；Agent 会先重新查看当前标签页。" });
+  return { entries, usage };
+}
+
 type Block = { kind: "single"; entry: Entry } | { kind: "tools"; key: number; entries: Entry[] };
 
 /** Consecutive tool rows collapse into one 执行步骤 block, so long tasks read as a few summaries
@@ -176,9 +222,16 @@ export const AgentPanel = forwardRef<
   const resumeRef = useRef<string | undefined>(undefined);
 
   useImperativeHandle(ref, () => ({
-    continueConversation(sessionFile) {
-      resumeRef.current = sessionFile;
-      setEntries((current) => [...current, { key: ++key.current, kind: "mode", text: "已加载历史对话。继续提问即可接着聊；Agent 会先重新查看当前标签页。" }]);
+    continueConversation(task) {
+      resumeRef.current = task.sessionFile;
+      const replayed = replayEntries(task);
+      // Keys continue after the replay so later live events never collide with replayed rows.
+      key.current = replayed.entries.reduce((max, entry) => Math.max(max, entry.key), 0);
+      setEntries(replayed.entries);
+      setUsage(replayed.usage);
+      setExpanded(new Set());
+      setGroupOverrides(new Map());
+      atBottomRef.current = true;
     },
   }));
 

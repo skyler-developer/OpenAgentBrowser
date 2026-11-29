@@ -72,7 +72,7 @@ export interface AgentCancel {
 export type HostToAgent = AgentInit | AgentSettingsUpdate | AgentTabsUpdate | AgentPrompt | AgentReset | AgentCancel;
 
 export type AgentEvent =
-  | { kind: "tool"; phase: "start" | "end"; callId: string; tool: string; input?: string; isError?: boolean; durationMs?: number }
+  | { kind: "tool"; phase: "start" | "end"; callId: string; tool: string; input?: string; /** Tool result summary, end events only (A3 detail). */ output?: string; isError?: boolean; durationMs?: number }
   | { kind: "message"; text: string }
   /** A terminal action was withheld: the user must finish it themselves before asking the agent to continue. */
   | { kind: "handoff"; callId: string; category: TerminalCategory; reason: string }

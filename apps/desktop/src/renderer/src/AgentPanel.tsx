@@ -12,6 +12,7 @@ interface Entry {
   /** Tool entries: raw tool name + arguments for the expanded detail (A3). */
   tool?: string;
   input?: string;
+  output?: string;
 }
 
 export interface AgentPanelHandle {
@@ -75,6 +76,7 @@ function entriesFor(event: AgentEvent, key: { current: number }, task: TaskCount
           text: `${TOOL_LABEL[event.tool] ?? event.tool} · ${event.durationMs ?? 0} ms${event.isError ? " (error)" : ""}`,
           error: event.isError,
           tool: event.tool,
+          output: event.output,
         },
       ];
     }
@@ -93,6 +95,15 @@ function entriesFor(event: AgentEvent, key: { current: number }, task: TaskCount
     case "session":
       return [];
   }
+}
+
+/** Shared tool-detail block: friendly name, raw tool name, arguments and (end events) the result.
+ * `{}` / `[]` from a no-argument tool reads as "(无参数)" instead of a confusing empty object. */
+export function toolDetail(tool: string | undefined, input: string | undefined, output?: string): string {
+  const empty = !input || /^\s*(\{\s*\}|\[\s*\])\s*$/.test(input);
+  const lines = [`${TOOL_LABEL[tool ?? ""] ?? tool ?? ""}（${tool ?? ""}）`, `参数：${empty ? "（无参数）" : input}`];
+  if (output) lines.push(`结果：${output}`);
+  return lines.join("\n");
 }
 
 /** Compact token totals for the footer badge: 12.3k in / 0.8k out. */
@@ -148,7 +159,7 @@ export const AgentPanel = forwardRef<
           const ended = entriesFor(event, { current: 0 }, { startedAt: 0, tools: 0, files: 0 })[0]!;
           setEntries((current) =>
             current.map((entry) =>
-              entry.key === startKey ? { ...entry, text: ended.text, running: false, error: ended.error, input: entry.input } : entry,
+              entry.key === startKey ? { ...entry, text: ended.text, running: false, error: ended.error, output: ended.output } : entry,
             ),
           );
           return;
@@ -268,7 +279,7 @@ export const AgentPanel = forwardRef<
                   <span className="tool-text">{entry.text}</span>
                   <span className="tool-caret">{expanded.has(entry.key) ? "⌃" : "⌄"}</span>
                 </button>
-                <pre className="tool-detail">{`${TOOL_LABEL[entry.tool ?? ""] ?? entry.tool ?? ""}（${entry.tool ?? ""}）\n${entry.input?.trim() ? entry.input : "（无参数）"}`}</pre>
+                <pre className="tool-detail">{toolDetail(entry.tool, entry.input, entry.output)}</pre>
               </>
             ) : (
               <>

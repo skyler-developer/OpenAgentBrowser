@@ -118,7 +118,7 @@ async function run(port: PortLike, debuggingPort: number, initialSettings: Agent
         if (e.toolName === "write") starts.set(e.toolCallId, started.args);
       } else if (e.type === "tool_execution_end" && e.toolCallId && e.toolName) {
         const started = sessionStarts.get(e.toolCallId);
-        event({ kind: "tool", phase: "end", callId: e.toolCallId, tool: e.toolName, isError: Boolean(e.isError), durationMs: started ? Date.now() - started : undefined });
+        event({ kind: "tool", phase: "end", callId: e.toolCallId, tool: e.toolName, output: summariseResult((e as { result?: unknown }).result), isError: Boolean(e.isError), durationMs: started ? Date.now() - started : undefined });
         // pi's built-in write tool is how markdown and HTML deliverables get produced.
         const writeArgs = starts.get(e.toolCallId) as { path?: unknown } | undefined;
         if (e.toolName === "write" && !e.isError && typeof writeArgs?.path === "string") {
@@ -192,10 +192,34 @@ async function run(port: PortLike, debuggingPort: number, initialSettings: Agent
   send({ type: "ready" });
 }
 
-function summarise(args: unknown): string | undefined {
+/** Tool results can embed base64 screenshots; keep the detail readable by replacing long data blobs. */
+function summariseResult(result: unknown): string | undefined {
+  if (result === undefined) return undefined;
+  const scrub = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(scrub);
+    if (value && typeof value === "object") {
+      const out: Record<string, unknown> = {};
+      for (const [key, inner] of Object.entries(value as Record<string, unknown>)) {
+        out[key] = key === "data" && typeof inner === "string" && inner.length > 64 ? `[${inner.slice(0, 16)}…]` : scrub(inner);
+      }
+      return out;
+    }
+    return value;
+  };
+  const text = summarise(scrub(result), 400);
+  // codemode returns child tool output as an escaped string, so scrub long base64 runs in the text too.
+  return text?.replace(/[A-Za-z0-9+/]{120,}={0,2}/g, "[binary data]").slice(0, 400);
+}
+
+function summarise(args: unknown, max = 200): string | undefined {
   if (args === undefined) return undefined;
-  const text = typeof args === "string" ? args : JSON.stringify(args);
-  return text.length > 200 ? `${text.slice(0, 200)}…` : text;
+  let text: string;
+  try {
+    text = typeof args === "string" ? args : JSON.stringify(args);
+  } catch {
+    text = String(args);
+  }
+  return text.length > max ? `${text.slice(0, max)}…` : text;
 }
 
 // Entry side effect when started as a utility process.

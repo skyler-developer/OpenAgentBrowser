@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { TaskDetail, TaskMeta } from "../../shared/ipc";
-import { TOOL_LABEL } from "./AgentPanel";
+import { TOOL_LABEL, toolDetail } from "./AgentPanel";
 
 // Task history drawer: list of past tasks, detail view, and "continue conversation".
 export function HistoryDrawer({ onClose, onContinue }: { onClose: () => void; onContinue: (sessionFile: string) => void }) {
@@ -42,7 +42,7 @@ export function HistoryDrawer({ onClose, onContinue }: { onClose: () => void; on
           <div className="entry user">{detail.text}</div>
           <div className="entry mode">{detail.mode === "local" ? "本机模式" : "对话模式"} · {outcome}</div>
           {tools.map((e, i) => {
-            const row = e as { callId: string; tool: string; durationMs?: number; isError?: boolean };
+            const row = e as { callId: string; tool: string; durationMs?: number; isError?: boolean; output?: string };
             const input = inputs.get(row.callId);
             return (
               <div key={i} className={`entry tool ${row.isError ? "error" : ""} ${expandedTools.has(i) ? "expanded" : ""}`}>
@@ -65,7 +65,7 @@ export function HistoryDrawer({ onClose, onContinue }: { onClose: () => void; on
                   </span>
                   <span className="tool-caret">{expandedTools.has(i) ? "⌃" : "⌄"}</span>
                 </button>
-                <pre className="tool-detail">{`${TOOL_LABEL[row.tool] ?? row.tool}（${row.tool}）\n${input?.trim() ? input : "（无参数）"}`}</pre>
+                <pre className="tool-detail">{toolDetail(row.tool, input, row.output)}</pre>
               </div>
             );
           })}

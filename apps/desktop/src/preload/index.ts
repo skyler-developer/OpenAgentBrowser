@@ -1,7 +1,7 @@
 // Preload: exposes the shell's operations to the renderer through contextBridge.
 
 import { contextBridge, ipcRenderer } from "electron";
-import { IPC, type AgentApi, type AgentEvent, type AgentMode, type AgentState, type HistoryApi, type SettingsApi, type ShellApi, type TabsApi } from "../shared/ipc";
+import { IPC, type AgentApi, type AgentEvent, type AgentMode, type AgentState, type HistoryApi, type OmniboxApi, type SettingsApi, type ShellApi, type TabsApi } from "../shared/ipc";
 
 function on<T>(channel: string, listener: (value: T) => void): () => void {
   const handler = (_event: unknown, value: T) => listener(value);
@@ -18,7 +18,23 @@ const tabs: TabsApi = {
   back: () => ipcRenderer.invoke(IPC.TABS_BACK),
   forward: () => ipcRenderer.invoke(IPC.TABS_FORWARD),
   reload: () => ipcRenderer.invoke(IPC.TABS_RELOAD),
+  reopenClosedTab: () => ipcRenderer.invoke(IPC.TABS_REOPEN_CLOSED),
+  duplicate: (id) => ipcRenderer.invoke(IPC.TABS_DUPLICATE, id),
+  moveTab: (id, toIndex) => ipcRenderer.invoke(IPC.TABS_MOVE, id, toIndex),
+  togglePin: (id) => ipcRenderer.invoke(IPC.TABS_TOGGLE_PIN, id),
+  toggleMuteSite: (id) => ipcRenderer.invoke(IPC.TABS_TOGGLE_MUTE_SITE, id),
+  closeOthers: (id) => ipcRenderer.invoke(IPC.TABS_CLOSE_OTHERS, id),
+  closeTabsBelow: (id) => ipcRenderer.invoke(IPC.TABS_CLOSE_BELOW, id),
+  zoomIn: () => ipcRenderer.invoke(IPC.TABS_ZOOM_IN),
+  zoomOut: () => ipcRenderer.invoke(IPC.TABS_ZOOM_OUT),
+  zoomReset: () => ipcRenderer.invoke(IPC.TABS_ZOOM_RESET),
   onChanged: (listener) => on(IPC.TABS_CHANGED, listener),
+};
+
+const omnibox: OmniboxApi = {
+  suggest: (query) => ipcRenderer.invoke(IPC.OMNIBOX_SUGGEST, query),
+  searchSuggest: (query) => ipcRenderer.invoke(IPC.OMNIBOX_SEARCH_SUGGEST, query),
+  removeHistory: (id) => ipcRenderer.invoke(IPC.OMNIBOX_REMOVE_HISTORY, id),
 };
 
 const agent: AgentApi = {
@@ -50,6 +66,13 @@ const settings: SettingsApi = {
 const shell: ShellApi = {
   setPageHidden: (hidden) => ipcRenderer.invoke(IPC.SHELL_SET_PAGE_HIDDEN, hidden),
   newTemporaryWindow: () => ipcRenderer.invoke(IPC.SHELL_NEW_TEMP_WINDOW),
+  popupTabMenu: (id) => ipcRenderer.invoke(IPC.SHELL_POPUP_TAB_MENU, id),
+  layout: () => ipcRenderer.invoke(IPC.SHELL_GET_LAYOUT),
+  setRailCollapsed: (collapsed) => ipcRenderer.invoke(IPC.SHELL_SET_RAIL_COLLAPSED, collapsed),
+  onLayoutChanged: (listener) => on(IPC.SHELL_LAYOUT_CHANGED, listener),
+  onFocusAddressBar: (listener) => on(IPC.SHELL_FOCUS_ADDRESS_BAR, listener),
+  popupOmniboxMenu: () => ipcRenderer.invoke(IPC.SHELL_POPUP_OMNIBOX_MENU),
+  popupReloadMenu: () => ipcRenderer.invoke(IPC.SHELL_POPUP_RELOAD_MENU),
 };
 
-contextBridge.exposeInMainWorld("oab", { tabs, agent, history, settings, shell });
+contextBridge.exposeInMainWorld("oab", { tabs, omnibox, agent, history, settings, shell });

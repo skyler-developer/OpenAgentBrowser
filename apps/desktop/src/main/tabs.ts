@@ -3,15 +3,30 @@
 
 import { WebContentsView, type Rectangle, type View, type WebContents } from "electron";
 import type { TabInfo } from "@oab/agent-core";
-import type { TabSummary } from "../shared/ipc";
+import type { SearchEngine, TabSummary } from "../shared/ipc";
+import { resolveInput } from "./address";
 
 interface Tab {
   id: string;
   view: WebContentsView;
   targetId: string;
+  /** True from navigation commit until the page finishes loading. */
+  loading: boolean;
+  favicon: string | null;
+  /** The tab is currently playing audio (drives the speaker indicator). */
+  audible: boolean;
+  pinned: boolean;
 }
 
-/** Where the page views go: the area left of the sidebar, below the top strip. */
+/** A closed tab, kept so Shift-Cmd-T can reopen it. */
+interface ClosedTab {
+  url: string;
+  title: string;
+}
+
+const MAX_CLOSED_TABS = 25;
+
+/** Where the page views go: the area right of the tab rail, left of the sidebar, below the top bar. */
 export type ContentBounds = () => Rectangle;
 
 export interface TabManagerOptions {
@@ -19,46 +34,215 @@ export interface TabManagerOptions {
   bounds: ContentBounds;
   /** Session partition for every tab. Without a `persist:` prefix it is in-memory only. */
   partition: string;
+  /** The search engine new searches go to (settings, matrix decision). */
+  engine: () => SearchEngine;
+  /** Called when a page finishes loading, so the shell can record browser history (D4/H1). */
+  onVisit: (url: string, title: string) => void;
 }
 
 export class TabManager {
   private readonly tabs = new Map<string, Tab>();
+  /** Tab order in the rail; pinned tabs always sit at the front of this array. */
+  private order: string[] = [];
   private activeId: string | null = null;
   private seq = 0;
   private readonly listeners = new Set<() => void>();
   private hidden = false;
+  /** Hosts the user muted (Chrome's Mute Site is site-wide). */
+  private readonly mutedSites = new Set<string>();
+  private readonly closed: ClosedTab[] = [];
 
   constructor(private readonly options: TabManagerOptions) {}
 
-  async create(url: string): Promise<TabSummary> {
+  async create(url: string, options?: { atIndex?: number; activate?: boolean }): Promise<TabSummary> {
     const id = `tab-${++this.seq}`;
     const view = new WebContentsView({ webPreferences: { partition: this.options.partition } });
     this.options.contentView.addChildView(view);
     view.setBounds(this.options.bounds());
     void view.webContents.loadURL(url);
-    const tab: Tab = { id, view, targetId: await targetIdOf(view.webContents) };
+    const tab: Tab = { id, view, targetId: "", loading: true, favicon: null, audible: false, pinned: false };
+    tab.targetId = await targetIdOf(view.webContents);
+    // Mute Site applies to tabs opened later on the same site, not just the ones open now.
+    if (this.mutedSites.has(hostOf(url))) view.webContents.setAudioMuted(true);
     this.tabs.set(id, tab);
-    view.webContents.on("page-title-updated", () => this.notify());
-    view.webContents.on("did-navigate", () => this.notify());
-    view.webContents.on("did-navigate-in-page", () => this.notify());
-    view.webContents.on("did-finish-load", () => this.notify());
-    view.webContents.on("destroyed", () => {
-      this.tabs.delete(id);
-      if (this.activeId === id) this.activate(this.tabs.keys().next().value ?? null);
+    const index = options?.atIndex ?? this.order.length;
+    this.order.splice(index, 0, id);
+    view.webContents.on("page-title-updated", () => {
+      this.notify();
+      this.onVisitIfLoaded(tab);
+    });
+    view.webContents.on("page-favicon-updated", (_e, favicons: string[]) => {
+      tab.favicon = favicons[favicons.length - 1] ?? tab.favicon;
       this.notify();
     });
-    this.activate(id);
+    // Chrome's spinner runs from commit until load completes (verified on-device), not until "interactive".
+    view.webContents.on("did-start-loading", () => {
+      tab.loading = true;
+      this.notify();
+    });
+    view.webContents.on("did-stop-loading", () => {
+      tab.loading = false;
+      this.applyVisibility();
+      this.onVisitIfLoaded(tab);
+      this.notify();
+    });
+    view.webContents.on("did-navigate", () => {
+      this.applyVisibility();
+      this.notify();
+    });
+    view.webContents.on("did-navigate-in-page", () => this.notify());
+    view.webContents.on("audio-state-changed", ({ audible }) => {
+      tab.audible = audible;
+      this.notify();
+    });
+    // Chrome keeps Cmd+1..9 out of its menus; key equivalents are per-window, so we watch the page's keys here.
+    // Cmd+1..8 select by absolute position, Cmd+9 selects the last tab, out-of-range presses do nothing.
+    view.webContents.on("before-input-event", (event, input) => {
+      if (input.type !== "keyDown") return;
+      if (input.control && !input.meta && !input.alt && input.key === "Tab") {
+        event.preventDefault();
+        this.cycle(input.shift ? -1 : 1);
+        return;
+      }
+      if (!input.meta || input.control || input.alt || input.shift) return;
+      const digit = /^Digit([1-9])$/.exec(input.code);
+      if (!digit || this.order.length === 0) return;
+      event.preventDefault();
+      const n = Number(digit[1]);
+      if (n === 9) this.activateLast();
+      else this.activateIndex(n - 1);
+    });
+    view.webContents.on("destroyed", () => {
+      this.tabs.delete(id);
+      this.order = this.order.filter((tabId) => tabId !== id);
+      if (this.activeId === id) this.activate(this.order[0] ?? null);
+      this.notify();
+    });
+    if (options?.activate !== false) this.activate(id);
+    else this.notify();
     return this.summary(tab);
   }
 
   activate(id: string | null): void {
     this.activeId = id;
-    for (const [tabId, tab] of this.tabs) tab.view.setVisible(!this.hidden && tabId === id);
+    this.applyVisibility();
     this.notify();
   }
 
+  /** Selects a tab by its position in the rail; out-of-range presses do nothing (Chrome behavior). */
+  activateIndex(index: number): void {
+    const id = this.order[index];
+    if (id) this.activate(id);
+  }
+
+  activateLast(): void {
+    this.activate(this.order[this.order.length - 1] ?? null);
+  }
+
+  /** Cycles to the next or previous tab in the rail, wrapping around. */
+  cycle(delta: 1 | -1): void {
+    if (this.order.length === 0) return;
+    const current = this.activeId ? this.order.indexOf(this.activeId) : -1;
+    const next = (current + delta + this.order.length) % this.order.length;
+    this.activate(this.order[next] ?? null);
+  }
+
   close(id: string): void {
-    this.tabs.get(id)?.view.webContents.close();
+    const tab = this.tabs.get(id);
+    if (!tab) return;
+    const url = tab.view.webContents.getURL();
+    if (url && url !== HOME_URL) this.closed.push({ url, title: tab.view.webContents.getTitle() });
+    if (this.closed.length > MAX_CLOSED_TABS) this.closed.shift();
+    tab.view.webContents.close();
+  }
+
+  /** Closes the active tab (menu Close Tab / Cmd-W when the renderer has no focused element). */
+  closeActive(): void {
+    if (this.activeId) this.close(this.activeId);
+  }
+
+  /** Removes a tab from this window without closing its page, for Move Tab to New Window. */
+  detach(id: string): void {
+    const tab = this.tabs.get(id);
+    if (!tab) return;
+    this.tabs.delete(id);
+    this.order = this.order.filter((tabId) => tabId !== id);
+    if (this.activeId === id) this.activate(this.order[0] ?? null);
+    this.notify();
+  }
+
+  indexOf(id: string): number {
+    return this.order.indexOf(id);
+  }
+
+  count(): number {
+    return this.order.length;
+  }
+
+  /** Whether the site's host is in the mute list (the context menu's checkbox state). */
+  isSiteMuted(host: string): boolean {
+    return this.mutedSites.has(host);
+  }
+
+  /** Closes every tab except the given one (Close Other Tabs). */
+  closeOthers(id: string): void {
+    for (const tabId of [...this.order]) {
+      if (tabId !== id) this.close(tabId);
+    }
+  }
+
+  /** Closes the tabs below the given one in the rail; disabled for the bottom tab. */
+  closeTabsBelow(id: string): void {
+    const index = this.order.indexOf(id);
+    if (index < 0) return;
+    for (const tabId of this.order.slice(index + 1)) this.close(tabId);
+  }
+
+  async reopenClosedTab(): Promise<TabSummary | null> {
+    const last = this.closed.pop();
+    if (!last) return null;
+    return this.create(last.url);
+  }
+
+  async duplicate(id: string): Promise<void> {
+    const tab = this.tabs.get(id);
+    if (!tab) return;
+    const index = this.order.indexOf(id);
+    await this.create(tab.view.webContents.getURL(), { atIndex: index + 1 });
+  }
+
+  /** Moves a tab within the rail. */
+  moveTab(id: string, toIndex: number): void {
+    const from = this.order.indexOf(id);
+    if (from < 0) return;
+    const clamped = Math.max(0, Math.min(this.order.length - 1, toIndex));
+    this.order.splice(from, 1);
+    this.order.splice(clamped, 0, id);
+    this.notify();
+  }
+
+  togglePin(id: string): void {
+    const tab = this.tabs.get(id);
+    if (!tab) return;
+    tab.pinned = !tab.pinned;
+    const from = this.order.indexOf(id);
+    // Pinned tabs sit at the front as a block; unpinning drops the tab right after that block.
+    this.order.splice(from, 1);
+    const pinnedCount = this.order.filter((tabId) => this.tabs.get(tabId)?.pinned).length;
+    this.order.splice(tab.pinned ? 0 : pinnedCount, 0, id);
+    this.notify();
+  }
+
+  toggleMuteSite(id: string): void {
+    const tab = this.tabs.get(id);
+    if (!tab) return;
+    const host = hostOf(tab.view.webContents.getURL());
+    if (this.mutedSites.has(host)) this.mutedSites.delete(host);
+    else this.mutedSites.add(host);
+    for (const other of this.tabs.values()) {
+      if (hostOf(other.view.webContents.getURL()) === host) other.view.webContents.setAudioMuted(this.mutedSites.has(host));
+    }
+    this.notify();
   }
 
   private activeTab(): Tab | undefined {
@@ -67,7 +251,11 @@ export class TabManager {
 
   /** Navigation actions on the active tab. */
   navigate(input: string): void {
-    const url = normalizeAddressInput(input);
+    const { url } = resolveInput(input, this.options.engine());
+    void this.activeTab()?.view.webContents.loadURL(url);
+  }
+  /** Navigates the active tab to an already-resolved URL (search fallback, paste-and-go). */
+  navigateUrl(url: string): void {
     void this.activeTab()?.view.webContents.loadURL(url);
   }
   back(): void {
@@ -79,18 +267,65 @@ export class TabManager {
   reload(): void {
     this.activeTab()?.view.webContents.reload();
   }
+  /** Reloads one specific tab (the context menu can act on a background tab). */
+  reloadTab(id: string): void {
+    this.tabs.get(id)?.view.webContents.reload();
+  }
+  hardReload(): void {
+    this.activeTab()?.view.webContents.reloadIgnoringCache();
+  }
+  stopLoading(): void {
+    this.activeTab()?.view.webContents.stop();
+  }
+  /** Zoom on the active tab; per-site memory arrives with the E batch. */
+  zoomIn(): void {
+    this.zoomBy(0.5);
+  }
+  zoomOut(): void {
+    this.zoomBy(-0.5);
+  }
+  zoomReset(): void {
+    this.activeTab()?.view.webContents.setZoomLevel(0);
+    this.notify();
+  }
+  private zoomBy(delta: number): void {
+    const active = this.activeTab()?.view.webContents;
+    if (!active) return;
+    active.setZoomLevel(active.getZoomLevel() + delta);
+    this.notify();
+  }
+  /** Opens the page's own devtools (Chrome's Alt-Cmd-I), detached so it never covers the page. */
+  activeDevTools(): void {
+    this.activeTab()?.view.webContents.openDevTools({ mode: "detach" });
+  }
 
-  list(): TabSummary[] {
-    return [...this.tabs.values()].map((tab) => this.summary(tab));
+  /** Normal / Hard / Empty Cache and Hard Reload (D6). The cache clear is session-wide: Electron
+   * has no per-origin cache clear, so this is heavier than Chrome's site-scoped variant. */
+  emptyCacheHardReload(): void {
+    const active = this.activeTab();
+    if (!active) return;
+    void active.view.webContents.session.clearCache().then(() => active.view.webContents.reloadIgnoringCache());
   }
 
   /** Tabs as the agent process sees them (with CDP target ids). */
   listForAgent(): TabInfo[] {
-    return [...this.tabs.values()].map((tab) => ({ id: tab.id, targetId: tab.targetId, url: tab.view.webContents.getURL(), title: tab.view.webContents.getTitle() }));
+    return [...this.order].map((id) => {
+      const { webContents } = this.tabs.get(id)!.view;
+      return { id, targetId: this.tabs.get(id)!.targetId, url: webContents.getURL(), title: webContents.getTitle() };
+    });
   }
 
   activeTabId(): string | null {
     return this.activeId;
+  }
+
+  /** Tabs in rail order, for the renderer. */
+  list(): TabSummary[] {
+    return this.order.map((id) => this.summary(this.tabs.get(id)!));
+  }
+
+  tab(id: string): Tab | undefined {
+    return this.tabs.get(id);
   }
 
   /** Re-lays out every page view; call on window resize. */
@@ -102,7 +337,22 @@ export class TabManager {
   /** Shows or hides the page area (hidden while the settings page covers it). */
   setHidden(hidden: boolean): void {
     this.hidden = hidden;
-    for (const [tabId, tab] of this.tabs) tab.view.setVisible(!hidden && tabId === this.activeId);
+    this.applyVisibility();
+  }
+
+  /** One rule for view visibility: only the active tab shows, and the new-tab page is drawn by the
+   * renderer (its page view stays hidden so React can own the area, matrix N1). */
+  private applyVisibility(): void {
+    for (const [tabId, tab] of this.tabs) {
+      const visible = !this.hidden && tabId === this.activeId && !isNewTabPage(tab.view.webContents.getURL());
+      tab.view.setVisible(visible);
+    }
+  }
+
+  private onVisitIfLoaded(tab: Tab): void {
+    const { webContents } = tab.view;
+    if (webContents.isLoading()) return;
+    this.options.onVisit(webContents.getURL(), webContents.getTitle());
   }
 
   onChange(listener: () => void): () => void {
@@ -113,6 +363,7 @@ export class TabManager {
   private summary(tab: Tab): TabSummary {
     const { webContents } = tab.view;
     const history = webContents.navigationHistory;
+    const host = hostOf(webContents.getURL());
     return {
       id: tab.id,
       url: webContents.getURL(),
@@ -120,6 +371,12 @@ export class TabManager {
       active: tab.id === this.activeId,
       canGoBack: history.canGoBack(),
       canGoForward: history.canGoForward(),
+      loading: tab.loading,
+      favicon: tab.favicon,
+      audible: tab.audible,
+      muted: this.mutedSites.has(host),
+      pinned: tab.pinned,
+      zoomPercent: Math.round(Math.pow(1.2, webContents.getZoomLevel()) * 100),
     };
   }
 
@@ -128,17 +385,21 @@ export class TabManager {
   }
 }
 
-/** Turns address-bar input into a URL: URLs are kept (scheme added if missing), anything else becomes a Bing search. */
-export function normalizeAddressInput(input: string): string {
-  const text = input.trim();
-  if (!text) return HOME_URL;
-  if (/^[a-z][a-z0-9+.-]*:/i.test(text)) return text;
-  if (/\s/.test(text) || !/^[^\s/]+\.[^\s/]+/.test(text)) return `${SEARCH_URL}${encodeURIComponent(text)}`;
-  return `https://${text}`;
+/** The new tab opens on the in-shell Agent page (matrix N1), drawn by the renderer. */
+export const HOME_URL = "about:blank";
+
+/** The new-tab page: the renderer draws the Agent composer over the hidden page view (matrix N1). */
+function isNewTabPage(url: string): boolean {
+  return url === "" || url === "about:blank";
 }
 
-export const HOME_URL = "https://www.bing.com";
-const SEARCH_URL = "https://www.bing.com/search?q=";
+function hostOf(url: string): string {
+  try {
+    return new URL(url).host;
+  } catch {
+    return url;
+  }
+}
 
 // Identity only: a short-lived debugger session yields the CDP target id of this WebContents.
 async function targetIdOf(webContents: WebContents): Promise<string> {

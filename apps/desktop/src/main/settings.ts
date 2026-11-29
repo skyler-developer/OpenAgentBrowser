@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { safeStorage } from "electron";
-import type { AgentMode, ModelProviderSettings } from "@oab/agent-core";
+import type { AgentMode, ModelProviderSettings, SearchEngine } from "../shared/ipc";
 
 export interface AppSettings {
   provider: ModelProviderSettings;
@@ -13,6 +13,12 @@ export interface AppSettings {
   workspaceDir: string;
   /** Domains the agent may not touch; one per line in the settings page. */
   blockedSites: string[];
+  /** Chrome's app-menu option: confirm before Cmd-Q quits while windows are open. */
+  warnBeforeQuit: boolean;
+  /** Default search engine (matrix decision: Google, switchable, no commercial tie). */
+  searchEngine: SearchEngine;
+  /** View menu's Always Show Full URLs (matrix D8). */
+  alwaysShowFullUrls: boolean;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -20,6 +26,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   defaultMode: "chat",
   workspaceDir: join(homedir(), "Downloads", "OpenAgentBrowser"),
   blockedSites: [],
+  warnBeforeQuit: false,
+  searchEngine: "google",
+  alwaysShowFullUrls: false,
 };
 
 /** Where this build keeps settings; passed in so this module stays testable. */

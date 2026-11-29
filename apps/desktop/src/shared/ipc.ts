@@ -12,6 +12,18 @@ export interface TabSummary {
   active: boolean;
   canGoBack: boolean;
   canGoForward: boolean;
+  /** True from navigation commit until the page finishes loading (matches Chrome's spinner). */
+  loading: boolean;
+  /** Last favicon the page announced, if any. */
+  favicon: string | null;
+  /** The tab is currently playing audio (Chrome shows the speaker indicator). */
+  audible: boolean;
+  /** The tab's site is muted (Mute Site is site-wide in Chrome). */
+  muted: boolean;
+  /** Pinned tabs sit at the top of the rail and shrink to favicon width. */
+  pinned: boolean;
+  /** Zoom as a percentage (100 = default); Chrome shows it in the omnibox when it differs. */
+  zoomPercent: number;
 }
 
 export type AgentState = "stopped" | "idle" | "running";
@@ -26,8 +38,45 @@ export interface TabsApi {
   back(): Promise<void>;
   forward(): Promise<void>;
   reload(): Promise<void>;
+  /** Closes and reopens the most recently closed tab (Shift-Cmd-T). */
+  reopenClosedTab(): Promise<TabSummary | null>;
+  duplicate(id: string): Promise<void>;
+  /** Moves a tab within the rail; drop-outside-to-new-window is not implemented yet. */
+  moveTab(id: string, toIndex: number): Promise<void>;
+  togglePin(id: string): Promise<void>;
+  /** Mutes or unmutes every tab on the tab's site. */
+  toggleMuteSite(id: string): Promise<void>;
+  closeOthers(id: string): Promise<void>;
+  /** Closes the tabs below this one in the rail (vertical variant of Close Tabs to the Right). */
+  closeTabsBelow(id: string): Promise<void>;
+  /** Zoom on the active tab (matrix D9; per-site memory arrives with E3). */
+  zoomIn(): Promise<void>;
+  zoomOut(): Promise<void>;
+  zoomReset(): Promise<void>;
   /** Subscribes to the full tab list on every change. Returns an unsubscribe function. */
   onChanged(listener: (tabs: TabSummary[]) => void): () => void;
+}
+
+/** Search engine choice in settings (matrix decision: Google default, switchable, no commercial tie). */
+export type SearchEngine = "google" | "duckduckgo" | "bing";
+
+/** One row of the omnibox dropdown (matrix D4): a visit from history or a search suggestion. */
+export interface OmniboxSuggestion {
+  kind: "history" | "suggest";
+  /** The text shown in the row; for history rows this is the title (or URL when untitled). */
+  text: string;
+  /** History rows: the URL to navigate to and the entry id (for hover-X / Shift-Backspace removal). */
+  url?: string;
+  id?: number;
+}
+
+export interface OmniboxApi {
+  /** History matches only, answered without network so the dropdown opens instantly. */
+  suggest(query: string): Promise<OmniboxSuggestion[]>;
+  /** The search engine's suggestions; arrives a moment later and is merged into the dropdown. */
+  searchSuggest(query: string): Promise<OmniboxSuggestion[]>;
+  /** Removes one history entry (hover-X on a row, or Shift-Backspace on the selected row). */
+  removeHistory(id: number): Promise<void>;
 }
 
 export interface AgentApi {
@@ -73,6 +122,12 @@ export interface AppSettingsView {
   defaultMode: AgentMode;
   workspaceDir: string;
   blockedSites: string[];
+  /** Confirm before Cmd-Q quits (the app-menu checkbox). */
+  warnBeforeQuit: boolean;
+  /** Default search engine for omnibox searches and the new-tab page fallback. */
+  searchEngine: SearchEngine;
+  /** Always show `https://` in the address bar (View menu checkbox, matrix D8). */
+  alwaysShowFullUrls: boolean;
   /** Whether a key is stored (never the key itself). */
   hasApiKey: boolean;
   /** Whether the OS keychain is available to store the key encrypted. */
@@ -87,10 +142,42 @@ export interface SettingsApi {
   pickDirectory(): Promise<string | null>;
 }
 
+/** Window layout shared by the main process (native page views) and the renderer (CSS).
+ * The renderer's CSS values must match; both sides import these numbers. */
+export const LAYOUT = {
+  /** Height of the top bar (address bar row); page views start below it. */
+  stripHeight: 44,
+  /** Width of the vertical tab rail. */
+  railWidth: 220,
+  /** Width of the collapsed rail (favicon icons only). */
+  railCollapsedWidth: 44,
+  /** Width of the agent sidebar; page views end left of it. */
+  sidebarWidth: 360,
+} as const;
+
+/** Per-window shell layout state the renderer must mirror (main process is the source of truth). */
+export interface LayoutState {
+  /** The tab rail is collapsed to a favicon column (Shift-Cmd-L). */
+  railCollapsed: boolean;
+  /** Views, not layout: the View menu's Always Show Full URLs checkbox (D8). */
+  showFullUrls: boolean;
+}
+
 export interface ShellApi {
   /** Hides or shows the page views (the settings page covers the page area). */
   setPageHidden(hidden: boolean): Promise<void>;
   newTemporaryWindow(): Promise<void>;
+  /** Opens the native tab context menu for the given tab, at the mouse cursor. */
+  popupTabMenu(id: string): Promise<void>;
+  layout(): Promise<LayoutState>;
+  setRailCollapsed(collapsed: boolean): Promise<void>;
+  onLayoutChanged(listener: (state: LayoutState) => void): () => void;
+  /** Cmd-L from the menu: focuses the address bar in the focused window's renderer. */
+  onFocusAddressBar(listener: () => void): () => void;
+  /** The omnibox context menu (D5): Paste and Go / Paste and Search, handled in the main process. */
+  popupOmniboxMenu(): Promise<void>;
+  /** The reload button's menu (D6): Normal / Hard / Empty Cache and Hard Reload. */
+  popupReloadMenu(): Promise<void>;
 }
 
 export const IPC = {
@@ -102,6 +189,16 @@ export const IPC = {
   TABS_BACK: "tabs:back",
   TABS_FORWARD: "tabs:forward",
   TABS_RELOAD: "tabs:reload",
+  TABS_REOPEN_CLOSED: "tabs:reopen-closed",
+  TABS_DUPLICATE: "tabs:duplicate",
+  TABS_MOVE: "tabs:move",
+  TABS_TOGGLE_PIN: "tabs:toggle-pin",
+  TABS_TOGGLE_MUTE_SITE: "tabs:toggle-mute-site",
+  TABS_CLOSE_OTHERS: "tabs:close-others",
+  TABS_CLOSE_BELOW: "tabs:close-below",
+  TABS_ZOOM_IN: "tabs:zoom-in",
+  TABS_ZOOM_OUT: "tabs:zoom-out",
+  TABS_ZOOM_RESET: "tabs:zoom-reset",
   TABS_CHANGED: "tabs:changed",
   AGENT_STATE: "agent:state",
   AGENT_MODE: "agent:mode",
@@ -122,6 +219,16 @@ export const IPC = {
   SETTINGS_PICK_DIR: "settings:pick-dir",
   SHELL_SET_PAGE_HIDDEN: "shell:set-page-hidden",
   SHELL_NEW_TEMP_WINDOW: "shell:new-temp-window",
+  SHELL_POPUP_TAB_MENU: "shell:popup-tab-menu",
+  SHELL_GET_LAYOUT: "shell:get-layout",
+  SHELL_SET_RAIL_COLLAPSED: "shell:set-rail-collapsed",
+  SHELL_LAYOUT_CHANGED: "shell:layout-changed",
+  SHELL_FOCUS_ADDRESS_BAR: "shell:focus-address-bar",
+  SHELL_POPUP_OMNIBOX_MENU: "shell:popup-omnibox-menu",
+  SHELL_POPUP_RELOAD_MENU: "shell:popup-reload-menu",
+  OMNIBOX_SUGGEST: "omnibox:suggest",
+  OMNIBOX_SEARCH_SUGGEST: "omnibox:search-suggest",
+  OMNIBOX_REMOVE_HISTORY: "omnibox:remove-history",
 } as const;
 
 export type { AgentSettings };

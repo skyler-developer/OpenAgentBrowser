@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
-import type { AgentMode, AppSettingsView } from "../../shared/ipc";
+import type { AgentMode, AppSettingsView, SearchEngine } from "../../shared/ipc";
 
 // Settings page: model provider and key, default mode, deliverables directory, site blocklist,
-// clearing browsing data. Covers the page area while open (the shell hides the page views).
-export function SettingsPage({ onClose }: { onClose: () => void }) {
+// warn-before-quit, clearing browsing data. Covers the page area while open (the shell hides the page views).
+export function SettingsPage({ railWidth, onClose }: { railWidth: number; onClose: () => void }) {
   const [view, setView] = useState<AppSettingsView | null>(null);
   const [providerId, setProviderId] = useState("deepseek");
   const [baseUrl, setBaseUrl] = useState("");
@@ -11,6 +11,9 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
   const [defaultMode, setDefaultMode] = useState<AgentMode>("chat");
   const [workspaceDir, setWorkspaceDir] = useState("");
   const [blocked, setBlocked] = useState("");
+  const [warnQuit, setWarnQuit] = useState(false);
+  const [searchEngine, setSearchEngine] = useState<SearchEngine>("google");
+  const [fullUrls, setFullUrls] = useState(false);
   const [key, setKey] = useState("");
   const [status, setStatus] = useState("");
 
@@ -23,6 +26,9 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
       setDefaultMode(v.defaultMode);
       setWorkspaceDir(v.workspaceDir);
       setBlocked(v.blockedSites.join("\n"));
+      setWarnQuit(v.warnBeforeQuit);
+      setSearchEngine(v.searchEngine);
+      setFullUrls(v.alwaysShowFullUrls);
     });
   }, []);
 
@@ -32,6 +38,9 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
       defaultMode,
       workspaceDir,
       blockedSites: blocked.split("\n").map((s) => s.trim()).filter(Boolean),
+      warnBeforeQuit: warnQuit,
+      searchEngine,
+      alwaysShowFullUrls: fullUrls,
     });
     setStatus("已保存");
     window.setTimeout(() => setStatus(""), 1500);
@@ -49,7 +58,7 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
   };
 
   return (
-    <div className="settings">
+    <div className="settings" style={{ left: railWidth }}>
       <div className="settings-head">
         <h2>设置</h2>
         <button className="nav" onClick={onClose} aria-label="Close settings">✕</button>
@@ -91,6 +100,24 @@ export function SettingsPage({ onClose }: { onClose: () => void }) {
           </div>
           <label>AI 不可访问的网站（每行一个域名，含子域名）</label>
           <textarea value={blocked} onChange={(e) => setBlocked(e.target.value)} rows={4} placeholder={"bank.example.com\ninternal.example.com"} />
+        </section>
+        <section>
+          <h3>外观与行为</h3>
+          <label>默认搜索引擎</label>
+          <select value={searchEngine} onChange={(e) => setSearchEngine(e.target.value as SearchEngine)}>
+            <option value="google">Google</option>
+            <option value="duckduckgo">DuckDuckGo</option>
+            <option value="bing">Bing</option>
+          </select>
+          <label className="checkbox-row">
+            <input type="checkbox" checked={fullUrls} onChange={(e) => setFullUrls(e.target.checked)} />
+            地址栏始终显示完整 URL（与「显示」菜单同一开关）
+          </label>
+          <label className="checkbox-row">
+            <input type="checkbox" checked={warnQuit} onChange={(e) => setWarnQuit(e.target.checked)} />
+            退出前确认（⌘Q）
+          </label>
+          <p className="hint">与 Chrome 的「按住 ⌘Q 确认」不同，这里弹确认框（菜单栏同一开关）。</p>
         </section>
         <section>
           <h3>浏览数据</h3>

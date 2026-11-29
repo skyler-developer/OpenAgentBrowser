@@ -31,58 +31,150 @@ button {
   cursor: pointer;
 }
 
-/* ---- top strip: tabs + address bar ---- */
-.strip {
+/* ---- window chrome: left tab rail + top bar ---- */
+.rail-slot-fixed {
   position: absolute;
   top: 0;
   left: 0;
-  right: 0;
-  height: 44px;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 0 8px;
+  bottom: 0;
+  z-index: 10;
 }
 
-.tabs {
+.rail {
   display: flex;
-  align-items: center;
-  gap: 4px;
-  max-width: 50%;
-  overflow: hidden;
+  flex-direction: column;
+  height: 100%;
+  border-right: 1px solid light-dark(#e4e4e7, #3f3f46);
+  background: light-dark(#ececee, #232327);
 }
 
-.tab {
-  display: inline-flex;
+.rail-scroll {
+  flex: 1;
+  overflow-y: auto;
+  /* top clearance: the native traffic lights (hiddenInset) sit over the rail's top-left corner. */
+  padding: 36px 8px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.rail-tab {
+  display: flex;
   align-items: center;
   gap: 8px;
-  max-width: 200px;
-  height: 30px;
+  min-height: 30px;
   padding: 0 10px;
   border-radius: 8px;
   cursor: default;
+  user-select: none;
 }
 
-.tab.active {
+.rail-tab.active {
   background: var(--panel);
 }
 
-.title {
+.rail-tab.pinned {
+  padding: 0 13px;
+}
+
+.rail-tab.drop-before {
+  box-shadow: inset 0 2px 0 var(--accent);
+}
+
+.favicon {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  border-radius: 3px;
+}
+
+.favicon.fallback {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+/* Chrome's tab spinner: shown in place of the favicon while the page loads. */
+.spinner {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  border: 2px solid var(--muted);
+  border-top-color: transparent;
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.audio {
+  flex: none;
+  font-size: 11px;
+}
+
+.rail .title {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.close {
+.rail-tab .close {
+  margin-left: auto;
   opacity: 0.6;
   padding: 0 2px;
+  font-size: 14px;
+  border-radius: 4px;
 }
 
-.new {
-  width: 30px;
+.rail-tab .close:hover {
+  background: light-dark(#d4d4d8, #52525b);
+}
+
+.rail[data-collapsed] .rail-tab {
+  justify-content: center;
+  padding: 0;
+}
+
+.rail .new {
   height: 30px;
+  margin: 0 8px 8px;
   border-radius: 8px;
   font-size: 18px;
+  color: var(--muted);
+}
+
+.rail .new:hover {
+  background: var(--panel);
+  color: var(--fg);
+}
+
+.rail .new.icon-only {
+  margin: 0 8px 8px;
+}
+
+/* ---- top bar: address bar + actions; drag region for the hiddenInset title bar ---- */
+.topbar {
+  position: absolute;
+  top: 0;
+  height: 44px;
+  right: 360px;
+  left: 220px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 12px 0 76px;
+  -webkit-app-region: drag;
+}
+
+.topbar .address,
+.topbar .strip-actions {
+  -webkit-app-region: no-drag;
 }
 
 .address {
@@ -90,6 +182,223 @@ button {
   display: flex;
   align-items: center;
   gap: 2px;
+  position: relative;
+}
+
+/* ---- omnibox suggestions (D4) ---- */
+.omnibox {
+  position: relative;
+  flex: 1;
+  display: flex;
+}
+
+.suggestions {
+  position: absolute;
+  top: 36px;
+  left: 0;
+  right: 0;
+  padding: 6px;
+  border-radius: 10px;
+  background: light-dark(#ffffff, #2c2c31);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.suggest-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 6px;
+  cursor: default;
+}
+
+.suggest-row.on {
+  background: light-dark(#e4e4e7, #3f3f46);
+}
+
+.suggest-icon {
+  width: 16px;
+  text-align: center;
+  font-size: 12px;
+  opacity: 0.7;
+}
+
+.suggest-text {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.suggest-text b {
+  font-weight: 600;
+}
+
+.suggest-remove {
+  opacity: 0.5;
+  padding: 0 4px;
+  border-radius: 4px;
+}
+
+.suggest-remove:hover {
+  opacity: 1;
+  background: light-dark(#d4d4d8, #52525b);
+}
+
+/* ---- site info + zoom popovers (D7 / D9) ---- */
+.site-panel,
+.zoom-panel {
+  position: absolute;
+  top: 36px;
+  z-index: 40;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: light-dark(#ffffff, #2c2c31);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 200px;
+}
+
+.site-panel {
+  left: 30px;
+}
+
+.site-panel p {
+  margin: 0;
+  font-size: 12px;
+}
+
+.site-panel hr {
+  width: 100%;
+  border: 0;
+  border-top: 1px solid light-dark(#e4e4e7, #3f3f46);
+  margin: 2px 0;
+}
+
+.site-panel button {
+  text-align: left;
+  padding: 4px 6px;
+  border-radius: 6px;
+  font-size: 12px;
+}
+
+.site-panel button:disabled {
+  color: var(--muted);
+  cursor: default;
+}
+
+.zoom-panel {
+  right: 30px;
+  flex-direction: row;
+  align-items: center;
+  min-width: 0;
+}
+
+.zoom-panel button {
+  width: 28px;
+  height: 26px;
+  border-radius: 6px;
+}
+
+.zoom-panel button:nth-child(2) {
+  width: 56px;
+}
+
+.zoom-panel button:hover {
+  background: light-dark(#e4e4e7, #3f3f46);
+}
+
+.zoom-chip {
+  width: auto;
+  padding: 0 6px;
+  font-size: 12px;
+}
+
+/* ---- new tab page: the Agent composer (N1–N4) ---- */
+.ntp {
+  position: absolute;
+  top: 44px;
+  right: 360px;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg);
+}
+
+.ntp-composer {
+  width: min(640px, 78%);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 18px 18px 12px;
+  border-radius: 16px;
+  background: var(--panel);
+  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.12);
+}
+
+.ntp-composer textarea {
+  border: 0;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  font-size: 15px;
+  line-height: 1.5;
+  resize: none;
+  outline: none;
+  min-height: 52px;
+}
+
+.ntp-footer {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.ntp-modes {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--bg);
+}
+
+.ntp-modes button {
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 6px;
+  color: var(--muted);
+}
+
+.ntp-modes button.on {
+  background: var(--panel);
+  color: var(--fg);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+}
+
+.ntp-model {
+  color: var(--muted);
+}
+
+.ntp-hint {
+  margin-left: auto;
+  color: var(--muted);
+}
+
+.checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .nav {

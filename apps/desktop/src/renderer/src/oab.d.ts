@@ -1,8 +1,8 @@
-import type { TabsApi, AgentApi, HistoryApi, SettingsApi, ShellApi } from "../../shared/ipc";
+import type { TabsApi, AgentApi, HistoryApi, OmniboxApi, SettingsApi, ShellApi } from "../../shared/ipc";
 
 declare global {
   interface Window {
-    oab: { tabs: TabsApi; agent: AgentApi; history: HistoryApi; settings: SettingsApi; shell: ShellApi };
+    oab: { tabs: TabsApi; omnibox: OmniboxApi; agent: AgentApi; history: HistoryApi; settings: SettingsApi; shell: ShellApi };
   }
 }
 

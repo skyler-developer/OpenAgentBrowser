@@ -11,7 +11,7 @@ function on<T>(channel: string, listener: (value: T) => void): () => void {
 
 const tabs: TabsApi = {
   list: () => ipcRenderer.invoke(IPC.TABS_LIST),
-  create: () => ipcRenderer.invoke(IPC.TABS_CREATE),
+  create: (url) => ipcRenderer.invoke(IPC.TABS_CREATE, url),
   activate: (id) => ipcRenderer.invoke(IPC.TABS_ACTIVATE, id),
   close: (id) => ipcRenderer.invoke(IPC.TABS_CLOSE, id),
   navigate: (input) => ipcRenderer.invoke(IPC.TABS_NAVIGATE, input),

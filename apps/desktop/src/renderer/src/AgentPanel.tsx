@@ -1,5 +1,6 @@
-import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import type { AgentEvent, AgentMode, AgentState, TabSummary } from "../../shared/ipc";
+import { Markdown } from "./Markdown";
 
 interface Entry {
   key: number;
@@ -28,7 +29,7 @@ const MODE_LABEL: Record<AgentMode, string> = { chat: "对话", local: "本机" 
 
 const OUTCOME_LABEL = { done: "完成", cancelled: "已停止", failed: "失败" } as const;
 
-/** Friendly one-line summaries for the tool-step blocks (A3; Tabbit's "已完成网页搜索 ⌄" form). */
+/** Friendly one-line summaries for the tool-step blocks (A3). */
 export const TOOL_LABEL: Record<string, string> = {
   browser_navigate: "打开网页",
   browser_click: "点击页面元素",
@@ -42,16 +43,34 @@ export const TOOL_LABEL: Record<string, string> = {
   list_tabs: "查看标签页",
 };
 
+/** Shared tool-detail block: friendly name, raw tool name, arguments and (end events) the result.
+ * `{}` / `[]` from a no-argument tool reads as "(无参数)" instead of a confusing empty object. */
+export function toolDetail(tool: string | undefined, input: string | undefined, output?: string): string {
+  const empty = !input || /^\s*(\{\s*\}|\[\s*\])\s*$/.test(input);
+  const lines = [`${TOOL_LABEL[tool ?? ""] ?? tool ?? ""}（${tool ?? ""}）`, `参数：${empty ? "（无参数）" : input}`];
+  if (output) lines.push(`结果：${output}`);
+  return lines.join("\n");
+}
+
+/** Compact token totals for the footer: 12.3k in / 0.8k out. */
+function formatTokens(count: number): string {
+  if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(1)}M`;
+  if (count >= 1_000) return `${(count / 1_000).toFixed(1)}k`;
+  return String(count);
+}
+
 interface TaskCounters {
   startedAt: number;
   tools: number;
   files: number;
 }
 
-/** One summary line per task: outcome, elapsed time, tool calls, files produced. */
+/** One summary line per task: outcome, elapsed time (when known), tool calls, files produced.
+ * `startedAt` stays 0 for prompts sent outside the panel (e.g. straight through the agent API). */
 function outcomeLine(outcome: keyof typeof OUTCOME_LABEL, task: TaskCounters): string {
-  const seconds = ((Date.now() - task.startedAt) / 1000).toFixed(1);
-  const parts = [`${seconds}s`, `${task.tools} 次工具调用`];
+  const parts: string[] = [];
+  if (task.startedAt > 0) parts.push(`${((Date.now() - task.startedAt) / 1000).toFixed(1)}s`);
+  parts.push(`${task.tools} 次工具调用`);
   if (task.files) parts.push(`${task.files} 个文件`);
   return `${OUTCOME_LABEL[outcome]} · ${parts.join(" · ")}`;
 }
@@ -102,26 +121,10 @@ function entriesFor(event: AgentEvent, key: { current: number }, task: TaskCount
   }
 }
 
-/** Shared tool-detail block: friendly name, raw tool name, arguments and (end events) the result.
- * `{}` / `[]` from a no-argument tool reads as "(无参数)" instead of a confusing empty object. */
-export function toolDetail(tool: string | undefined, input: string | undefined, output?: string): string {
-  const empty = !input || /^\s*(\{\s*\}|\[\s*\])\s*$/.test(input);
-  const lines = [`${TOOL_LABEL[tool ?? ""] ?? tool ?? ""}（${tool ?? ""}）`, `参数：${empty ? "（无参数）" : input}`];
-  if (output) lines.push(`结果：${output}`);
-  return lines.join("\n");
-}
-
-/** Compact token totals for the footer badge: 12.3k in / 0.8k out. */
-function formatTokens(count: number): string {
-  if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(1)}M`;
-  if (count >= 1_000) return `${(count / 1_000).toFixed(1)}k`;
-  return String(count);
-}
-
 type Block = { kind: "single"; entry: Entry } | { kind: "tools"; key: number; entries: Entry[] };
 
-/** Consecutive tool rows collapse into one "执行步骤" block (Tabbit's aggregation), so long tasks
- * read as a few summaries instead of a wall of rows. */
+/** Consecutive tool rows collapse into one 执行步骤 block, so long tasks read as a few summaries
+ * instead of a wall of rows (Tabbit's aggregation; finished groups close themselves). */
 function groupEntries(entries: Entry[]): Block[] {
   const blocks: Block[] = [];
   let tools: Entry[] = [];
@@ -140,8 +143,15 @@ function groupEntries(entries: Entry[]): Block[] {
   return blocks;
 }
 
-// The agent sidebar (matrix A1–A7): resizable, top actions (new / history / search), aggregated
-// tool-step blocks, model + token footer, state-aware input placeholder, and empty-state suggestions.
+/** 11px file badge: the extension (or a generic glyph) instead of an emoji icon. */
+export function fileBadge(name: string): string {
+  const ext = /\.([a-z0-9]{1,5})$/i.exec(name)?.[1];
+  return ext ? ext.toUpperCase().slice(0, 4) : "文件";
+}
+
+// The agent sidebar (panel UI v1): Chrome-calibre spacing scale, markdown for both sides of the
+// conversation, aggregated step blocks, a two-row composer/status bar, and a log that stops
+// auto-scrolling once the reader scrolls up.
 export const AgentPanel = forwardRef<
   AgentPanelHandle,
   { activeTab?: TabSummary; model: string; onOpenHistory: () => void; onPromptSent: () => void }
@@ -154,13 +164,13 @@ export const AgentPanel = forwardRef<
   const [expanded, setExpanded] = useState<ReadonlySet<number>>(new Set());
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
-  /** Ticks while a tool is running so its row shows a live elapsed time. */
   const [now, setNow] = useState(() => Date.now());
-  /** Per-group expand overrides; groups default open while running, closed once finished. */
   const [groupOverrides, setGroupOverrides] = useState<ReadonlyMap<number, boolean>>(new Map());
+  const [atBottom, setAtBottom] = useState(true);
   const key = useRef(0);
   const pendingStarts = useRef(new Map<string, number>());
   const listRef = useRef<HTMLDivElement>(null);
+  const atBottomRef = useRef(true);
   const task = useRef<TaskCounters>({ startedAt: 0, tools: 0, files: 0 });
   /** Set when the user chose "continue conversation" in the history: the next prompt resumes it. */
   const resumeRef = useRef<string | undefined>(undefined);
@@ -190,9 +200,7 @@ export const AgentPanel = forwardRef<
           const ended = entriesFor(event, { current: 0 }, { startedAt: 0, tools: 0, files: 0 })[0]!;
           setEntries((current) =>
             current.map((entry) =>
-              entry.key === startKey
-                ? { ...entry, text: ended.text, running: false, error: ended.error, output: ended.output, durationMs: ended.durationMs }
-                : entry,
+              entry.key === startKey ? { ...entry, text: ended.text, running: false, error: ended.error, output: ended.output, durationMs: ended.durationMs } : entry,
             ),
           );
           return;
@@ -209,19 +217,39 @@ export const AgentPanel = forwardRef<
     };
   }, []);
 
-  useEffect(() => {
-    listRef.current?.scrollTo({ top: listRef.current.scrollHeight });
-  }, [entries]);
-
+  // Live elapsed time for running tool rows.
   useEffect(() => {
     if (!entries.some((entry) => entry.kind === "tool" && entry.running)) return;
     const timer = window.setInterval(() => setNow(Date.now()), 250);
     return () => window.clearInterval(timer);
   }, [entries]);
 
+  // Follow the tail only while the reader is at the bottom; scrolling up never yanks the view.
+  useEffect(() => {
+    if (!atBottomRef.current) return;
+    const frame = requestAnimationFrame(() => listRef.current?.scrollTo({ top: listRef.current.scrollHeight }));
+    return () => cancelAnimationFrame(frame);
+  }, [entries]);
+
+  const onScroll = () => {
+    const element = listRef.current;
+    if (!element) return;
+    const near = element.scrollHeight - element.scrollTop - element.clientHeight < 48;
+    atBottomRef.current = near;
+    setAtBottom(near);
+  };
+
+  const jumpToBottom = () => {
+    const element = listRef.current;
+    if (!element) return;
+    element.scrollTo({ top: element.scrollHeight, behavior: "smooth" });
+    atBottomRef.current = true;
+    setAtBottom(true);
+  };
+
   const running = state === "running";
   const needle = query.trim().toLowerCase();
-  const visible = needle ? entries.filter((entry) => entry.text.toLowerCase().includes(needle)) : entries;
+  const visible = useMemo(() => (needle ? entries.filter((entry) => entry.text.toLowerCase().includes(needle)) : entries), [entries, needle]);
 
   const switchMode = async (next: AgentMode) => {
     if (next === mode || running) return;
@@ -242,6 +270,7 @@ export const AgentPanel = forwardRef<
     setEntries([]);
     setUsage({ input: 0, output: 0 });
     setExpanded(new Set());
+    setGroupOverrides(new Map());
     resumeRef.current = undefined;
   };
 
@@ -251,6 +280,7 @@ export const AgentPanel = forwardRef<
     setEntries((current) => [...current, { key: ++key.current, kind: "user", text }]);
     setInput("");
     task.current = { startedAt: Date.now(), tools: 0, files: 0 };
+    atBottomRef.current = true;
     // The history drawer covers the panel; it must not hide the running task or its Stop button.
     onPromptSent();
     void window.oab.agent.prompt(text, resumeRef.current);
@@ -266,30 +296,100 @@ export const AgentPanel = forwardRef<
     });
   };
 
+  const statusText = state === "stopped" ? "未开始" : running ? "执行中" : activeTab ? `当前页 · ${activeTab.title || activeTab.url}` : "就绪";
+
+  const renderEntry = (entry: Entry) => {
+    switch (entry.kind) {
+      case "user":
+      case "agent":
+        return (
+          <div key={entry.key} className={`entry ${entry.kind} ${entry.error ? "error" : ""}`}>
+            <Markdown text={entry.text} />
+          </div>
+        );
+      case "file":
+        return (
+          <div key={entry.key} className="entry file">
+            <button className="file-card" title={entry.path} aria-label={`在 Finder 中显示 ${entry.text}`} onClick={() => entry.path && void window.oab.agent.reveal(entry.path)}>
+              <span className="file-badge">{fileBadge(entry.text)}</span>
+              <span className="file-name">{entry.text}</span>
+              <span className="file-action">在 Finder 中显示</span>
+            </button>
+          </div>
+        );
+      case "handoff":
+        return (
+          <div key={entry.key} className="entry handoff">
+            <span className="entry-tag">需你接手</span>
+            <span>{entry.text}</span>
+          </div>
+        );
+      case "blocked":
+        return (
+          <div key={entry.key} className="entry blocked">
+            <span className="entry-tag">已拦截</span>
+            <span>{entry.text}</span>
+          </div>
+        );
+      case "result":
+        return (
+          <div key={entry.key} className={`entry result ${entry.error ? "error" : ""}`}>
+            <span className="result-dot" aria-hidden />
+            <span>{entry.text}</span>
+          </div>
+        );
+      case "mode":
+        return (
+          <div key={entry.key} className="entry mode">
+            {entry.text}
+          </div>
+        );
+      case "tool":
+        return null;
+    }
+  };
+
   return (
     <div className={`agent ${mode === "local" ? "local" : ""}`}>
       <div className="agent-head">
-        <span className={`status ${state}`}>{activeTab && state === "idle" ? `当前页：${activeTab.title || activeTab.url}` : state}</span>
-        {mode === "local" ? <span className="badge-local">本机模式</span> : null}
+        <span className={`status ${state}`} title={statusText}>
+          {statusText}
+        </span>
+        {mode === "local" ? <span className="badge-local">本机</span> : null}
         <span className="head-actions">
-          <button className={`nav ${searchOpen ? "on" : ""}`} title="搜索对话" onClick={() => setSearchOpen((open) => !open)}>
+          <button className={`nav ${searchOpen ? "on" : ""}`} title="搜索对话" aria-label="搜索对话" aria-pressed={searchOpen} onClick={() => setSearchOpen((open) => !open)}>
             ⌕
           </button>
-          <button className="nav" title="新对话" onClick={() => void newConversation()} disabled={running}>
-            ＋
+          <button className="nav" title="新对话" aria-label="新对话" onClick={() => void newConversation()} disabled={running}>
+            +
           </button>
-          <button className="nav" title="历史" onClick={onOpenHistory}>
+          <button className="nav" title="历史" aria-label="历史任务" onClick={onOpenHistory}>
             ☰
           </button>
         </span>
       </div>
       {searchOpen ? (
         <div className="agent-search">
-          <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索对话内容" spellCheck={false} autoFocus />
-          <span className="hint">{needle ? `${visible.length} 条` : ""}</span>
+          <input
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                setQuery("");
+                setSearchOpen(false);
+              }
+            }}
+            placeholder="搜索对话内容"
+            aria-label="搜索对话内容"
+            spellCheck={false}
+            autoFocus
+          />
+          <span className="hint" aria-live="polite">
+            {needle ? `${visible.length} 条` : ""}
+          </span>
         </div>
       ) : null}
-      <div className="agent-log" ref={listRef}>
+      <div className="agent-log" role="log" aria-live="polite" aria-relevant="additions" aria-busy={running} ref={listRef} onScroll={onScroll}>
         {entries.length === 0 ? (
           <div className="agent-empty">
             <p>{mode === "local" ? "描述一个任务，Agent 可以操作浏览器、文件和命令。" : "问点什么，或让它打开链接查一查。"}</p>
@@ -304,37 +404,14 @@ export const AgentPanel = forwardRef<
           </div>
         ) : null}
         {groupEntries(visible).map((block) => {
-          if (block.kind === "single") {
-            const entry = block.entry;
-            return (
-              <div key={entry.key} className={`entry ${entry.kind} ${entry.error ? "error" : ""} ${entry.running ? "running" : ""}`}>
-                {entry.kind === "file" ? (
-                  <button className="file-card" title={entry.path} onClick={() => entry.path && void window.oab.agent.reveal(entry.path)}>
-                    <span className="tool-dot">📄</span>
-                    <span className="file-name">{entry.text}</span>
-                    <span className="file-action">在 Finder 中显示</span>
-                  </button>
-                ) : (
-                  <>
-                    {entry.kind === "handoff" ? <span className="tool-dot">✋</span> : null}
-                    {entry.kind === "blocked" ? <span className="tool-dot">🚫</span> : null}
-                    <span>{entry.text}</span>
-                  </>
-                )}
-              </div>
-            );
-          }
+          if (block.kind === "single") return renderEntry(block.entry);
           const groupRunning = block.entries.some((entry) => entry.running);
           const open = groupOverrides.get(block.key) ?? groupRunning;
           const startedAt = Math.min(...block.entries.map((entry) => entry.startedAt ?? now));
           const totalMs = block.entries.reduce((sum, entry) => sum + (entry.durationMs ?? 0), 0);
-          const meta = groupRunning
-            ? `${((now - startedAt) / 1000).toFixed(1)}s`
-            : totalMs > 0
-              ? `${(totalMs / 1000).toFixed(1)}s`
-              : "";
+          const meta = groupRunning ? `${((now - startedAt) / 1000).toFixed(1)}s` : totalMs > 0 ? `${(totalMs / 1000).toFixed(1)}s` : "";
           return (
-            <div key={`group-${block.key}`} className={`tool-group ${open ? "" : "collapsed"}`}>
+            <div key={`group-${block.key}`} className={`tool-group ${open ? "" : "collapsed"}`} aria-live="off">
               <button
                 className="tool-group-head"
                 onClick={() =>
@@ -344,27 +421,30 @@ export const AgentPanel = forwardRef<
                     return next;
                   })
                 }
+                aria-expanded={open}
                 title="展开/收起执行步骤"
               >
-                <span className="tool-dot">{groupRunning ? "◌" : "✓"}</span>
+                <span className={`dot ${groupRunning ? "spin" : "done"}`} aria-hidden />
                 <span className="tool-group-title">执行步骤 · {block.entries.length} 步</span>
                 <span className="tool-group-meta">{meta}</span>
-                <span className="tool-caret">{open ? "⌃" : "⌄"}</span>
+                <span className="caret" aria-hidden>
+                  {open ? "▾" : "▸"}
+                </span>
               </button>
               <div className="tool-group-body">
                 {block.entries.map((entry) => (
                   <div key={entry.key} className={`entry tool ${entry.error ? "error" : ""} ${entry.running ? "running" : ""} ${expanded.has(entry.key) ? "expanded" : ""}`}>
-                    <button className="tool-block" onClick={() => toggleExpanded(entry.key)} title="展开/收起参数与结果">
-                      <span className="tool-dot">{entry.running ? "◌" : "✓"}</span>
-                      <span className="tool-text">
-                        {entry.running
-                          ? `${entry.text} · ${((now - (entry.startedAt ?? now)) / 1000).toFixed(1)}s`
-                          : entry.text}
-                      </span>
+                    <button className="tool-block" onClick={() => toggleExpanded(entry.key)} aria-expanded={expanded.has(entry.key)} title="展开/收起参数与结果">
+                      <span className={`dot ${entry.running ? "spin" : entry.error ? "fail" : "done"}`} aria-hidden />
+                      <span className="tool-text">{entry.running ? `${entry.text} · ${((now - (entry.startedAt ?? now)) / 1000).toFixed(1)}s` : entry.text}</span>
                       <span className="tool-chip">{entry.tool}</span>
-                      <span className="tool-caret">{expanded.has(entry.key) ? "⌃" : "⌄"}</span>
+                      <span className="caret" aria-hidden>
+                        {expanded.has(entry.key) ? "▾" : "▸"}
+                      </span>
                     </button>
-                    <pre className="tool-detail">{toolDetail(entry.tool, entry.input, entry.output)}</pre>
+                    <pre className="tool-detail" aria-label="工具参数与结果" tabIndex={0}>
+                      {toolDetail(entry.tool, entry.input, entry.output)}
+                    </pre>
                   </div>
                 ))}
               </div>
@@ -372,6 +452,11 @@ export const AgentPanel = forwardRef<
           );
         })}
       </div>
+      {!atBottom && entries.length > 0 ? (
+        <button className="jump-bottom" aria-label="回到底部" onClick={jumpToBottom}>
+          回到底部
+        </button>
+      ) : null}
       <div className="agent-input">
         <input
           value={input}
@@ -379,30 +464,37 @@ export const AgentPanel = forwardRef<
           onKeyDown={(event) => {
             if (event.key === "Enter") submit();
           }}
-          placeholder={running ? "Agent 正在执行…（可先写下来，结束后发送）" : state === "stopped" ? "输入任务开始使用 Agent" : mode === "local" ? "让 Agent 去做（浏览器、文件、命令都可以）" : "问点什么，或让它打开链接查一查"}
+          placeholder={running ? "执行中…可先写下来" : "输入任务，让 Agent 去做"}
+          aria-label="输入任务"
         />
         {running ? (
-          <button className="stop" onClick={() => void window.oab.agent.cancel()}>
-            Stop
+          <button className="stop" title="停止当前任务" onClick={() => void window.oab.agent.cancel()}>
+            停止
           </button>
         ) : (
-          <button className="send" onClick={submit} disabled={!input.trim()}>
-            Send
+          <button className="send" title="发送（Enter）" onClick={submit} disabled={!input.trim()}>
+            发送
           </button>
         )}
       </div>
-      <div className="agent-foot">
-        <span className="agent-model" title="当前模型（设置页可改）">
-          {model || "未配置模型"}
-          {usage.input + usage.output > 0 ? ` · ${formatTokens(usage.input)} in / ${formatTokens(usage.output)} out` : ""}
-        </span>
-      </div>
-      <div className={`mode-switch ${running ? "disabled" : ""}`} title={running ? "任务运行中不能切换模式" : "模式在下发任务时生效"}>
-        {(["chat", "local"] as const).map((value) => (
-          <button key={value} className={mode === value ? "on" : ""} disabled={running} onClick={() => void switchMode(value)}>
-            {MODE_LABEL[value]}
-          </button>
-        ))}
+      <div className="agent-bar">
+        <div className="mode-switch" role="group" aria-label="权限模式" title={running ? "任务运行中不能切换模式" : "模式在下发任务时生效"}>
+          {(["chat", "local"] as const).map((value) => (
+            <button key={value} className={mode === value ? "on" : ""} aria-pressed={mode === value} disabled={running} onClick={() => void switchMode(value)}>
+              {MODE_LABEL[value]}
+            </button>
+          ))}
+        </div>
+        <div className="agent-foot">
+          <span className="agent-model" title="当前模型（设置页可改）">
+            {model || "未配置模型"}
+          </span>
+          {usage.input + usage.output > 0 ? (
+            <span className="agent-tokens" title="本对话累计 token">
+              {formatTokens(usage.input)} in / {formatTokens(usage.output)} out
+            </span>
+          ) : null}
+        </div>
       </div>
     </div>
   );

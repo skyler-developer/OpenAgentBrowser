@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { OmniboxSuggestion, TabSummary } from "../../shared/ipc";
 
 // Address bar (matrix D2–D9): URL/search input with a suggestions dropdown (history + engine
@@ -22,6 +22,10 @@ export function AddressBar({
   const [zoomOpen, setZoomOpen] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const requestSeq = useRef(0);
+  /** Set on focus; the layout effect selects all once the full-URL value has committed. Selecting
+   * inside the focus handler is too early: React re-renders with the full URL afterwards and moves
+   * the caret to the end, so typing would append instead of replace. */
+  const selectPending = useRef(false);
   const longPress = useRef<number | null>(null);
   const compact = displayUrl(active?.url ?? "", showFullUrls);
   const open = draft !== null && suggestions.length > 0;
@@ -58,6 +62,12 @@ export function AddressBar({
   useEffect(() => {
     return window.oab.shell.onFocusAddressBar(() => input.current?.focus());
   }, []);
+
+  useLayoutEffect(() => {
+    if (!selectPending.current || !input.current || draft === null) return;
+    selectPending.current = false;
+    input.current.select();
+  }, [draft]);
 
   const choose = (row: OmniboxSuggestion) => {
     const target = row.kind === "history" ? row.url ?? row.text : row.text;
@@ -138,9 +148,9 @@ export function AddressBar({
           value={value}
           onChange={(event) => setDraft(event.target.value)}
           onKeyDown={onKeyDown}
-          onFocus={(event) => {
+          onFocus={() => {
+            selectPending.current = true;
             setDraft(active?.url ?? "");
-            event.currentTarget.select();
           }}
           onBlur={() => {
             setDraft(null);

@@ -30,7 +30,8 @@ export type AgentState = "stopped" | "idle" | "running";
 
 export interface TabsApi {
   list(): Promise<TabSummary[]>;
-  create(): Promise<TabSummary>;
+  /** Opens a new tab; without a URL it opens the in-shell new-tab page. */
+  create(url?: string): Promise<TabSummary>;
   activate(id: string): Promise<void>;
   close(id: string): Promise<void>;
   /** Navigates the active tab; the input may be a URL or a search term. */

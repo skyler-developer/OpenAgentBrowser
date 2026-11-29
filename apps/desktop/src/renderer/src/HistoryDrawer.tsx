@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { TaskDetail, TaskMeta } from "../../shared/ipc";
-import { TOOL_LABEL, toolDetail } from "./AgentPanel";
+import { fileBadge, TOOL_LABEL, toolDetail } from "./AgentPanel";
+import { Markdown } from "./Markdown";
 
 // Task history drawer: list of past tasks, detail view, and "continue conversation".
 export function HistoryDrawer({ onClose, onContinue }: { onClose: () => void; onContinue: (sessionFile: string) => void }) {
@@ -58,12 +59,12 @@ export function HistoryDrawer({ onClose, onContinue }: { onClose: () => void; on
                     })
                   }
                 >
-                  <span className="tool-dot">{row.isError ? "✕" : "✓"}</span>
+                  <span className={`dot ${row.isError ? "fail" : "done"}`} aria-hidden />
                   <span className="tool-text">
                     {TOOL_LABEL[row.tool] ?? row.tool}
                     {row.durationMs !== undefined ? ` · ${row.durationMs} ms` : ""}
                   </span>
-                  <span className="tool-caret">{expandedTools.has(i) ? "⌃" : "⌄"}</span>
+                  <span className="caret" aria-hidden>{expandedTools.has(i) ? "▾" : "▸"}</span>
                 </button>
                 <pre className="tool-detail">{toolDetail(row.tool, input, row.output)}</pre>
               </div>
@@ -71,13 +72,15 @@ export function HistoryDrawer({ onClose, onContinue }: { onClose: () => void; on
           })}
           {files.map((path) => (
             <button key={path} className="file-card" title={path} onClick={() => void window.oab.agent.reveal(path)}>
-              <span>📄</span>
+              <span className="file-badge">{fileBadge(path.split("/").pop() ?? path)}</span>
               <span className="file-name">{path.split("/").pop()}</span>
               <span className="file-action">在 Finder 中显示</span>
             </button>
           ))}
           {messages.map((text, i) => (
-            <div key={i} className="entry agent">{text}</div>
+            <div key={i} className="entry agent">
+              <Markdown text={text} />
+            </div>
           ))}
         </div>
         {detail.sessionFile ? (

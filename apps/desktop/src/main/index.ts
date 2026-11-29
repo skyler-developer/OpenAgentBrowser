@@ -463,7 +463,7 @@ export class ShellApp {
       (event: Electron.IpcMainInvokeEvent, ...args: unknown[]) => fn(this.shellFor(event.sender.id), ...args);
 
     ipcMain.handle(IPC.TABS_LIST, perWindow((s) => s.tabs.list()));
-    ipcMain.handle(IPC.TABS_CREATE, perWindow((s) => s.tabs.create(HOME_URL)));
+    ipcMain.handle(IPC.TABS_CREATE, perWindow((s, url) => s.tabs.create(typeof url === "string" && url ? url : HOME_URL)));
     ipcMain.handle(IPC.TABS_ACTIVATE, perWindow((s, id) => s.tabs.activate(String(id))));
     ipcMain.handle(IPC.TABS_CLOSE, perWindow((s, id) => s.tabs.close(String(id))));
     ipcMain.handle(IPC.TABS_NAVIGATE, perWindow((s, input) => s.tabs.navigate(String(input))));

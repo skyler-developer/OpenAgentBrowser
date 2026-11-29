@@ -6,11 +6,25 @@ This file maps the repository as it is built. Design intent lives in the archite
 
 ```
 apps/desktop/            Electron shell
-  src/main/              Main process: window, TabManager (WebContentsView per tab), address normalisation,
-                         AgentProcess (forks the agent utility process), IPC, loopback remote debugging
-  src/preload/           Sand preload exposing window.oab.tabs and window.oab.agent to the renderer
-  src/renderer/          React UI: top strip (tabs + address bar) and the right-side agent panel
-  src/shared/            IPC channel names and shapes shared by main, preload and renderer
+  src/main/              Main process:
+    index.ts             windows, IPC registration, shell layout bounds, page context menus, permission routing
+    tabs.ts              TabManager: one WebContentsView per tab, rail order, pin/mute, find, zoom, error pages
+    menu.ts              macOS application menu (Chrome-aligned) with menu accelerators
+    address.ts           omnibox input resolution (URL vs search) and engine search URLs
+    history-store.ts     browser history (500 entries) behind omnibox suggestions and the Cmd-Y page
+    search.ts            engine suggestion proxy (Google / DuckDuckGo / Bing) for the omnibox
+    bookmarks.ts         flat bookmark store (Cmd-D, bookmarks bar)
+    downloads.ts         will-download tracking for the bubble and the Cmd-Shift-J page
+    zoom-store.ts        per-site zoom memory persisted to userData
+    error-page.ts        self-contained error page for failed main-frame loads
+    agent.ts             AgentProcess: forks the agent utility process and relays MessagePort events
+    settings.ts          settings.json / secrets.json (safeStorage) and the dev .env loader
+    task-store.ts        task records (task.json + task.jsonl, newest 500)
+  src/preload/           Sandboxed preload exposing window.oab.{tabs,omnibox,agent,history,browserHistory,
+                         bookmarks,downloads,permissions,settings,shell}
+  src/renderer/src/      React UI: TabRail, top bar (AddressBar), AgentPanel sidebar, BookmarksBar, FindBar,
+                         NewTabPage, HistoryPage, Downloads, PermissionPrompt, SettingsPage, HistoryDrawer
+  src/shared/            IPC channel names, payload shapes and the LAYOUT constants shared with the main process
   verify/                Phase 2 and phase 4 verification (Electron + CDP / real model from a utility process)
 packages/agent-core/     Agent core on the pi SDK. No Electron, no Playwright.
   src/index.ts           createBrowserAgentSession: pi session with coding-agent defaults off
@@ -44,6 +58,26 @@ docs/                    Project knowledge base (see docs/README.md); not part o
 ```
 
 The main process is the only place that touches `WebContents`. The agent process never imports Electron; it identifies tabs by the CDP target id the main process sends it.
+
+## Shell UI (Chrome-aligned, Tabbit-shaped agent panel)
+
+The renderer draws a left vertical tab rail (collapsible to icons), a top bar (omnibox, site info,
+zoom chip, bookmark star, reload), a right agent sidebar, an optional bookmarks bar band, and
+page-area overlays (find bar, new-tab composer, history, downloads, settings). Page content is native:
+every tab is a `WebContentsView` laid out by the main process, so all geometry must agree on both
+sides. `src/shared/ipc.ts` exports `LAYOUT` (strip height, rail widths, sidebar width) and the main
+process's `contentBounds` uses the same numbers plus the live `panelWidth`/`railCollapsed`/
+`showBookmarksBar` state; the renderer mirrors them through `--panel-w` and inline styles.
+
+Consequences worth remembering:
+
+- A React element cannot sit above a page view. Anything that must cover the page either hides the
+  views (`shell.setPageHidden`, used by settings/history/downloads overlays) or replaces the page
+  (the new-tab composer hides the view of an `about:blank` tab).
+- Handles that belong next to the page edge (the panel resizer) live inside the sidebar, not in the
+  page rectangle, and the drag resizes the views live so nothing flashes.
+- The shell mirrors main-process state rather than owning it: rail collapse, panel width/visibility,
+  full-URL display and the bookmarks bar all round-trip through main and come back as `layout`.
 
 ## Boundaries (enforced by ESLint, asserted by `pnpm test`)
 
@@ -134,7 +168,7 @@ Each prompt ends with one summary line in the panel: outcome (`完成` / `已停
 `packages/agent-core/src/protocol.ts`. The main process forks `@oab/agent-core/worker` (resolved by path, never imported), hands it a `MessagePort`, and then:
 
 - shell -> agent: `init` (debugging port, settings, agent directory), `settings` (on every change; drops open conversations), `tabs` (registry with target ids, pushed on every change and on request), `prompt` (with `mode` and an optional `resume` session file), `reset`, `cancel`
-- agent -> shell: `ready`, `tabs.request`, `event` (`tool` start/end, assistant `message`, `handoff`, `blocked`, `file`, `session` (the conversation file, so the task record can point back to it), `done`, `cancelled`, `error`)
+- agent -> shell: `ready`, `tabs.request`, `event` (`tool` start/end with the raw tool name, arguments and a scrubbed result summary, assistant `message`, `usage` (per-turn token counts for the panel footer), `handoff`, `blocked`, `file`, `session` (the conversation file, so the task record can point back to it), `done`, `cancelled`, `error`)
 
 Stop is two-step: `cancel` asks the session to abort; if it has not finished within 2 s the shell kills the process. The next prompt starts a fresh one. Verified with the process frozen: the panel reports `失败 · agent process stopped` about 4 s after Stop and the next prompt works.
 
@@ -149,12 +183,17 @@ Everything lives under Electron's `userData` (`~/Library/Application Support/@oa
 | `Partitions/oab-main` | the persistent browser profile (logins, storage, cache); temporary windows use in-memory `oab-temp-*` partitions | 设置 → 清除浏览数据 |
 | `tasks/<id>/task.json` + `task.jsonl` | one record per task: the prompt, mode, outcome, conversation file, and every agent event as a JSON line; newest 500 kept | — |
 | `agent/sessions/<mode>/*.jsonl` | pi conversation files, one current conversation per mode | 「新对话」 drops the open one; files stay |
+| `history.json` | browser history (title, URL, visited time; newest 500, 30 s de-duplication) | 历史页「清空」 |
+| `bookmarks.json` | flat bookmarks (no folders by design) | 取消收藏 |
+| `zoom.json` | per-site zoom levels | 重置缩放 |
 
-- The settings page is a renderer view (`SettingsPage`) that covers the page area; the shell hides the `WebContentsView`s meanwhile (`shell.setPageHidden`).
+- The settings page is a renderer view (`SettingsPage`, left section nav) that covers the page area; the shell hides the `WebContentsView`s meanwhile (`shell.setPageHidden`). Settings hold provider/model, default mode, deliverables directory, blocked sites, warn-before-quit, search engine, full-URL display, bookmarks bar and panel width.
 - History drawer: list → detail → 「继续对话」, which sends the next prompt with `resume` = that task's conversation file; the agent is told that page state may have changed and should call `list_tabs` first.
 - If `safeStorage` is unavailable the key is not stored and the page says so; `DEEPSEEK_API_KEY` from the environment (or the repo's `.env` in development) is the fallback.
 - The app takes Electron's single-instance lock: a second launch on the same profile quits immediately (two instances would fight over the profile's databases).
-- New tabs open Bing; the address bar turns non-URL input into a Bing search.
+- New tabs open the in-shell new-tab composer (`about:blank`, page view hidden); the address bar
+  resolves input through `address.ts` — explicit schemes and host-like input navigate, everything
+  else searches the configured engine (Google by default, DuckDuckGo or Bing selectable).
 - Deliverables go to the configured directory (default `~/Downloads/OpenAgentBrowser/`), which is also the local-mode working directory.
 
 ## Build outputs and resolution

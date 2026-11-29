@@ -110,7 +110,7 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 12px var(--pad-x) 20px;
+  padding: 12px var(--pad-x) 32px;
   white-space: normal;
   font-size: 13px;
   line-height: 21px;
@@ -231,6 +231,16 @@
   flex: none;
   color: var(--muted-text);
   font-size: 11px;
+}
+
+/* History drawer reuses .entry rows outside .agent-log; restore their row padding there. */
+.history .entry:not(.tool) {
+  padding: 6px 10px;
+  border-radius: 8px;
+}
+
+.history .entry + .entry {
+  margin-top: 2px;
 }
 
 /* ---- markdown ---- */
@@ -737,7 +747,7 @@
   }
 
   .agent-log {
-    padding-bottom: 24px;
+    padding-bottom: 40px;
   }
 
   .entry.user {

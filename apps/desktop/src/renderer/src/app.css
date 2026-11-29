@@ -473,8 +473,7 @@ button {
   flex: 1;
   overflow-y: auto;
   overflow-x: hidden;
-  /* bottom room so the last message never touches the 继续对话 footer button */
-  padding: 12px 12px 32px;
+  padding: 12px;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -525,10 +524,6 @@ button {
 
 .pill.running {
   color: var(--accent);
-}
-
-.history-continue {
-  margin: 0 10px 10px;
 }
 
 /* ---- settings page: covers the page area ---- */
@@ -978,11 +973,4 @@ button {
   width: 180px;
   color: var(--muted);
   font-family: ui-monospace, monospace;
-}
-
-
-/* Scrollable blank tail at the end of a history detail (see HistoryDrawer). */
-.history-tail {
-  flex: none;
-  height: 40px;
 }

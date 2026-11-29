@@ -48,11 +48,12 @@ if (!detail) throw new Error("no stored task with tool calls and messages");
 const target = { id: detail.id, sessionFile: detail.sessionFile };
 console.log(`task ${target.id}: ${detail.events.length} events, outcome=${detail.outcome}, tools=${detail.events.filter((e) => e.kind === "tool" && e.phase === "end").length}`);
 
+// Picking a task is the only click: no 继续对话 button exists any more.
+if (await ui.$(".history-continue")) throw new Error("stale 继续对话 button still rendered");
 await ui.click('button[title="历史"]');
 await ui.waitForSelector(".history-item", { timeout: 5000 });
+await ui.screenshot({ path: "/tmp/oab-history-list.png" });
 await ui.click(`.history-item:nth-of-type(${(await tasks()).findIndex((task) => task.id === target.id) + 1})`);
-await ui.waitForSelector(".history-continue", { timeout: 5000 });
-await ui.click(".history-continue");
 await ui.waitForTimeout(900);
 
 const counts = await ui.evaluate(() => {
@@ -69,6 +70,8 @@ const counts = await ui.evaluate(() => {
     modeTexts: [...document.querySelectorAll(".agent-log .entry.mode")].map((e) => e.textContent.trim()),
     userText: document.querySelector(".agent-log .entry.user")?.textContent.trim() ?? "",
     horizontalOverflow: log.scrollWidth > log.clientWidth + 1,
+    drawerClosed: document.querySelector(".history") === null,
+    composerFocused: document.activeElement === document.querySelector(".agent-input input"),
   };
 });
 
@@ -104,6 +107,8 @@ const ok =
   counts.result >= 1 &&
   counts.userText === detail.text &&
   !counts.horizontalOverflow &&
+  counts.drawerClosed &&
+  counts.composerFocused &&
   detailLength > 0 &&
   scroll.atBottom &&
   replied > resultsBefore;

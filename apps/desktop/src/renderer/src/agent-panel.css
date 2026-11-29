@@ -234,16 +234,6 @@
   font-size: 11px;
 }
 
-/* History drawer reuses .entry rows outside .agent-log; restore their row padding there. */
-.history .entry:not(.tool) {
-  padding: 6px 10px;
-  border-radius: 8px;
-}
-
-.history .entry + .entry {
-  margin-top: 2px;
-}
-
 /* ---- markdown ---- */
 .md > * + * {
   margin-top: 8px;

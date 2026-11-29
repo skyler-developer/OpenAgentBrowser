@@ -190,8 +190,9 @@ export function App() {
             {overlay === "taskHistory" ? (
               <HistoryDrawer
                 onClose={() => setOverlay("none")}
-                onContinue={(detail) => {
-                  if (detail.sessionFile) {
+                onOpenTask={(task) => {
+                  void window.oab.history.get(task.id).then((detail) => {
+                    if (!detail) return;
                     panel.current?.continueConversation({
                       sessionFile: detail.sessionFile,
                       prompt: detail.text,
@@ -200,8 +201,8 @@ export function App() {
                       startedAt: detail.startedAt,
                       events: detail.events,
                     });
-                  }
-                  setOverlay("none");
+                    setOverlay("none");
+                  });
                 }}
               />
             ) : null}

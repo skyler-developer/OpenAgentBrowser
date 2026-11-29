@@ -20,9 +20,10 @@ interface Entry {
   startedAt?: number;
 }
 
-/** A stored task, replayed into the panel when the user picks 继续对话 in the history drawer. */
+/** A stored task, replayed into the panel when the user picks it in the history drawer.
+ * `sessionFile` is absent for tasks recorded before the agent wrote a session. */
 export interface ReplayTask {
-  sessionFile: string;
+  sessionFile?: string;
   prompt: string;
   mode: AgentMode;
   outcome?: "done" | "cancelled" | "failed";
@@ -31,7 +32,7 @@ export interface ReplayTask {
 }
 
 export interface AgentPanelHandle {
-  /** Replays a stored conversation into the log; the next prompt continues the same session. */
+  /** Enters a stored conversation: replays it into the log and continues the same session on the next prompt. */
   continueConversation(task: ReplayTask): void;
 }
 
@@ -40,7 +41,7 @@ const MODE_LABEL: Record<AgentMode, string> = { chat: "对话", local: "本机" 
 const OUTCOME_LABEL = { done: "完成", cancelled: "已停止", failed: "失败" } as const;
 
 /** Friendly one-line summaries for the tool-step blocks (A3). */
-export const TOOL_LABEL: Record<string, string> = {
+const TOOL_LABEL: Record<string, string> = {
   browser_navigate: "打开网页",
   browser_click: "点击页面元素",
   browser_type: "填写内容",
@@ -55,7 +56,7 @@ export const TOOL_LABEL: Record<string, string> = {
 
 /** Shared tool-detail block: friendly name, raw tool name, arguments and (end events) the result.
  * `{}` / `[]` from a no-argument tool reads as "(无参数)" instead of a confusing empty object. */
-export function toolDetail(tool: string | undefined, input: string | undefined, output?: string): string {
+function toolDetail(tool: string | undefined, input: string | undefined, output?: string): string {
   const empty = !input || /^\s*(\{\s*\}|\[\s*\])\s*$/.test(input);
   const lines = [`${TOOL_LABEL[tool ?? ""] ?? tool ?? ""}（${tool ?? ""}）`, `参数：${empty ? "（无参数）" : input}`];
   if (output) lines.push(`结果：${output}`);
@@ -163,7 +164,11 @@ function replayEntries(task: ReplayTask): { entries: Entry[]; usage: { input: nu
     }
     entries.push(...entriesFor(event, key, counters));
   }
-  entries.push({ key: ++key.current, kind: "mode", text: "已加载历史对话。继续提问即可接着聊；Agent 会先重新查看当前标签页。" });
+  entries.push({
+    key: ++key.current,
+    kind: "mode",
+    text: task.sessionFile ? "已进入该会话。继续提问即可接着聊；Agent 会先重新查看当前标签页。" : "该任务没有保存会话记录，新的提问会开启新对话。",
+  });
   return { entries, usage };
 }
 
@@ -190,7 +195,7 @@ function groupEntries(entries: Entry[]): Block[] {
 }
 
 /** 11px file badge: the extension (or a generic glyph) instead of an emoji icon. */
-export function fileBadge(name: string): string {
+function fileBadge(name: string): string {
   const ext = /\.([a-z0-9]{1,5})$/i.exec(name)?.[1];
   return ext ? ext.toUpperCase().slice(0, 4) : "文件";
 }
@@ -220,6 +225,7 @@ export const AgentPanel = forwardRef<
   const task = useRef<TaskCounters>({ startedAt: 0, tools: 0, files: 0 });
   /** Set when the user chose "continue conversation" in the history: the next prompt resumes it. */
   const resumeRef = useRef<string | undefined>(undefined);
+  const composerRef = useRef<HTMLInputElement>(null);
 
   useImperativeHandle(ref, () => ({
     continueConversation(task) {
@@ -232,6 +238,8 @@ export const AgentPanel = forwardRef<
       setExpanded(new Set());
       setGroupOverrides(new Map());
       atBottomRef.current = true;
+      // Land in the conversation ready to type, since picking a task already means "进入这个会话".
+      composerRef.current?.focus();
     },
   }));
 
@@ -514,6 +522,7 @@ export const AgentPanel = forwardRef<
       ) : null}
       <div className="agent-input">
         <input
+          ref={composerRef}
           value={input}
           onChange={(event) => setInput(event.target.value)}
           onKeyDown={(event) => {

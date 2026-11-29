@@ -163,15 +163,22 @@ export function App() {
               event.preventDefault();
               const startX = event.clientX;
               const startWidth = panelWidth;
-              // The native page view sits above the renderer and would swallow mousemove once the
-              // cursor crosses into it; hiding it for the duration keeps the whole drag in the shell
-              // (this was why the second drag after navigating did nothing).
-              void window.oab.shell.setPageHidden(true);
-              const onMove = (move: MouseEvent) => setPanelWidth(Math.max(280, Math.min(560, startWidth + (startX - move.clientX))));
+              // The handle lives inside the sidebar, so the mousedown lands in the renderer; Chromium
+              // keeps sending the drag to the view that received the press, so the page view can stay
+              // visible and resize live (no curtain, no black frame).
+              let lastSent = 0;
+              const onMove = (move: MouseEvent) => {
+                const width = Math.max(280, Math.min(560, startWidth + (startX - move.clientX)));
+                setPanelWidth(width);
+                const now = performance.now();
+                if (now - lastSent > 40) {
+                  lastSent = now;
+                  void window.oab.shell.setPanelWidth(width);
+                }
+              };
               const onUp = (up: MouseEvent) => {
                 window.removeEventListener("mousemove", onMove);
                 window.removeEventListener("mouseup", onUp);
-                void window.oab.shell.setPageHidden(PAGE_OVERLAYS.includes(overlay));
                 void window.oab.shell.setPanelWidth(Math.max(280, Math.min(560, startWidth + (startX - up.clientX))));
               };
               window.addEventListener("mousemove", onMove);

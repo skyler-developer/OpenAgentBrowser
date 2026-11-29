@@ -70,6 +70,8 @@ export class ShellApp {
   /** "allow-always"/"deny" decisions per origin+permission (session lifetime; Chrome persists theirs). */
   private readonly permissionDecisions = new Map<string, PermissionDecision>();
   private nextPermissionId = 1;
+  /** Debounces panel-width persistence: a drag sends a width every frame. */
+  private panelWidthSaveTimer: NodeJS.Timeout | null = null;
   private readonly pendingPermissions = new Map<number, { webContentsId: number; origin: string; permission: PermissionKind; callback: (granted: boolean) => void }>();
 
   constructor(
@@ -512,7 +514,8 @@ export class ShellApp {
     ipcMain.handle(IPC.SHELL_SET_PANEL_WIDTH, perWindow((s, width) => {
       const clamped = Math.max(280, Math.min(560, Math.round(Number(width))));
       this.settings.panelWidth = clamped;
-      this.settingsStore.save(this.settings);
+      if (this.panelWidthSaveTimer) clearTimeout(this.panelWidthSaveTimer);
+      this.panelWidthSaveTimer = setTimeout(() => this.settingsStore.save(this.settings), 300);
       s.tabs.layout();
       s.win.webContents.send(IPC.SHELL_LAYOUT_CHANGED, this.layoutState(s));
     }));

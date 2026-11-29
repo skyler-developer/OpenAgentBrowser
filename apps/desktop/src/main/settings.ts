@@ -21,6 +21,8 @@ export interface AppSettings {
   alwaysShowFullUrls: boolean;
   /** Bookmarks bar visible under the top bar (matrix H5). */
   showBookmarksBar: boolean;
+  /** Agent sidebar width in CSS pixels (matrix A1); the page area is laid out beside it. */
+  panelWidth: number;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -32,6 +34,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   searchEngine: "google",
   alwaysShowFullUrls: false,
   showBookmarksBar: false,
+  panelWidth: 360,
 };
 
 /** Where this build keeps settings; passed in so this module stays testable. */

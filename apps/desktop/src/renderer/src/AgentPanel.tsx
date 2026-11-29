@@ -20,6 +20,20 @@ const MODE_LABEL: Record<AgentMode, string> = { chat: "对话", local: "本机" 
 
 const OUTCOME_LABEL = { done: "完成", cancelled: "已停止", failed: "失败" } as const;
 
+/** Friendly one-line summaries for the tool-step blocks (A3; Tabbit's "已完成网页搜索 ⌄" form). */
+const TOOL_LABEL: Record<string, string> = {
+  browser_navigate: "打开网页",
+  browser_click: "点击页面元素",
+  browser_type: "填写内容",
+  browser_extract_text: "读取网页内容",
+  browser_screenshot: "网页截图",
+  web_search: "网页搜索",
+  bash: "执行命令",
+  read: "读取文件",
+  write: "写入文件",
+  list_tabs: "查看标签页",
+};
+
 interface TaskCounters {
   startedAt: number;
   tools: number;
@@ -45,7 +59,8 @@ function entriesFor(event: AgentEvent, key: { current: number }, task: TaskCount
       task.files += 1;
       return [{ key: ++key.current, kind: "file", text: event.path.split("/").pop() ?? event.path, path: event.path }];
     case "tool": {
-      const label = `${event.tool}${event.input ? ` ${event.input}` : ""}`;
+      // The row keeps the full text (tool + input) so it stays verifiable; the UI clamps it to one line.
+      const label = `${TOOL_LABEL[event.tool] ?? event.tool}${event.input ? ` ${event.input}` : ""}`;
       if (event.phase === "start") {
         task.tools += 1;
         return [{ key: ++key.current, kind: "tool", text: label, running: true }];
@@ -63,20 +78,33 @@ function entriesFor(event: AgentEvent, key: { current: number }, task: TaskCount
       return [{ key: ++key.current, kind: "result", text: outcomeLine("done", task) }];
     case "cancelled":
       return [{ key: ++key.current, kind: "result", text: outcomeLine("cancelled", task) }];
+    case "usage":
     case "session":
       return [];
   }
 }
 
-// The agent sidebar: task input, conversation, tool-call stream, stop button, mode switch.
-export const AgentPanel = forwardRef<AgentPanelHandle, { activeTab?: TabSummary; onOpenHistory: () => void; onPromptSent: () => void }>(function AgentPanel(
-  { activeTab, onOpenHistory, onPromptSent },
-  ref,
-) {
+/** Compact token totals for the footer badge: 12.3k in / 0.8k out. */
+function formatTokens(count: number): string {
+  if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(1)}M`;
+  if (count >= 1_000) return `${(count / 1_000).toFixed(1)}k`;
+  return String(count);
+}
+
+// The agent sidebar (matrix A1–A7): resizable, top actions (new / history / search), collapsible
+// tool-step blocks, model + token footer, state-aware input placeholder, and empty-state suggestions.
+export const AgentPanel = forwardRef<
+  AgentPanelHandle,
+  { activeTab?: TabSummary; model: string; onOpenHistory: () => void; onPromptSent: () => void }
+>(function AgentPanel({ activeTab, model, onOpenHistory, onPromptSent }, ref) {
   const [entries, setEntries] = useState<Entry[]>([]);
   const [state, setState] = useState<AgentState>("stopped");
   const [mode, setModeState] = useState<AgentMode>("chat");
   const [input, setInput] = useState("");
+  const [usage, setUsage] = useState({ input: 0, output: 0 });
+  const [expanded, setExpanded] = useState<ReadonlySet<number>>(new Set());
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [query, setQuery] = useState("");
   const key = useRef(0);
   const pendingStarts = useRef(new Map<string, number>());
   const listRef = useRef<HTMLDivElement>(null);
@@ -97,6 +125,10 @@ export const AgentPanel = forwardRef<AgentPanelHandle, { activeTab?: TabSummary;
     const offState = window.oab.agent.onState(setState);
     const offMode = window.oab.agent.onMode(setModeState);
     const offEvent = window.oab.agent.onEvent((event: AgentEvent) => {
+      if (event.kind === "usage") {
+        setUsage((current) => ({ input: current.input + event.input, output: current.output + event.output }));
+        return;
+      }
       if (event.kind === "tool" && event.phase === "end") {
         const startKey = pendingStarts.current.get(event.callId);
         pendingStarts.current.delete(event.callId);
@@ -123,6 +155,8 @@ export const AgentPanel = forwardRef<AgentPanelHandle, { activeTab?: TabSummary;
   }, [entries]);
 
   const running = state === "running";
+  const needle = query.trim().toLowerCase();
+  const visible = needle ? entries.filter((entry) => entry.text.toLowerCase().includes(needle)) : entries;
 
   const switchMode = async (next: AgentMode) => {
     if (next === mode || running) return;
@@ -141,6 +175,8 @@ export const AgentPanel = forwardRef<AgentPanelHandle, { activeTab?: TabSummary;
     if (running) return;
     await window.oab.agent.reset();
     setEntries([]);
+    setUsage({ input: 0, output: 0 });
+    setExpanded(new Set());
     resumeRef.current = undefined;
   };
 
@@ -156,12 +192,24 @@ export const AgentPanel = forwardRef<AgentPanelHandle, { activeTab?: TabSummary;
     resumeRef.current = undefined;
   };
 
+  const toggleExpanded = (entryKey: number) => {
+    setExpanded((current) => {
+      const next = new Set(current);
+      if (next.has(entryKey)) next.delete(entryKey);
+      else next.add(entryKey);
+      return next;
+    });
+  };
+
   return (
     <div className={`agent ${mode === "local" ? "local" : ""}`}>
       <div className="agent-head">
         <span className={`status ${state}`}>{activeTab && state === "idle" ? `当前页：${activeTab.title || activeTab.url}` : state}</span>
         {mode === "local" ? <span className="badge-local">本机模式</span> : null}
         <span className="head-actions">
+          <button className={`nav ${searchOpen ? "on" : ""}`} title="搜索对话" onClick={() => setSearchOpen((open) => !open)}>
+            ⌕
+          </button>
           <button className="nav" title="新对话" onClick={() => void newConversation()} disabled={running}>
             ＋
           </button>
@@ -170,19 +218,42 @@ export const AgentPanel = forwardRef<AgentPanelHandle, { activeTab?: TabSummary;
           </button>
         </span>
       </div>
+      {searchOpen ? (
+        <div className="agent-search">
+          <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索对话内容" spellCheck={false} autoFocus />
+          <span className="hint">{needle ? `${visible.length} 条` : ""}</span>
+        </div>
+      ) : null}
       <div className="agent-log" ref={listRef}>
-        {entries.length === 0 ? <div className="hint">{mode === "local" ? "描述一个任务，Agent 可以操作浏览器、文件和命令。" : "问点什么，或让它打开链接查一查。"}</div> : null}
-        {entries.map((entry) => (
-          <div key={entry.key} className={`entry ${entry.kind} ${entry.error ? "error" : ""} ${entry.running ? "running" : ""}`}>
+        {entries.length === 0 ? (
+          <div className="agent-empty">
+            <p>{mode === "local" ? "描述一个任务，Agent 可以操作浏览器、文件和命令。" : "问点什么，或让它打开链接查一查。"}</p>
+            <div className="agent-chips">
+              <button className="chip" onClick={() => setInput("总结当前页面，并列出关键结论。")}>
+                总结当前页
+              </button>
+              <button className="chip" onClick={() => setInput("解释我在页面上选中的内容。")}>
+                解释选中内容
+              </button>
+            </div>
+          </div>
+        ) : null}
+        {visible.map((entry) => (
+          <div key={entry.key} className={`entry ${entry.kind} ${entry.error ? "error" : ""} ${entry.running ? "running" : ""} ${expanded.has(entry.key) ? "expanded" : ""}`}>
             {entry.kind === "file" ? (
               <button className="file-card" title={entry.path} onClick={() => entry.path && void window.oab.agent.reveal(entry.path)}>
                 <span className="tool-dot">📄</span>
                 <span className="file-name">{entry.text}</span>
                 <span className="file-action">在 Finder 中显示</span>
               </button>
+            ) : entry.kind === "tool" ? (
+              <button className="tool-block" onClick={() => toggleExpanded(entry.key)} title="展开/收起">
+                <span className="tool-dot">{entry.running ? "◌" : "✓"}</span>
+                <span className="tool-text">{entry.text}</span>
+                <span className="tool-caret">{expanded.has(entry.key) ? "⌃" : "⌄"}</span>
+              </button>
             ) : (
               <>
-                {entry.kind === "tool" ? <span className="tool-dot">⚙</span> : null}
                 {entry.kind === "handoff" ? <span className="tool-dot">✋</span> : null}
                 {entry.kind === "blocked" ? <span className="tool-dot">🚫</span> : null}
                 <span>{entry.text}</span>
@@ -198,7 +269,7 @@ export const AgentPanel = forwardRef<AgentPanelHandle, { activeTab?: TabSummary;
           onKeyDown={(event) => {
             if (event.key === "Enter") submit();
           }}
-          placeholder={running ? "Agent 正在执行…" : mode === "local" ? "让 Agent 去做（浏览器、文件、命令都可以）" : "问点什么，或让它打开链接查一查"}
+          placeholder={running ? "Agent 正在执行…" : state === "stopped" ? "输入任务开始使用 Agent" : mode === "local" ? "让 Agent 去做（浏览器、文件、命令都可以）" : "问点什么，或让它打开链接查一查"}
           disabled={running}
         />
         {running ? (
@@ -210,6 +281,12 @@ export const AgentPanel = forwardRef<AgentPanelHandle, { activeTab?: TabSummary;
             Send
           </button>
         )}
+      </div>
+      <div className="agent-foot">
+        <span className="agent-model" title="当前模型（设置页可改）">
+          {model || "未配置模型"}
+          {usage.input + usage.output > 0 ? ` · ${formatTokens(usage.input)} in / ${formatTokens(usage.output)} out` : ""}
+        </span>
       </div>
       <div className={`mode-switch ${running ? "disabled" : ""}`} title={running ? "任务运行中不能切换模式" : "模式在下发任务时生效"}>
         {(["chat", "local"] as const).map((value) => (

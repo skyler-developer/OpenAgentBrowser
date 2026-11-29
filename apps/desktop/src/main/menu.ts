@@ -36,6 +36,7 @@ export interface MenuActions {
   onOpenHistory: () => void;
   onOpenDownloads: () => void;
   onToggleBookmark: () => void;
+  onTogglePanel: () => void;
 }
 
 export function buildAppMenu(actions: MenuActions): Menu {
@@ -108,6 +109,7 @@ export function buildAppMenu(actions: MenuActions): Menu {
         { label: "Actual Size", accelerator: "CmdOrCtrl+0", click: actions.onZoomReset },
         { type: "separator" },
         { label: "Collapse Tab Rail", accelerator: "CmdOrCtrl+Shift+L", click: actions.onToggleRail },
+        { label: "Toggle Agent Panel", accelerator: "CmdOrCtrl+\\", click: actions.onTogglePanel },
         { type: "separator" },
         { label: "Always Show Full URLs", type: "checkbox", checked: actions.showFullUrls, click: actions.onToggleShowFullUrls },
         { type: "separator" },

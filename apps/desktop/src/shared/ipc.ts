@@ -239,6 +239,10 @@ export interface LayoutState {
   showFullUrls: boolean;
   /** The bookmarks bar band (H5) is visible; page views start below it. */
   showBookmarksBar: boolean;
+  /** The agent sidebar (A1/A6) is visible; hidden means the page area widens. */
+  panelVisible: boolean;
+  /** Agent sidebar width in CSS pixels; mirrors the main process's contentBounds. */
+  panelWidth: number;
 }
 
 export interface ShellApi {
@@ -266,6 +270,10 @@ export interface ShellApi {
   onOpenFind(listener: () => void): () => void;
   /** ⌘G / ⇧⌘G from the menu: step through matches in the open find bar. */
   onFindStep(listener: (forward: boolean) => void): () => void;
+  /** Drag the sidebar's left edge (A1): resize and remember the width. */
+  setPanelWidth(width: number): Promise<void>;
+  /** Cmd-\ or the View menu: show/hide the agent sidebar (A6). */
+  togglePanel(): Promise<void>;
 }
 
 export const IPC = {
@@ -338,6 +346,8 @@ export const IPC = {
   SHELL_OPEN_FIND: "shell:open-find",
   SHELL_FIND_NEXT: "shell:find-next",
   SHELL_FIND_PREVIOUS: "shell:find-previous",
+  SHELL_SET_PANEL_WIDTH: "shell:set-panel-width",
+  SHELL_TOGGLE_PANEL: "shell:toggle-panel",
 } as const;
 
 export type { AgentSettings };

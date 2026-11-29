@@ -49,6 +49,8 @@ interface Shell {
   agent: AgentProcess;
   /** Rail collapse is per-window state, mirrored to the renderer. */
   railCollapsed: boolean;
+  /** Agent sidebar visibility (A6); toggled by Cmd-\ or the View menu. */
+  panelVisible: boolean;
 }
 
 export class ShellApp {
@@ -184,16 +186,23 @@ export class ShellApp {
   private contentBounds(shell: Shell): Electron.Rectangle {
     const { width, height } = shell.win.getContentBounds();
     const rail = shell.railCollapsed ? LAYOUT.railCollapsedWidth : LAYOUT.railWidth;
+    const sidebar = shell.panelVisible ? this.settings.panelWidth : 0;
     return {
       x: rail,
       y: LAYOUT.stripHeight + this.bookmarksBand(),
-      width: Math.max(0, width - rail - LAYOUT.sidebarWidth),
+      width: Math.max(0, width - rail - sidebar),
       height: Math.max(0, height - LAYOUT.stripHeight - this.bookmarksBand()),
     };
   }
 
   private layoutState(shell: Shell): LayoutState {
-    return { railCollapsed: shell.railCollapsed, showFullUrls: this.settings.alwaysShowFullUrls, showBookmarksBar: this.settings.showBookmarksBar };
+    return {
+      railCollapsed: shell.railCollapsed,
+      showFullUrls: this.settings.alwaysShowFullUrls,
+      showBookmarksBar: this.settings.showBookmarksBar,
+      panelVisible: shell.panelVisible,
+      panelWidth: this.settings.panelWidth,
+    };
   }
 
   /** Height of the bookmarks bar band (matrix H5); page views start below it when shown. */
@@ -217,7 +226,7 @@ export class ShellApp {
     });
     const temporary = !options.partition.startsWith("persist:");
     win.setTitle(temporary ? "OpenAgentBrowser — 临时窗口" : "OpenAgentBrowser");
-    const shellRecord: Shell = { win, tabs: null as unknown as TabManager, agent: null as unknown as AgentProcess, railCollapsed: false };
+    const shellRecord: Shell = { win, tabs: null as unknown as TabManager, agent: null as unknown as AgentProcess, railCollapsed: false, panelVisible: true };
     const tabs = new TabManager({
       contentView: win.contentView,
       partition: options.partition,
@@ -500,6 +509,18 @@ export class ShellApp {
       s.tabs.layout();
       s.win.webContents.send(IPC.SHELL_LAYOUT_CHANGED, this.layoutState(s));
     }));
+    ipcMain.handle(IPC.SHELL_SET_PANEL_WIDTH, perWindow((s, width) => {
+      const clamped = Math.max(280, Math.min(560, Math.round(Number(width))));
+      this.settings.panelWidth = clamped;
+      this.settingsStore.save(this.settings);
+      s.tabs.layout();
+      s.win.webContents.send(IPC.SHELL_LAYOUT_CHANGED, this.layoutState(s));
+    }));
+    ipcMain.handle(IPC.SHELL_TOGGLE_PANEL, perWindow((s) => {
+      s.panelVisible = !s.panelVisible;
+      s.tabs.layout();
+      s.win.webContents.send(IPC.SHELL_LAYOUT_CHANGED, this.layoutState(s));
+    }));
 
     ipcMain.handle(IPC.AGENT_STATE, perWindow((s) => s.agent.currentState()));
     ipcMain.handle(IPC.AGENT_MODE, perWindow((s) => s.agent.currentMode()));
@@ -592,6 +613,12 @@ export class ShellApp {
             shell.win.webContents.send(IPC.SHELL_LAYOUT_CHANGED, this.layoutState(shell));
           }
         },
+        onTogglePanel: () =>
+          this.forEachShell((s) => {
+            s.panelVisible = !s.panelVisible;
+            s.tabs.layout();
+            s.win.webContents.send(IPC.SHELL_LAYOUT_CHANGED, this.layoutState(s));
+          }),
         onFind: () => this.forEachShell((s) => s.win.webContents.send(IPC.SHELL_OPEN_FIND)),
         onFindNext: () => this.forEachShell((s) => s.win.webContents.send(IPC.SHELL_FIND_NEXT)),
         onFindPrevious: () => this.forEachShell((s) => s.win.webContents.send(IPC.SHELL_FIND_PREVIOUS)),

@@ -80,6 +80,8 @@ export type AgentEvent =
   | { kind: "blocked"; callId: string; host: string }
   /** A file was produced for the user. */
   | { kind: "file"; path: string }
+  /** Token usage of one assistant turn, for the panel's usage badge (A4). */
+  | { kind: "usage"; input: number; output: number; cacheRead: number; cacheWrite: number }
   /** The conversation file this task runs in, so the task record can point back to it. */
   | { kind: "session"; sessionFile: string; mode: AgentMode }
   | { kind: "done"; id: number; text: string; sessionFile: string }

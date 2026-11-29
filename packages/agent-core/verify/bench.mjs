@@ -75,7 +75,7 @@ const ctx = browser.contexts()[0];
 const ui = ctx.pages().find((p) => /localhost:517\d/.test(p.url()));
 if (!ui) throw new Error(`shell UI page not found; pages: ${ctx.pages().map((p) => p.url()).join(", ")}`);
 const results = () => ui.$$eval(".entry.result", (els) => els.map((e) => e.textContent.trim()));
-const tools = () => ui.$$eval(".entry.tool", (els) => els.map((e) => e.textContent.trim().replace(/^⚙\s*/, "").replace(/\s+/g, " ")));
+const tools = () => ui.$$eval(".entry.tool", (els) => els.map((e) => e.textContent.trim().replace(/^[⚙◌✓]\s*/, "").replace(/\s+/g, " ")));
 const reply = () => ui.$$eval(".entry.agent", (els) => els.at(-1)?.textContent.trim() ?? "");
 
 async function open(url) {
@@ -115,7 +115,7 @@ const TASKS = {
     const page = await open(BASE + "batch-form.html");
     const r = await ask("In the active tab there is a form with #name, #email and #submit. Enter 20 records: for i from 1 to 20, name user_<i> and email user_<i>@example.com, clicking #submit each time. This is repetitive work: do it in ONE codemode script instead of calling page_* tools directly. Reply DONE at the end.");
     const count = page ? (await page.textContent("#count")).trim() : null;
-    return { ok: count === "Submitted: 20" && r.tools.some((t) => t.startsWith("codemode")), detail: `page=${count}`, ...r };
+    return { ok: count === "Submitted: 20" && r.tools.some((t) => t.includes("codemode")), detail: `page=${count}`, ...r };
   },
   async frames1() {
     const page = await open(BASE + "frames.html");

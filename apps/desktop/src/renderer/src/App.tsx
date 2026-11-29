@@ -26,6 +26,8 @@ export function App() {
   const [railCollapsed, setRailCollapsed] = useState(false);
   const [showFullUrls, setShowFullUrls] = useState(false);
   const [showBookmarksBar, setShowBookmarksBar] = useState(false);
+  const [panelWidth, setPanelWidth] = useState(360);
+  const [panelVisible, setPanelVisible] = useState(true);
   const [bookmarks, setBookmarks] = useState<BookmarkEntry[]>([]);
   const [model, setModel] = useState("");
   const [findOpen, setFindOpen] = useState(false);
@@ -56,13 +58,23 @@ export function App() {
       setRailCollapsed(state.railCollapsed);
       setShowFullUrls(state.showFullUrls);
       setShowBookmarksBar(state.showBookmarksBar);
+      setPanelWidth(state.panelWidth);
+      setPanelVisible(state.panelVisible);
     });
     return window.oab.shell.onLayoutChanged((state) => {
       setRailCollapsed(state.railCollapsed);
       setShowFullUrls(state.showFullUrls);
       setShowBookmarksBar(state.showBookmarksBar);
+      setPanelWidth(state.panelWidth);
+      setPanelVisible(state.panelVisible);
     });
   }, []);
+
+  // Every overlay and the top bar end where the sidebar begins; one CSS variable keeps them in sync
+  // with the main process's contentBounds math (A1).
+  useEffect(() => {
+    document.documentElement.style.setProperty("--panel-w", `${panelVisible ? panelWidth : 0}px`);
+  }, [panelVisible, panelWidth]);
 
   useEffect(() => {
     void window.oab.shell.setPageHidden(PAGE_OVERLAYS.includes(overlay));
@@ -97,6 +109,12 @@ export function App() {
   // keys that reach the page views, so the shell covers the same keys while it has the focus.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && event.key === "\\") {
+        // Cmd-\ also arrives through the View menu; this is the fallback when the shell has focus.
+        event.preventDefault();
+        void window.oab.shell.togglePanel();
+        return;
+      }
       if (event.ctrlKey && !event.metaKey && !event.altKey && event.key === "Tab") {
         event.preventDefault();
         const index = tabs.findIndex((tab) => tab.active);
@@ -134,18 +152,41 @@ export function App() {
         </span>
       </div>
       {showBookmarksBar ? <BookmarksBar bookmarks={bookmarks} railWidth={railWidth} /> : null}
-      <aside className="sidebar">
-        <AgentPanel ref={panel} activeTab={active} onOpenHistory={() => setOverlay("taskHistory")} onPromptSent={() => setOverlay((current) => (current === "taskHistory" ? "none" : current))} />
-        {overlay === "taskHistory" ? (
-          <HistoryDrawer
-            onClose={() => setOverlay("none")}
-            onContinue={(sessionFile) => {
-              panel.current?.continueConversation(sessionFile);
-              setOverlay("none");
+      {panelVisible ? (
+        <>
+          <div
+            className="panel-resizer"
+            role="separator"
+            aria-label="调整面板宽度"
+            style={{ right: panelWidth }}
+            onMouseDown={(event) => {
+              event.preventDefault();
+              const startX = event.clientX;
+              const startWidth = panelWidth;
+              const onMove = (move: MouseEvent) => setPanelWidth(Math.max(280, Math.min(560, startWidth + (startX - move.clientX))));
+              const onUp = (up: MouseEvent) => {
+                window.removeEventListener("mousemove", onMove);
+                window.removeEventListener("mouseup", onUp);
+                void window.oab.shell.setPanelWidth(Math.max(280, Math.min(560, startWidth + (startX - up.clientX))));
+              };
+              window.addEventListener("mousemove", onMove);
+              window.addEventListener("mouseup", onUp);
             }}
           />
-        ) : null}
-      </aside>
+          <aside className="sidebar" style={{ width: panelWidth }}>
+            <AgentPanel ref={panel} model={model} activeTab={active} onOpenHistory={() => setOverlay("taskHistory")} onPromptSent={() => setOverlay((current) => (current === "taskHistory" ? "none" : current))} />
+            {overlay === "taskHistory" ? (
+              <HistoryDrawer
+                onClose={() => setOverlay("none")}
+                onContinue={(sessionFile) => {
+                  panel.current?.continueConversation(sessionFile);
+                  setOverlay("none");
+                }}
+              />
+            ) : null}
+          </aside>
+        </>
+      ) : null}
       {findOpen && overlay === "none" ? (
         <FindBar
           railWidth={railWidth}

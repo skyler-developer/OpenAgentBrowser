@@ -112,6 +112,8 @@ const shell: ShellApi = {
       offPrev();
     };
   },
+  setPanelWidth: (width) => ipcRenderer.invoke(IPC.SHELL_SET_PANEL_WIDTH, width),
+  togglePanel: () => ipcRenderer.invoke(IPC.SHELL_TOGGLE_PANEL),
 };
 
 contextBridge.exposeInMainWorld("oab", { tabs, omnibox, agent, history, browserHistory, bookmarks, downloads, permissions, settings, shell });

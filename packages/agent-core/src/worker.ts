@@ -130,6 +130,11 @@ async function run(port: PortLike, debuggingPort: number, initialSettings: Agent
           .map((c) => c.text ?? "")
           .join("");
         if (text) event({ kind: "message", text });
+        // Assistant messages carry the provider's token counts; the panel shows a running total (A4).
+        const usage = e.message.usage;
+        if (usage) {
+          event({ kind: "usage", input: usage.input, output: usage.output, cacheRead: usage.cacheRead, cacheWrite: usage.cacheWrite });
+        }
       }
     });
     const entry = { session, sessionFile };

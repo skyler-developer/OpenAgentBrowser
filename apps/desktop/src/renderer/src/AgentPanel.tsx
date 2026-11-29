@@ -13,6 +13,10 @@ interface Entry {
   tool?: string;
   input?: string;
   output?: string;
+  /** Tool rows: finished duration (ms) for group totals. */
+  durationMs?: number;
+  /** Tool rows: start timestamp for the live elapsed timer while running. */
+  startedAt?: number;
 }
 
 export interface AgentPanelHandle {
@@ -67,7 +71,7 @@ function entriesFor(event: AgentEvent, key: { current: number }, task: TaskCount
       // (CSS-hidden when collapsed) so the row stays verifiable and the expansion has real content.
       if (event.phase === "start") {
         task.tools += 1;
-        return [{ key: ++key.current, kind: "tool", text: TOOL_LABEL[event.tool] ?? event.tool, running: true, tool: event.tool, input: event.input }];
+        return [{ key: ++key.current, kind: "tool", text: TOOL_LABEL[event.tool] ?? event.tool, running: true, tool: event.tool, input: event.input, startedAt: Date.now() }];
       }
       return [
         {
@@ -77,6 +81,7 @@ function entriesFor(event: AgentEvent, key: { current: number }, task: TaskCount
           error: event.isError,
           tool: event.tool,
           output: event.output,
+          durationMs: event.durationMs,
         },
       ];
     }
@@ -113,7 +118,29 @@ function formatTokens(count: number): string {
   return String(count);
 }
 
-// The agent sidebar (matrix A1–A7): resizable, top actions (new / history / search), collapsible
+type Block = { kind: "single"; entry: Entry } | { kind: "tools"; key: number; entries: Entry[] };
+
+/** Consecutive tool rows collapse into one "执行步骤" block (Tabbit's aggregation), so long tasks
+ * read as a few summaries instead of a wall of rows. */
+function groupEntries(entries: Entry[]): Block[] {
+  const blocks: Block[] = [];
+  let tools: Entry[] = [];
+  const flush = () => {
+    if (tools.length) blocks.push({ kind: "tools", key: tools[0]!.key, entries: tools });
+    tools = [];
+  };
+  for (const entry of entries) {
+    if (entry.kind === "tool") tools.push(entry);
+    else {
+      flush();
+      blocks.push({ kind: "single", entry });
+    }
+  }
+  flush();
+  return blocks;
+}
+
+// The agent sidebar (matrix A1–A7): resizable, top actions (new / history / search), aggregated
 // tool-step blocks, model + token footer, state-aware input placeholder, and empty-state suggestions.
 export const AgentPanel = forwardRef<
   AgentPanelHandle,
@@ -127,6 +154,10 @@ export const AgentPanel = forwardRef<
   const [expanded, setExpanded] = useState<ReadonlySet<number>>(new Set());
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
+  /** Ticks while a tool is running so its row shows a live elapsed time. */
+  const [now, setNow] = useState(() => Date.now());
+  /** Per-group expand overrides; groups default open while running, closed once finished. */
+  const [groupOverrides, setGroupOverrides] = useState<ReadonlyMap<number, boolean>>(new Map());
   const key = useRef(0);
   const pendingStarts = useRef(new Map<string, number>());
   const listRef = useRef<HTMLDivElement>(null);
@@ -159,7 +190,9 @@ export const AgentPanel = forwardRef<
           const ended = entriesFor(event, { current: 0 }, { startedAt: 0, tools: 0, files: 0 })[0]!;
           setEntries((current) =>
             current.map((entry) =>
-              entry.key === startKey ? { ...entry, text: ended.text, running: false, error: ended.error, output: ended.output } : entry,
+              entry.key === startKey
+                ? { ...entry, text: ended.text, running: false, error: ended.error, output: ended.output, durationMs: ended.durationMs }
+                : entry,
             ),
           );
           return;
@@ -178,6 +211,12 @@ export const AgentPanel = forwardRef<
 
   useEffect(() => {
     listRef.current?.scrollTo({ top: listRef.current.scrollHeight });
+  }, [entries]);
+
+  useEffect(() => {
+    if (!entries.some((entry) => entry.kind === "tool" && entry.running)) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 250);
+    return () => window.clearInterval(timer);
   }, [entries]);
 
   const running = state === "running";
@@ -264,32 +303,74 @@ export const AgentPanel = forwardRef<
             </div>
           </div>
         ) : null}
-        {visible.map((entry) => (
-          <div key={entry.key} className={`entry ${entry.kind} ${entry.error ? "error" : ""} ${entry.running ? "running" : ""} ${expanded.has(entry.key) ? "expanded" : ""}`}>
-            {entry.kind === "file" ? (
-              <button className="file-card" title={entry.path} onClick={() => entry.path && void window.oab.agent.reveal(entry.path)}>
-                <span className="tool-dot">📄</span>
-                <span className="file-name">{entry.text}</span>
-                <span className="file-action">在 Finder 中显示</span>
+        {groupEntries(visible).map((block) => {
+          if (block.kind === "single") {
+            const entry = block.entry;
+            return (
+              <div key={entry.key} className={`entry ${entry.kind} ${entry.error ? "error" : ""} ${entry.running ? "running" : ""}`}>
+                {entry.kind === "file" ? (
+                  <button className="file-card" title={entry.path} onClick={() => entry.path && void window.oab.agent.reveal(entry.path)}>
+                    <span className="tool-dot">📄</span>
+                    <span className="file-name">{entry.text}</span>
+                    <span className="file-action">在 Finder 中显示</span>
+                  </button>
+                ) : (
+                  <>
+                    {entry.kind === "handoff" ? <span className="tool-dot">✋</span> : null}
+                    {entry.kind === "blocked" ? <span className="tool-dot">🚫</span> : null}
+                    <span>{entry.text}</span>
+                  </>
+                )}
+              </div>
+            );
+          }
+          const groupRunning = block.entries.some((entry) => entry.running);
+          const open = groupOverrides.get(block.key) ?? groupRunning;
+          const startedAt = Math.min(...block.entries.map((entry) => entry.startedAt ?? now));
+          const totalMs = block.entries.reduce((sum, entry) => sum + (entry.durationMs ?? 0), 0);
+          const meta = groupRunning
+            ? `${((now - startedAt) / 1000).toFixed(1)}s`
+            : totalMs > 0
+              ? `${(totalMs / 1000).toFixed(1)}s`
+              : "";
+          return (
+            <div key={`group-${block.key}`} className={`tool-group ${open ? "" : "collapsed"}`}>
+              <button
+                className="tool-group-head"
+                onClick={() =>
+                  setGroupOverrides((previous) => {
+                    const next = new Map(previous);
+                    next.set(block.key, !open);
+                    return next;
+                  })
+                }
+                title="展开/收起执行步骤"
+              >
+                <span className="tool-dot">{groupRunning ? "◌" : "✓"}</span>
+                <span className="tool-group-title">执行步骤 · {block.entries.length} 步</span>
+                <span className="tool-group-meta">{meta}</span>
+                <span className="tool-caret">{open ? "⌃" : "⌄"}</span>
               </button>
-            ) : entry.kind === "tool" ? (
-              <>
-                <button className="tool-block" onClick={() => toggleExpanded(entry.key)} title="展开/收起">
-                  <span className="tool-dot">{entry.running ? "◌" : "✓"}</span>
-                  <span className="tool-text">{entry.text}</span>
-                  <span className="tool-caret">{expanded.has(entry.key) ? "⌃" : "⌄"}</span>
-                </button>
-                <pre className="tool-detail">{toolDetail(entry.tool, entry.input, entry.output)}</pre>
-              </>
-            ) : (
-              <>
-                {entry.kind === "handoff" ? <span className="tool-dot">✋</span> : null}
-                {entry.kind === "blocked" ? <span className="tool-dot">🚫</span> : null}
-                <span>{entry.text}</span>
-              </>
-            )}
-          </div>
-        ))}
+              <div className="tool-group-body">
+                {block.entries.map((entry) => (
+                  <div key={entry.key} className={`entry tool ${entry.error ? "error" : ""} ${entry.running ? "running" : ""} ${expanded.has(entry.key) ? "expanded" : ""}`}>
+                    <button className="tool-block" onClick={() => toggleExpanded(entry.key)} title="展开/收起参数与结果">
+                      <span className="tool-dot">{entry.running ? "◌" : "✓"}</span>
+                      <span className="tool-text">
+                        {entry.running
+                          ? `${entry.text} · ${((now - (entry.startedAt ?? now)) / 1000).toFixed(1)}s`
+                          : entry.text}
+                      </span>
+                      <span className="tool-chip">{entry.tool}</span>
+                      <span className="tool-caret">{expanded.has(entry.key) ? "⌃" : "⌄"}</span>
+                    </button>
+                    <pre className="tool-detail">{toolDetail(entry.tool, entry.input, entry.output)}</pre>
+                  </div>
+                ))}
+              </div>
+            </div>
+          );
+        })}
       </div>
       <div className="agent-input">
         <input
@@ -298,8 +379,7 @@ export const AgentPanel = forwardRef<
           onKeyDown={(event) => {
             if (event.key === "Enter") submit();
           }}
-          placeholder={running ? "Agent 正在执行…" : state === "stopped" ? "输入任务开始使用 Agent" : mode === "local" ? "让 Agent 去做（浏览器、文件、命令都可以）" : "问点什么，或让它打开链接查一查"}
-          disabled={running}
+          placeholder={running ? "Agent 正在执行…（可先写下来，结束后发送）" : state === "stopped" ? "输入任务开始使用 Agent" : mode === "local" ? "让 Agent 去做（浏览器、文件、命令都可以）" : "问点什么，或让它打开链接查一查"}
         />
         {running ? (
           <button className="stop" onClick={() => void window.oab.agent.cancel()}>

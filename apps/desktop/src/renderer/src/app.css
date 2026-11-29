@@ -1317,3 +1317,55 @@ button {
   color: var(--muted);
   font-family: ui-monospace, monospace;
 }
+
+/* ---- aggregated "执行步骤" block (Fb: Tabbit-style step grouping) ---- */
+.tool-group {
+  margin: 4px 0;
+  border-radius: 8px;
+  background: light-dark(#f7f7f8, #262629);
+}
+
+.tool-group-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 5px 8px;
+  border-radius: 8px;
+  color: var(--fg);
+  font-size: 12px;
+}
+
+.tool-group-head:hover {
+  background: light-dark(#efeff1, #2e2e33);
+}
+
+.tool-group-title {
+  flex: 1;
+  text-align: left;
+}
+
+.tool-group-meta {
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.tool-group-body {
+  padding: 0 2px 4px;
+}
+
+.tool-group.collapsed .tool-group-body {
+  display: none;
+}
+
+.tool-chip {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: light-dark(#e9e9ec, #37373d);
+  color: var(--muted);
+  font-family: ui-monospace, monospace;
+  font-size: 10px;
+  line-height: 16px;
+}

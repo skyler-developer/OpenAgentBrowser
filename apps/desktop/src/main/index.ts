@@ -192,18 +192,26 @@ export class ShellApp {
   /** Content bounds: right of the tab rail, left of the sidebar, below the top bar. */
   private contentBounds(shell: Shell): Electron.Rectangle {
     const { width, height } = shell.win.getContentBounds();
-    const rail = shell.railCollapsed ? LAYOUT.railCollapsedWidth : LAYOUT.railWidth;
+    const vertical = this.settings.tabLayout === "vertical";
+    const rail = vertical ? (shell.railCollapsed ? LAYOUT.railCollapsedWidth : LAYOUT.railWidth) : 0;
     const sidebar = shell.panelVisible ? this.settings.panelWidth : 0;
+    const header = this.headerHeight();
     return {
       x: rail,
-      y: LAYOUT.stripHeight + this.bookmarksBand(),
+      y: header + this.bookmarksBand(),
       width: Math.max(0, width - rail - sidebar),
-      height: Math.max(0, height - LAYOUT.stripHeight - this.bookmarksBand()),
+      height: Math.max(0, height - header - this.bookmarksBand()),
     };
+  }
+
+  /** Height of the rows above the page area: the omnibox row, plus the horizontal tab strip. */
+  private headerHeight(): number {
+    return this.settings.tabLayout === "vertical" ? LAYOUT.stripHeight : LAYOUT.tabStripHeight + LAYOUT.stripHeight;
   }
 
   private layoutState(shell: Shell): LayoutState {
     return {
+      tabLayout: this.settings.tabLayout,
       railCollapsed: shell.railCollapsed,
       showFullUrls: this.settings.alwaysShowFullUrls,
       showBookmarksBar: this.settings.showBookmarksBar,
@@ -307,7 +315,7 @@ export class ShellApp {
       { type: "separator" },
       { label: "Close Tab", accelerator: "CmdOrCtrl+W", click: () => shell.tabs.close(id) },
       { label: "Close Other Tabs", enabled: shell.tabs.count() > 1, click: () => shell.tabs.closeOthers(id) },
-      { label: "Close Tabs Below", enabled: !last, click: () => shell.tabs.closeTabsBelow(id) },
+      { label: this.settings.tabLayout === "vertical" ? "Close Tabs Below" : "Close Tabs to the Right", enabled: !last, click: () => shell.tabs.closeTabsBelow(id) },
     ]);
     menu.popup({ window: shell.win });
   }
@@ -411,6 +419,7 @@ export class ShellApp {
       warnBeforeQuit: this.settings.warnBeforeQuit,
       searchEngine: this.settings.searchEngine,
       alwaysShowFullUrls: this.settings.alwaysShowFullUrls,
+      tabLayout: this.settings.tabLayout,
       hasApiKey: (await this.settingsStore.loadApiKey()) !== null,
       keyStorageAvailable: await safeStorage.isAsyncEncryptionAvailable(),
     };
@@ -499,7 +508,9 @@ export class ShellApp {
     ipcMain.handle(IPC.BROWSER_HISTORY_REMOVE, (_e, id: number) => this.history.remove(Number(id)));
     ipcMain.handle(IPC.BROWSER_HISTORY_CLEAR, () => this.history.clear());
     ipcMain.handle(IPC.BOOKMARKS_LIST, () => this.bookmarks.list());
-    ipcMain.handle(IPC.BOOKMARKS_ADD, (_e, title: string, url: string) => this.bookmarks.add(String(title), String(url)));
+    ipcMain.handle(IPC.BOOKMARKS_ADD, (_e, title: string, url: string, favicon: string | null) =>
+      this.bookmarks.add(String(title), String(url), favicon ? String(favicon) : null),
+    );
     ipcMain.handle(IPC.BOOKMARKS_REMOVE, (_e, id: number) => this.bookmarks.remove(Number(id)));
     ipcMain.handle(IPC.DOWNLOADS_LIST, () => this.downloads.list());
     ipcMain.handle(IPC.DOWNLOADS_ACTION, perWindow((_s, id, action) => this.downloadAction(Number(id), String(action))));
@@ -563,6 +574,11 @@ export class ShellApp {
       this.settingsStore.save(this.settings);
       mkdirSync(this.settings.workspaceDir, { recursive: true });
       this.rebuildMenu();
+      // The settings page can change the tab layout, which moves every window's page area.
+      for (const shell of this.shells.values()) {
+        shell.tabs.layout();
+        shell.win.webContents.send(IPC.SHELL_LAYOUT_CHANGED, this.layoutState(shell));
+      }
       await Promise.all([...this.shells.values()].map((shell) => shell.agent.updateSettings()));
     });
     ipcMain.handle(IPC.SETTINGS_SET_KEY, async (_e, key: string) => {
@@ -595,6 +611,16 @@ export class ShellApp {
         onNewWindow: () => void this.openWindow({ partition: MAIN_PARTITION }),
         onNewTempWindow: () => void this.openWindow({ partition: `oab-temp-${Date.now().toString(36)}` }),
         onToggleRail: () => this.forEachShell((s) => this.setRailCollapsed(s, !s.railCollapsed)),
+        verticalTabs: this.settings.tabLayout === "vertical",
+        onToggleVerticalTabs: () => {
+          this.settings.tabLayout = this.settings.tabLayout === "vertical" ? "horizontal" : "vertical";
+          this.settingsStore.save(this.settings);
+          this.rebuildMenu();
+          for (const shell of this.shells.values()) {
+            shell.tabs.layout();
+            shell.win.webContents.send(IPC.SHELL_LAYOUT_CHANGED, this.layoutState(shell));
+          }
+        },
         onCloseTab: () => this.forEachShell((s) => s.tabs.closeActive()),
         onCloseWindow: () => this.forEachShell((s) => s.win.close()),
         onZoomIn: () => this.forEachShell((s) => s.tabs.zoomIn()),

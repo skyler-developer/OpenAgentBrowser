@@ -13,6 +13,8 @@ export interface MenuActions {
   onNewWindow: () => void;
   onNewTempWindow: () => void;
   onToggleRail: () => void;
+  verticalTabs: boolean;
+  onToggleVerticalTabs: () => void;
   onCloseTab: () => void;
   onCloseWindow: () => void;
   onZoomIn: () => void;
@@ -108,7 +110,10 @@ export function buildAppMenu(actions: MenuActions): Menu {
         { label: "Zoom Out", accelerator: "CmdOrCtrl+-", click: actions.onZoomOut },
         { label: "Actual Size", accelerator: "CmdOrCtrl+0", click: actions.onZoomReset },
         { type: "separator" },
-        { label: "Collapse Tab Rail", accelerator: "CmdOrCtrl+Shift+L", click: actions.onToggleRail },
+        // Chrome 158 exposes vertical tabs from the tab strip's context menu; a View checkbox keeps
+        // the choice discoverable and lets us default to the horizontal Chrome-like strip.
+        { label: "Show Vertical Tabs", type: "checkbox", checked: actions.verticalTabs, click: actions.onToggleVerticalTabs },
+        { label: "Collapse Tab Rail", accelerator: "CmdOrCtrl+Shift+L", enabled: actions.verticalTabs, click: actions.onToggleRail },
         { label: "Toggle Agent Panel", accelerator: "CmdOrCtrl+\\", click: actions.onTogglePanel },
         { type: "separator" },
         { label: "Always Show Full URLs", type: "checkbox", checked: actions.showFullUrls, click: actions.onToggleShowFullUrls },

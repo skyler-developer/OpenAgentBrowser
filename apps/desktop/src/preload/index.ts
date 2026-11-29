@@ -66,7 +66,7 @@ const browserHistory: BrowserHistoryApi = {
 
 const bookmarks: BookmarksApi = {
   list: () => ipcRenderer.invoke(IPC.BOOKMARKS_LIST),
-  add: (title, url) => ipcRenderer.invoke(IPC.BOOKMARKS_ADD, title, url),
+  add: (title, url, favicon) => ipcRenderer.invoke(IPC.BOOKMARKS_ADD, title, url, favicon ?? null),
   remove: (id) => ipcRenderer.invoke(IPC.BOOKMARKS_REMOVE, id),
   onChanged: (listener) => on(IPC.BOOKMARKS_CHANGED, listener),
 };

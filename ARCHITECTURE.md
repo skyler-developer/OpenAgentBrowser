@@ -62,13 +62,17 @@ The main process is the only place that touches `WebContents`. The agent process
 
 ## Shell UI (Chrome-aligned, Tabbit-shaped agent panel)
 
-The renderer draws a left vertical tab rail (collapsible to icons), a top bar (omnibox, site info,
-zoom chip, bookmark star, reload), a right agent sidebar, an optional bookmarks bar band, and
-page-area overlays (find bar, new-tab composer, history, downloads, settings). Page content is native:
-every tab is a `WebContentsView` laid out by the main process, so all geometry must agree on both
-sides. `src/shared/ipc.ts` exports `LAYOUT` (strip height, rail widths, sidebar width) and the main
-process's `contentBounds` uses the same numbers plus the live `panelWidth`/`railCollapsed`/
-`showBookmarksBar` state; the renderer mirrors them through `--panel-w` and inline styles.
+The renderer draws the Chrome/Tabbit header in three rows: a horizontal tab strip (default) ending
+in `+`, an omnibox row (back/forward/reload, site info, address pill with the bookmark star, zoom
+chip, window actions, `» Chat` panel toggle), and an optional bookmarks bar. Below it the page area
+and the agent sidebar sit side by side. The vertical rail (collapsible to icons) is still available
+from View > Show Vertical Tabs; `tabLayout` is a persisted setting. Page content is native: every tab
+is a `WebContentsView` laid out by the main process, so all geometry must agree on both sides.
+`src/shared/ipc.ts` exports `LAYOUT` (strip/omnibox/tab-strip heights, rail widths, sidebar width)
+and the main process's `contentBounds` uses the same numbers plus the live `panelWidth`/
+`railCollapsed`/`showBookmarksBar` state; the renderer mirrors them through the CSS variables
+`--panel-w`, `--rail-w`, `--strip-top`, `--header-h`, `--page-top` (page area, below the bookmarks
+band) and `--panel-top` (sidebar top: vertical layout keeps it beside the bookmarks bar).
 
 Consequences worth remembering:
 
@@ -77,8 +81,9 @@ Consequences worth remembering:
   (the new-tab composer hides the view of an `about:blank` tab).
 - Handles that belong next to the page edge (the panel resizer) live inside the sidebar, not in the
   page rectangle, and the drag resizes the views live so nothing flashes.
-- The shell mirrors main-process state rather than owning it: rail collapse, panel width/visibility,
-  full-URL display and the bookmarks bar all round-trip through main and come back as `layout`.
+- The shell mirrors main-process state rather than owning it: tab layout, rail collapse, panel
+  width/visibility, full-URL display and the bookmarks bar all round-trip through main and come back
+  as `layout`.
 
 ## Boundaries (enforced by ESLint, asserted by `pnpm test`)
 

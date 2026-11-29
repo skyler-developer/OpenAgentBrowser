@@ -71,6 +71,9 @@ export interface FindResult {
 /** Search engine choice in settings (matrix decision: Google default, switchable, no commercial tie). */
 export type SearchEngine = "google" | "duckduckgo" | "bing";
 
+/** Tab strip placement: Chrome's horizontal strip above the omnibox (default) or the left rail. */
+export type TabLayout = "horizontal" | "vertical";
+
 /** One row of the omnibox dropdown (matrix D4): a visit from history or a search suggestion. */
 export interface OmniboxSuggestion {
   kind: "history" | "suggest";
@@ -109,12 +112,14 @@ export interface BookmarkEntry {
   id: number;
   title: string;
   url: string;
+  /** Favicon captured when the bookmark was created; null for entries saved before icons existed. */
+  favicon: string | null;
   createdAt: string;
 }
 
 export interface BookmarksApi {
   list(): Promise<BookmarkEntry[]>;
-  add(title: string, url: string): Promise<void>;
+  add(title: string, url: string, favicon?: string | null): Promise<void>;
   remove(id: number): Promise<void>;
   onChanged(listener: (bookmarks: BookmarkEntry[]) => void): () => void;
 }
@@ -205,6 +210,8 @@ export interface AppSettingsView {
   searchEngine: SearchEngine;
   /** Always show `https://` in the address bar (View menu checkbox, matrix D8). */
   alwaysShowFullUrls: boolean;
+  /** Tab strip placement: horizontal tabs above the omnibox (default) or a left vertical rail. */
+  tabLayout: TabLayout;
   /** Whether a key is stored (never the key itself). */
   hasApiKey: boolean;
   /** Whether the OS keychain is available to store the key encrypted. */
@@ -224,6 +231,8 @@ export interface SettingsApi {
 export const LAYOUT = {
   /** Height of the top bar (address bar row); page views start below it. */
   stripHeight: 44,
+  /** Height of the horizontal tab strip above the address bar row (traffic lights live here). */
+  tabStripHeight: 40,
   /** Width of the vertical tab rail. */
   railWidth: 220,
   /** Width of the collapsed rail (favicon icons only). */
@@ -234,7 +243,9 @@ export const LAYOUT = {
 
 /** Per-window shell layout state the renderer must mirror (main process is the source of truth). */
 export interface LayoutState {
-  /** The tab rail is collapsed to a favicon column (Shift-Cmd-L). */
+  /** Where the tab strip lives; decides the header height and the page area's left edge. */
+  tabLayout: TabLayout;
+  /** The tab rail is collapsed to a favicon column (Shift-Cmd-L; vertical layout only). */
   railCollapsed: boolean;
   /** Views, not layout: the View menu's Always Show Full URLs checkbox (D8). */
   showFullUrls: boolean;

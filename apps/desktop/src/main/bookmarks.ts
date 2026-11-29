@@ -22,7 +22,8 @@ export class BookmarkStore {
     if (!existsSync(this.file)) return;
     try {
       const parsed = JSON.parse(readFileSync(this.file, "utf8")) as { entries?: BookmarkEntry[]; nextId?: number };
-      this.entries = parsed.entries ?? [];
+      // Files written before `favicon` existed have no icon; the bar falls back to /favicon.ico.
+      this.entries = (parsed.entries ?? []).map((entry) => ({ ...entry, favicon: entry.favicon ?? null }));
       this.nextId = parsed.nextId ?? Math.max(0, ...this.entries.map((entry) => entry.id)) + 1;
     } catch {
       this.entries = [];
@@ -40,16 +41,17 @@ export class BookmarkStore {
     return this.entries;
   }
 
-  /** Adds a bookmark; adding the same URL twice updates the title instead of duplicating. */
-  add(title: string, url: string): void {
+  /** Adds a bookmark; adding the same URL twice updates the title and icon instead of duplicating. */
+  add(title: string, url: string, favicon: string | null = null): void {
     this.load();
     const existing = this.entries.find((entry) => entry.url === url);
     if (existing) {
       existing.title = title;
+      if (favicon) existing.favicon = favicon;
       this.persist();
       return;
     }
-    this.entries.push({ id: this.nextId++, title: title || url, url, createdAt: new Date().toISOString() });
+    this.entries.push({ id: this.nextId++, title: title || url, url, favicon, createdAt: new Date().toISOString() });
     this.persist();
   }
 

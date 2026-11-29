@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { AgentMode, AppSettingsView, SearchEngine } from "../../shared/ipc";
+import type { AgentMode, AppSettingsView, SearchEngine, TabLayout } from "../../shared/ipc";
 
 type Section = "ai" | "appearance" | "privacy" | "shortcuts";
 
@@ -17,7 +17,7 @@ const SHORTCUTS: Array<[string, string]> = [
   ["⌘1–⌘8 / ⌘9", "选择第 n 个标签 / 最后一个标签"],
   ["⌃⇥ / ⌃⇧⇥", "切换到下一个 / 上一个标签"],
   ["⌘L", "聚焦地址栏"],
-  ["⌘⇧L", "折叠标签栏"],
+  ["⌘⇧L", "折叠标签栏（垂直布局）"],
   ["⌘\\", "显示 / 隐藏 Agent 面板"],
   ["⌘F / ⌘G", "页内查找 / 下一个匹配"],
   ["⌘D / ⇧⌘B", "收藏当前页 / 显示书签栏"],
@@ -42,6 +42,7 @@ export function SettingsPage({ railWidth, onClose }: { railWidth: number; onClos
   const [warnQuit, setWarnQuit] = useState(false);
   const [searchEngine, setSearchEngine] = useState<SearchEngine>("google");
   const [fullUrls, setFullUrls] = useState(false);
+  const [tabLayout, setTabLayout] = useState<TabLayout>("horizontal");
   const [key, setKey] = useState("");
   const [status, setStatus] = useState("");
 
@@ -57,6 +58,7 @@ export function SettingsPage({ railWidth, onClose }: { railWidth: number; onClos
       setWarnQuit(v.warnBeforeQuit);
       setSearchEngine(v.searchEngine);
       setFullUrls(v.alwaysShowFullUrls);
+      setTabLayout(v.tabLayout);
     });
   }, []);
 
@@ -69,6 +71,7 @@ export function SettingsPage({ railWidth, onClose }: { railWidth: number; onClos
       warnBeforeQuit: warnQuit,
       searchEngine,
       alwaysShowFullUrls: fullUrls,
+      tabLayout,
     });
     setStatus("已保存");
     window.setTimeout(() => setStatus(""), 1500);
@@ -145,6 +148,11 @@ export function SettingsPage({ railWidth, onClose }: { railWidth: number; onClos
           {section === "appearance" ? (
             <section>
               <h3>外观与行为</h3>
+              <label>标签页布局</label>
+              <select value={tabLayout} onChange={(e) => setTabLayout(e.target.value as TabLayout)}>
+                <option value="horizontal">水平（Chrome / Tabbit 形态，默认）</option>
+                <option value="vertical">垂直（左侧图标栏，⌘⇧L 折叠）</option>
+              </select>
               <label>默认搜索引擎</label>
               <select value={searchEngine} onChange={(e) => setSearchEngine(e.target.value as SearchEngine)}>
                 <option value="google">Google</option>

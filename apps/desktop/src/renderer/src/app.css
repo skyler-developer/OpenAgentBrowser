@@ -158,17 +158,113 @@ button {
   margin: 0 8px 8px;
 }
 
+/* ---- horizontal tab strip (default layout): tabs sit on the omnibox row's top edge ---- */
+.tabstrip {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 40px;
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  /* Traffic lights (hiddenInset) sit over the strip's left corner. */
+  padding: 0 8px 0 78px;
+  background: light-dark(#e6e6e9, #1b1b1f);
+  -webkit-app-region: drag;
+  user-select: none;
+}
+
+.strip-tab {
+  -webkit-app-region: no-drag;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 200px;
+  min-width: 44px;
+  max-width: 240px;
+  height: 34px;
+  padding: 0 8px 0 10px;
+  border-radius: 8px 8px 0 0;
+  color: var(--muted);
+  overflow: hidden;
+}
+
+.strip-tab:hover {
+  background: color-mix(in srgb, var(--fg) 9%, transparent);
+}
+
+.strip-tab.active {
+  background: var(--bg);
+  color: var(--fg);
+}
+
+.strip-tab.pinned {
+  flex: 0 0 34px;
+  min-width: 34px;
+  max-width: 34px;
+  justify-content: center;
+  padding: 0;
+}
+
+.strip-tab.drop-before {
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.strip-tab .title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.strip-tab .close {
+  flex: none;
+  opacity: 0;
+  padding: 0 2px;
+  font-size: 14px;
+  border-radius: 4px;
+}
+
+.strip-tab:hover .close,
+.strip-tab.active .close {
+  opacity: 0.6;
+}
+
+.strip-tab .close:hover {
+  opacity: 1;
+  background: light-dark(#d4d4d8, #52525b);
+}
+
+.tab-new {
+  -webkit-app-region: no-drag;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  margin-bottom: 3px;
+  border-radius: 6px;
+  color: var(--muted);
+  font-size: 18px;
+  line-height: 1;
+}
+
+.tab-new:hover {
+  background: color-mix(in srgb, var(--fg) 9%, transparent);
+  color: var(--fg);
+}
+
 /* ---- top bar: address bar + actions; drag region for the hiddenInset title bar ---- */
 .topbar {
   position: absolute;
-  top: 0;
+  top: var(--strip-top, 0);
   height: 44px;
-  right: var(--panel-w, 360px);
-  left: 220px;
+  right: var(--topbar-right, var(--panel-w, 360px));
+  left: var(--rail-w, 220px);
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 0 12px 0 76px;
+  padding: 0 10px;
   -webkit-app-region: drag;
 }
 
@@ -324,7 +420,7 @@ button {
 /* ---- new tab page: the Agent composer (N1–N4) ---- */
 .ntp {
   position: absolute;
-  top: 44px;
+  top: var(--page-top, 44px);
   right: var(--panel-w, 360px);
   bottom: 0;
   display: flex;
@@ -428,7 +524,7 @@ button {
 /* ---- right sidebar: agent panel ---- */
 .sidebar {
   position: absolute;
-  top: 44px;
+  top: var(--panel-top, var(--page-top, 44px));
   right: 0;
   bottom: 0;
   width: var(--panel-w, 360px);
@@ -446,6 +542,27 @@ button {
 .nav.on {
   background: var(--panel);
   color: var(--fg);
+}
+
+/* Panel toggle at the toolbar's right end, matching Tabbit's "Chat" pill. */
+.chat-toggle {
+  height: 26px;
+  margin-left: 6px;
+  padding: 0 12px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--fg) 10%, transparent);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.chat-toggle:hover {
+  color: var(--fg);
+}
+
+.chat-toggle.on {
+  background: var(--panel);
+  color: var(--fg);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
 }
 
 /* ---- history drawer: overlays the sidebar ---- */
@@ -529,7 +646,7 @@ button {
 /* ---- settings page: covers the page area ---- */
 .settings {
   position: absolute;
-  top: 44px;
+  top: var(--page-top, 44px);
   left: 0;
   right: var(--panel-w, 360px);
   bottom: 0;
@@ -649,8 +766,8 @@ button {
 /* ---- bookmarks bar (H5) ---- */
 .bookmarks-bar {
   position: absolute;
-  top: 44px;
-  right: var(--panel-w, 360px);
+  top: var(--header-h, 44px);
+  right: var(--topbar-right, var(--panel-w, 360px));
   height: 32px;
   display: flex;
   align-items: center;
@@ -662,14 +779,44 @@ button {
 }
 
 .bookmark {
-  max-width: 180px;
-  height: 22px;
-  padding: 0 8px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 200px;
+  height: 24px;
+  padding: 0 8px 0 6px;
   border-radius: 6px;
   overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--fg);
+  font-size: 12px;
+}
+
+.bookmark-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bookmark-icon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 3px;
+  object-fit: contain;
+}
+
+/* Letter tile for bookmarks whose site exposes no usable favicon. */
+.bookmark-fallback {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 3px;
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 600;
 }
 
 .bookmark:hover {
@@ -712,7 +859,7 @@ button {
 /* ---- page-area overlays: browser history (H2) + downloads (H6) ---- */
 .page-overlay {
   position: absolute;
-  top: 44px;
+  top: var(--page-top, 44px);
   right: var(--panel-w, 360px);
   bottom: 0;
   display: flex;
@@ -863,7 +1010,7 @@ button {
 /* ---- permission prompt (E4) ---- */
 .permission-pop {
   position: absolute;
-  top: 56px;
+  top: calc(var(--page-top, 44px) + 12px);
   z-index: 60;
   width: 320px;
   padding: 12px 14px;
@@ -897,11 +1044,19 @@ button {
   background: light-dark(#f0f0f2, #3f3f46);
 }
 
-/* ---- bookmark star (H4) ---- */
+/* ---- bookmark star (H4): sits inside the omnibox pill's right edge ---- */
 .star {
-  width: auto;
-  padding: 0 4px;
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  transform: translateY(-50%);
+  width: 26px;
+  height: 26px;
   font-size: 14px;
+}
+
+.omnibox .input {
+  padding-right: 34px;
 }
 
 .star.on {
@@ -911,7 +1066,7 @@ button {
 /* ---- agent panel: resizer, tool blocks, search, empty state, model/token foot (A1–A5) ---- */
 .panel-resizer {
   position: absolute;
-  top: 44px;
+  top: var(--panel-top, var(--page-top, 44px));
   bottom: 0;
   width: 6px;
   /* Above the sidebar (which is a later sibling and would otherwise paint over the handle). */

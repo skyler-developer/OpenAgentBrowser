@@ -130,16 +130,44 @@ export function AddressBar({
 
   return (
     <div className="address">
+      <button className="nav arrow" aria-label="Back" title="后退（⌘[）" disabled={!active?.canGoBack} onClick={() => void window.oab.tabs.back()}>
+        <Chevron dir="back" />
+      </button>
+      <button className="nav arrow" aria-label="Forward" title="前进（⌘]）" disabled={!active?.canGoForward} onClick={() => void window.oab.tabs.forward()}>
+        <Chevron dir="forward" />
+      </button>
+      <button
+        className="nav"
+        aria-label="Reload"
+        title="重新加载（右键或长按：普通/硬刷新/清缓存硬刷新）"
+        onClick={() => void window.oab.tabs.reload()}
+        onContextMenu={(event) => {
+          event.preventDefault();
+          void window.oab.shell.popupReloadMenu();
+        }}
+        onMouseDown={() => {
+          longPress.current = window.setTimeout(() => void window.oab.shell.popupReloadMenu(), 550);
+        }}
+        onMouseUp={() => {
+          if (longPress.current !== null) window.clearTimeout(longPress.current);
+        }}
+        onMouseLeave={() => {
+          if (longPress.current !== null) window.clearTimeout(longPress.current);
+        }}
+      >
+        ⟳
+      </button>
       <button
         className={`nav ${siteOpen ? "on" : ""}`}
-        title={secure ? "连接安全" : "连接信息"}
+        title={secure ? "连接安全" : host ? "连接不安全" : "站点信息"}
         onClick={() => {
           setSiteOpen((current) => !current);
           setZoomOpen(false);
         }}
         aria-label="Site information"
       >
-        {secure ? "🔒" : host ? "⚠" : "ⓘ"}
+        {/* Chrome replaced the padlock with this tune icon in Chrome 117; insecure pages keep a warning. */}
+        {host && !secure ? "⚠" : <TuneIcon />}
       </button>
       <div className="omnibox">
         <input
@@ -195,42 +223,21 @@ export function AddressBar({
             ))}
           </div>
         ) : null}
+        <button
+          className={`nav star ${bookmarked ? "on" : ""}`}
+          title={bookmarked ? "取消收藏（⌘D）" : "收藏此页（⌘D）"}
+          aria-label="Bookmark this page"
+          disabled={(active?.url ?? "").startsWith("about:") || !active?.url}
+          onClick={onToggleBookmark}
+        >
+          {bookmarked ? "★" : "☆"}
+        </button>
       </div>
       {zoom !== 100 ? (
         <button className={`nav zoom-chip ${zoomOpen ? "on" : ""}`} onClick={() => setZoomOpen((current) => !current)} title="缩放">
           {zoom}%
         </button>
       ) : null}
-      <button
-        className={`nav star ${bookmarked ? "on" : ""}`}
-        title={bookmarked ? "取消收藏（⌘D）" : "收藏此页（⌘D）"}
-        aria-label="Bookmark this page"
-        disabled={(active?.url ?? "").startsWith("about:") || !active?.url}
-        onClick={onToggleBookmark}
-      >
-        {bookmarked ? "★" : "☆"}
-      </button>
-      <button
-        className="nav"
-        aria-label="Reload"
-        title="重新加载（右键或长按：普通/硬刷新/清缓存硬刷新）"
-        onClick={() => void window.oab.tabs.reload()}
-        onContextMenu={(event) => {
-          event.preventDefault();
-          void window.oab.shell.popupReloadMenu();
-        }}
-        onMouseDown={() => {
-          longPress.current = window.setTimeout(() => void window.oab.shell.popupReloadMenu(), 550);
-        }}
-        onMouseUp={() => {
-          if (longPress.current !== null) window.clearTimeout(longPress.current);
-        }}
-        onMouseLeave={() => {
-          if (longPress.current !== null) window.clearTimeout(longPress.current);
-        }}
-      >
-        ⟳
-      </button>
       {siteOpen ? (
         <div className="site-panel" role="dialog">
           <strong>{host || "此页面"}</strong>
@@ -281,5 +288,32 @@ function highlight(text: string, needle: string) {
       <b>{text.slice(index, index + query.length)}</b>
       {text.slice(index + query.length)}
     </>
+  );
+}
+
+/** Chrome's toolbar chevrons, drawn as paths so they stay crisp at any DPI. */
+function Chevron({ dir }: { dir: "back" | "forward" }) {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden>
+      <path
+        d={dir === "back" ? "M10 3 L5 8 L10 13" : "M6 3 L11 8 L6 13"}
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.7"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+/** The site-info glyph Chrome shows in place of the old padlock (two sliders with knobs). */
+function TuneIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden>
+      <path d="M2.5 5.5h11M2.5 10.5h11" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+      <circle cx="10" cy="5.5" r="1.7" fill="currentColor" />
+      <circle cx="6" cy="10.5" r="1.7" fill="currentColor" />
+    </svg>
   );
 }

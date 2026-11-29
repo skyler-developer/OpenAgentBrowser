@@ -15,6 +15,11 @@ export const ENGINE_LABEL: Record<SearchEngine, string> = {
   bing: "Bing",
 };
 
+/** Forces a search even when the text looks like a URL (context-menu "Search for ..."). */
+export function engineSearchUrl(engine: SearchEngine, text: string): string {
+  return ENGINE_SEARCH[engine](text);
+}
+
 export interface ResolvedInput {
   kind: "url" | "search";
   url: string;

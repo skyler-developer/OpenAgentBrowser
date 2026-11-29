@@ -19,6 +19,8 @@ export interface AppSettings {
   searchEngine: SearchEngine;
   /** View menu's Always Show Full URLs (matrix D8). */
   alwaysShowFullUrls: boolean;
+  /** Bookmarks bar visible under the top bar (matrix H5). */
+  showBookmarksBar: boolean;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -29,6 +31,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   warnBeforeQuit: false,
   searchEngine: "google",
   alwaysShowFullUrls: false,
+  showBookmarksBar: false,
 };
 
 /** Where this build keeps settings; passed in so this module stays testable. */

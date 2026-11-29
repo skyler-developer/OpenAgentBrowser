@@ -4,7 +4,17 @@ import type { OmniboxSuggestion, TabSummary } from "../../shared/ipc";
 // Address bar (matrix D2–D9): URL/search input with a suggestions dropdown (history + engine
 // suggestions), inline completion of the top suggestion, site-info popup, zoom indicator, and
 // Chrome's reload variants. Enter navigates via the main process; editing always shows the full URL.
-export function AddressBar({ active, showFullUrls }: { active?: TabSummary; showFullUrls: boolean }) {
+export function AddressBar({
+  active,
+  showFullUrls,
+  bookmarked,
+  onToggleBookmark,
+}: {
+  active?: TabSummary;
+  showFullUrls: boolean;
+  bookmarked: boolean;
+  onToggleBookmark(): void;
+}) {
   const [draft, setDraft] = useState<string | null>(null);
   const [suggestions, setSuggestions] = useState<OmniboxSuggestion[]>([]);
   const [selected, setSelected] = useState(-1);
@@ -181,6 +191,15 @@ export function AddressBar({ active, showFullUrls }: { active?: TabSummary; show
           {zoom}%
         </button>
       ) : null}
+      <button
+        className={`nav star ${bookmarked ? "on" : ""}`}
+        title={bookmarked ? "取消收藏（⌘D）" : "收藏此页（⌘D）"}
+        aria-label="Bookmark this page"
+        disabled={(active?.url ?? "").startsWith("about:") || !active?.url}
+        onClick={onToggleBookmark}
+      >
+        {bookmarked ? "★" : "☆"}
+      </button>
       <button
         className="nav"
         aria-label="Reload"

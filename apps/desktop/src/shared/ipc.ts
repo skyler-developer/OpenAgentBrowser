@@ -53,8 +53,18 @@ export interface TabsApi {
   zoomIn(): Promise<void>;
   zoomOut(): Promise<void>;
   zoomReset(): Promise<void>;
+  /** Find in page (E2): runs on the active tab; forward=false searches backwards. */
+  find(text: string, forward: boolean): Promise<void>;
+  stopFind(): Promise<void>;
+  onFindResult(listener: (result: FindResult) => void): () => void;
   /** Subscribes to the full tab list on every change. Returns an unsubscribe function. */
   onChanged(listener: (tabs: TabSummary[]) => void): () => void;
+}
+
+/** ⌘F match counter: 0/0 while nothing matches (Chrome's "0/0"). */
+export interface FindResult {
+  matches: number;
+  activeMatch: number;
 }
 
 /** Search engine choice in settings (matrix decision: Google default, switchable, no commercial tie). */
@@ -77,6 +87,72 @@ export interface OmniboxApi {
   searchSuggest(query: string): Promise<OmniboxSuggestion[]>;
   /** Removes one history entry (hover-X on a row, or Shift-Backspace on the selected row). */
   removeHistory(id: number): Promise<void>;
+}
+
+/** A browser-history row (H2 history page). */
+export interface HistoryVisit {
+  id: number;
+  url: string;
+  title: string;
+  visitedAt: string;
+}
+
+export interface BrowserHistoryApi {
+  list(): Promise<HistoryVisit[]>;
+  remove(id: number): Promise<void>;
+  clear(): Promise<void>;
+}
+
+/** A bookmark (H4/H5); flat list, no folders (scope decision). */
+export interface BookmarkEntry {
+  id: number;
+  title: string;
+  url: string;
+  createdAt: string;
+}
+
+export interface BookmarksApi {
+  list(): Promise<BookmarkEntry[]>;
+  add(title: string, url: string): Promise<void>;
+  remove(id: number): Promise<void>;
+  onChanged(listener: (bookmarks: BookmarkEntry[]) => void): () => void;
+}
+
+export type DownloadState = "progressing" | "paused" | "completed" | "cancelled" | "interrupted";
+
+/** A download row (H6): the bubble and the ⌘⇧J list share this shape. */
+export interface DownloadEntry {
+  id: number;
+  filename: string;
+  url: string;
+  state: DownloadState;
+  receivedBytes: number;
+  totalBytes: number;
+  savePath: string;
+  startedAt: string;
+}
+
+export interface DownloadsApi {
+  list(): Promise<DownloadEntry[]>;
+  action(id: number, action: "pause" | "resume" | "cancel" | "open" | "show"): Promise<void>;
+  onChanged(listener: (downloads: DownloadEntry[]) => void): () => void;
+}
+
+/** A pending permission prompt (E4): the renderer shows the dialog and answers with one of these. */
+export type PermissionKind = "media" | "geolocation" | "notifications" | "other";
+export type PermissionDecision = "allow-once" | "allow-always" | "deny";
+
+export interface PermissionRequest {
+  id: number;
+  origin: string;
+  kind: PermissionKind;
+  /** Human-readable permission name for the dialog title. */
+  label: string;
+}
+
+export interface PermissionsApi {
+  respond(id: number, decision: PermissionDecision): Promise<void>;
+  onRequest(listener: (request: PermissionRequest) => void): () => void;
 }
 
 export interface AgentApi {
@@ -161,6 +237,8 @@ export interface LayoutState {
   railCollapsed: boolean;
   /** Views, not layout: the View menu's Always Show Full URLs checkbox (D8). */
   showFullUrls: boolean;
+  /** The bookmarks bar band (H5) is visible; page views start below it. */
+  showBookmarksBar: boolean;
 }
 
 export interface ShellApi {
@@ -178,6 +256,16 @@ export interface ShellApi {
   popupOmniboxMenu(): Promise<void>;
   /** The reload button's menu (D6): Normal / Hard / Empty Cache and Hard Reload. */
   popupReloadMenu(): Promise<void>;
+  /** ⌘Y: open the browser history page. */
+  onOpenHistory(listener: () => void): () => void;
+  /** ⌘⇧J: open the downloads list. */
+  onOpenDownloads(listener: () => void): () => void;
+  /** ⌘D: toggle a bookmark for the active page. */
+  onToggleBookmark(listener: () => void): () => void;
+  /** ⌘F: open the find bar. */
+  onOpenFind(listener: () => void): () => void;
+  /** ⌘G / ⇧⌘G from the menu: step through matches in the open find bar. */
+  onFindStep(listener: (forward: boolean) => void): () => void;
 }
 
 export const IPC = {
@@ -229,6 +317,27 @@ export const IPC = {
   OMNIBOX_SUGGEST: "omnibox:suggest",
   OMNIBOX_SEARCH_SUGGEST: "omnibox:search-suggest",
   OMNIBOX_REMOVE_HISTORY: "omnibox:remove-history",
+  BROWSER_HISTORY_LIST: "browser-history:list",
+  BROWSER_HISTORY_REMOVE: "browser-history:remove",
+  BROWSER_HISTORY_CLEAR: "browser-history:clear",
+  BOOKMARKS_LIST: "bookmarks:list",
+  BOOKMARKS_ADD: "bookmarks:add",
+  BOOKMARKS_REMOVE: "bookmarks:remove",
+  BOOKMARKS_CHANGED: "bookmarks:changed",
+  DOWNLOADS_LIST: "downloads:list",
+  DOWNLOADS_ACTION: "downloads:action",
+  DOWNLOADS_CHANGED: "downloads:changed",
+  TABS_FIND: "tabs:find",
+  TABS_FIND_STOP: "tabs:find-stop",
+  TABS_FIND_RESULT: "tabs:find-result",
+  PERMISSION_REQUEST: "permission:request",
+  PERMISSION_RESPOND: "permission:respond",
+  SHELL_OPEN_HISTORY: "shell:open-history",
+  SHELL_OPEN_DOWNLOADS: "shell:open-downloads",
+  SHELL_TOGGLE_BOOKMARK: "shell:toggle-bookmark",
+  SHELL_OPEN_FIND: "shell:open-find",
+  SHELL_FIND_NEXT: "shell:find-next",
+  SHELL_FIND_PREVIOUS: "shell:find-previous",
 } as const;
 
 export type { AgentSettings };

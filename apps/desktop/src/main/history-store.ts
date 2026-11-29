@@ -63,6 +63,12 @@ export class HistoryStore {
     this.persist();
   }
 
+  /** All entries, newest first (H2 history page). */
+  list(): HistoryEntry[] {
+    this.load();
+    return this.entries;
+  }
+
   /** Newest-first substring match over title and URL (the omnibox dropdown's history rows). */
   search(query: string, limit = 5): HistoryEntry[] {
     this.load();

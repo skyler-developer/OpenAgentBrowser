@@ -1,29 +1,41 @@
 import { useEffect, useRef, useState } from "react";
 import { LAYOUT } from "../../shared/ipc";
-import type { LayoutState, TabSummary } from "../../shared/ipc";
+import type { BookmarkEntry, LayoutState, TabSummary } from "../../shared/ipc";
 import { AddressBar } from "./AddressBar";
 import { AgentPanel, type AgentPanelHandle } from "./AgentPanel";
+import { BookmarksBar } from "./BookmarksBar";
+import { DownloadsBubble, DownloadsPage } from "./Downloads";
+import { FindBar } from "./FindBar";
 import { HistoryDrawer } from "./HistoryDrawer";
+import { HistoryPage } from "./HistoryPage";
 import { NewTabPage } from "./NewTabPage";
+import { PermissionPrompt } from "./PermissionPrompt";
 import { SettingsPage } from "./SettingsPage";
 import { TabRail } from "./TabRail";
 
-type Overlay = "none" | "history" | "settings";
+/** Page-area overlays hide the native page views while they are open. */
+type Overlay = "none" | "taskHistory" | "settings" | "browserHistory" | "downloads";
+const PAGE_OVERLAYS: Overlay[] = ["settings", "browserHistory", "downloads"];
 
 // The shell's UI: a left vertical tab rail, a top bar (address bar), and a right sidebar (agent panel).
 // Page views are native WebContentsViews laid out by the main process in the remaining area;
-// the rail width here must match LAYOUT, which the main process uses for the native side.
+// every width/height here must match LAYOUT and the main process's contentBounds math.
 export function App() {
   const [tabs, setTabs] = useState<TabSummary[]>([]);
   const [overlay, setOverlay] = useState<Overlay>("none");
   const [railCollapsed, setRailCollapsed] = useState(false);
   const [showFullUrls, setShowFullUrls] = useState(false);
+  const [showBookmarksBar, setShowBookmarksBar] = useState(false);
+  const [bookmarks, setBookmarks] = useState<BookmarkEntry[]>([]);
   const [model, setModel] = useState("");
+  const [findOpen, setFindOpen] = useState(false);
   const panel = useRef<AgentPanelHandle>(null);
   const active = tabs.find((t) => t.active);
   const railWidth = railCollapsed ? LAYOUT.railCollapsedWidth : LAYOUT.railWidth;
-  // The new-tab page is drawn here while its native page view stays hidden N1).
+  const band = showBookmarksBar ? 32 : 0;
+  // The new-tab page is drawn here while its native page view stays hidden (N1).
   const isNewTab = !active || active.url === "" || active.url === "about:blank";
+  const currentBookmark = active ? bookmarks.find((bookmark) => bookmark.url === active.url) : undefined;
 
   useEffect(() => {
     window.oab.tabs.list().then(setTabs);
@@ -35,19 +47,51 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    void window.oab.bookmarks.list().then(setBookmarks);
+    return window.oab.bookmarks.onChanged(setBookmarks);
+  }, []);
+
+  useEffect(() => {
     void window.oab.shell.layout().then((state: LayoutState) => {
       setRailCollapsed(state.railCollapsed);
       setShowFullUrls(state.showFullUrls);
+      setShowBookmarksBar(state.showBookmarksBar);
     });
     return window.oab.shell.onLayoutChanged((state) => {
       setRailCollapsed(state.railCollapsed);
       setShowFullUrls(state.showFullUrls);
+      setShowBookmarksBar(state.showBookmarksBar);
     });
   }, []);
 
   useEffect(() => {
-    void window.oab.shell.setPageHidden(overlay === "settings");
+    void window.oab.shell.setPageHidden(PAGE_OVERLAYS.includes(overlay));
   }, [overlay]);
+
+  // Menu-driven actions (⌘D / ⌘F / ⌘Y / ⌘⇧J and the Bookmarks bar toggle).
+  useEffect(() => {
+    const offHistory = window.oab.shell.onOpenHistory(() => setOverlay("browserHistory"));
+    const offDownloads = window.oab.shell.onOpenDownloads(() => setOverlay("downloads"));
+    const offFind = window.oab.shell.onOpenFind(() => setFindOpen(true));
+    return () => {
+      offHistory();
+      offDownloads();
+      offFind();
+    };
+  }, []);
+
+  // ⌘D: toggle a bookmark for the current page. The star button does the same.
+  const toggleBookmark = () => {
+    if (!active || !/^https?:/.test(active.url)) return;
+    const existing = bookmarks.find((bookmark) => bookmark.url === active.url);
+    if (existing) void window.oab.bookmarks.remove(existing.id);
+    else void window.oab.bookmarks.add(active.title || active.url, active.url);
+  };
+
+  useEffect(() => {
+    return window.oab.shell.onToggleBookmark(toggleBookmark);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- toggleBookmark closes over the latest tabs/bookmarks state
+  }, [tabs, bookmarks]);
 
   // Chrome's Cmd+1..9 and Ctrl-Tab work even while the omnibox has focus; TabManager only sees
   // keys that reach the page views, so the shell covers the same keys while it has the focus.
@@ -79,7 +123,7 @@ export function App() {
         <TabRail tabs={tabs} collapsed={railCollapsed} />
       </div>
       <div className="topbar" style={{ left: railWidth }}>
-        <AddressBar active={active} showFullUrls={showFullUrls} />
+        <AddressBar active={active} showFullUrls={showFullUrls} bookmarked={Boolean(currentBookmark)} onToggleBookmark={toggleBookmark} />
         <span className="strip-actions">
           <button className="nav" title="新临时窗口（关闭后不保留登录状态）" onClick={() => void window.oab.shell.newTemporaryWindow()}>
             ⧉
@@ -89,9 +133,10 @@ export function App() {
           </button>
         </span>
       </div>
+      {showBookmarksBar ? <BookmarksBar bookmarks={bookmarks} railWidth={railWidth} /> : null}
       <aside className="sidebar">
-        <AgentPanel ref={panel} activeTab={active} onOpenHistory={() => setOverlay("history")} onPromptSent={() => setOverlay((current) => (current === "history" ? "none" : current))} />
-        {overlay === "history" ? (
+        <AgentPanel ref={panel} activeTab={active} onOpenHistory={() => setOverlay("taskHistory")} onPromptSent={() => setOverlay((current) => (current === "taskHistory" ? "none" : current))} />
+        {overlay === "taskHistory" ? (
           <HistoryDrawer
             onClose={() => setOverlay("none")}
             onContinue={(sessionFile) => {
@@ -101,8 +146,22 @@ export function App() {
           />
         ) : null}
       </aside>
-      {isNewTab && overlay !== "settings" ? <NewTabPage model={model} railWidth={railWidth} /> : null}
+      {findOpen && overlay === "none" ? (
+        <FindBar
+          railWidth={railWidth}
+          top={LAYOUT.stripHeight + band}
+          onClose={() => {
+            setFindOpen(false);
+            void window.oab.tabs.stopFind();
+          }}
+        />
+      ) : null}
+      {isNewTab && overlay === "none" ? <NewTabPage model={model} railWidth={railWidth} top={LAYOUT.stripHeight + band} /> : null}
       {overlay === "settings" ? <SettingsPage railWidth={railWidth} onClose={() => setOverlay("none")} /> : null}
+      {overlay === "browserHistory" ? <HistoryPage railWidth={railWidth} onClose={() => setOverlay("none")} /> : null}
+      {overlay === "downloads" ? <DownloadsPage railWidth={railWidth} onClose={() => setOverlay("none")} /> : null}
+      <DownloadsBubble railWidth={railWidth} onOpenAll={() => setOverlay("downloads")} />
+      <PermissionPrompt railWidth={railWidth} />
     </>
   );
 }

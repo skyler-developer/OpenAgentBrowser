@@ -1,7 +1,7 @@
 // Preload: exposes the shell's operations to the renderer through contextBridge.
 
 import { contextBridge, ipcRenderer } from "electron";
-import { IPC, type AgentApi, type AgentEvent, type AgentMode, type AgentState, type HistoryApi, type OmniboxApi, type SettingsApi, type ShellApi, type TabsApi } from "../shared/ipc";
+import { IPC, type AgentApi, type AgentEvent, type AgentMode, type AgentState, type BookmarksApi, type BrowserHistoryApi, type DownloadsApi, type HistoryApi, type OmniboxApi, type PermissionsApi, type SettingsApi, type ShellApi, type TabsApi } from "../shared/ipc";
 
 function on<T>(channel: string, listener: (value: T) => void): () => void {
   const handler = (_event: unknown, value: T) => listener(value);
@@ -28,6 +28,9 @@ const tabs: TabsApi = {
   zoomIn: () => ipcRenderer.invoke(IPC.TABS_ZOOM_IN),
   zoomOut: () => ipcRenderer.invoke(IPC.TABS_ZOOM_OUT),
   zoomReset: () => ipcRenderer.invoke(IPC.TABS_ZOOM_RESET),
+  find: (text, forward) => ipcRenderer.invoke(IPC.TABS_FIND, text, forward),
+  stopFind: () => ipcRenderer.invoke(IPC.TABS_FIND_STOP),
+  onFindResult: (listener) => on(IPC.TABS_FIND_RESULT, listener),
   onChanged: (listener) => on(IPC.TABS_CHANGED, listener),
 };
 
@@ -55,6 +58,30 @@ const history: HistoryApi = {
   get: (id) => ipcRenderer.invoke(IPC.HISTORY_GET, id),
 };
 
+const browserHistory: BrowserHistoryApi = {
+  list: () => ipcRenderer.invoke(IPC.BROWSER_HISTORY_LIST),
+  remove: (id) => ipcRenderer.invoke(IPC.BROWSER_HISTORY_REMOVE, id),
+  clear: () => ipcRenderer.invoke(IPC.BROWSER_HISTORY_CLEAR),
+};
+
+const bookmarks: BookmarksApi = {
+  list: () => ipcRenderer.invoke(IPC.BOOKMARKS_LIST),
+  add: (title, url) => ipcRenderer.invoke(IPC.BOOKMARKS_ADD, title, url),
+  remove: (id) => ipcRenderer.invoke(IPC.BOOKMARKS_REMOVE, id),
+  onChanged: (listener) => on(IPC.BOOKMARKS_CHANGED, listener),
+};
+
+const downloads: DownloadsApi = {
+  list: () => ipcRenderer.invoke(IPC.DOWNLOADS_LIST),
+  action: (id, action) => ipcRenderer.invoke(IPC.DOWNLOADS_ACTION, id, action),
+  onChanged: (listener) => on(IPC.DOWNLOADS_CHANGED, listener),
+};
+
+const permissions: PermissionsApi = {
+  respond: (id, decision) => ipcRenderer.invoke(IPC.PERMISSION_RESPOND, id, decision),
+  onRequest: (listener) => on(IPC.PERMISSION_REQUEST, listener),
+};
+
 const settings: SettingsApi = {
   get: () => ipcRenderer.invoke(IPC.SETTINGS_GET),
   save: (next) => ipcRenderer.invoke(IPC.SETTINGS_SAVE, next),
@@ -73,6 +100,18 @@ const shell: ShellApi = {
   onFocusAddressBar: (listener) => on(IPC.SHELL_FOCUS_ADDRESS_BAR, listener),
   popupOmniboxMenu: () => ipcRenderer.invoke(IPC.SHELL_POPUP_OMNIBOX_MENU),
   popupReloadMenu: () => ipcRenderer.invoke(IPC.SHELL_POPUP_RELOAD_MENU),
+  onOpenHistory: (listener) => on(IPC.SHELL_OPEN_HISTORY, listener),
+  onOpenDownloads: (listener) => on(IPC.SHELL_OPEN_DOWNLOADS, listener),
+  onToggleBookmark: (listener) => on(IPC.SHELL_TOGGLE_BOOKMARK, listener),
+  onOpenFind: (listener) => on(IPC.SHELL_OPEN_FIND, listener),
+  onFindStep: (listener) => {
+    const offNext = on(IPC.SHELL_FIND_NEXT, () => listener(true));
+    const offPrev = on(IPC.SHELL_FIND_PREVIOUS, () => listener(false));
+    return () => {
+      offNext();
+      offPrev();
+    };
+  },
 };
 
-contextBridge.exposeInMainWorld("oab", { tabs, omnibox, agent, history, settings, shell });
+contextBridge.exposeInMainWorld("oab", { tabs, omnibox, agent, history, browserHistory, bookmarks, downloads, permissions, settings, shell });

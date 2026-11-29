@@ -27,6 +27,15 @@ export interface MenuActions {
   onFocusAddressBar: () => void;
   showFullUrls: boolean;
   onToggleShowFullUrls: () => void;
+  showBookmarksBar: boolean;
+  onToggleBookmarksBar: () => void;
+  onFind: () => void;
+  onFindNext: () => void;
+  onFindPrevious: () => void;
+  onPrint: () => void;
+  onOpenHistory: () => void;
+  onOpenDownloads: () => void;
+  onToggleBookmark: () => void;
 }
 
 export function buildAppMenu(actions: MenuActions): Menu {
@@ -59,11 +68,33 @@ export function buildAppMenu(actions: MenuActions): Menu {
         { type: "separator" },
         { label: "Open Location…", accelerator: "CmdOrCtrl+L", click: actions.onFocusAddressBar },
         { type: "separator" },
+        { label: "Print…", accelerator: "CmdOrCtrl+P", click: actions.onPrint },
+        { type: "separator" },
         { label: "Close Tab", accelerator: "CmdOrCtrl+W", click: actions.onCloseTab },
         { label: "Close Window", accelerator: "CmdOrCtrl+Shift+W", click: actions.onCloseWindow },
       ],
     },
-    { role: "editMenu" },
+    {
+      label: "Edit",
+      submenu: [
+        { role: "undo" },
+        { role: "redo" },
+        { type: "separator" },
+        { role: "cut" },
+        { role: "copy" },
+        { role: "paste" },
+        { role: "selectAll" },
+        { type: "separator" },
+        {
+          label: "Find",
+          submenu: [
+            { label: "Find…", accelerator: "CmdOrCtrl+F", click: actions.onFind },
+            { label: "Find Next", accelerator: "CmdOrCtrl+G", click: actions.onFindNext },
+            { label: "Find Previous", accelerator: "CmdOrCtrl+Shift+G", click: actions.onFindPrevious },
+          ],
+        },
+      ],
+    },
     {
       label: "View",
       submenu: [
@@ -91,15 +122,15 @@ export function buildAppMenu(actions: MenuActions): Menu {
         { type: "separator" },
         { label: "Reopen Closed Tab", accelerator: "CmdOrCtrl+Shift+T", click: actions.onReopenTab },
         { type: "separator" },
-        // Back/Forward history is per-tab; the full History page (Cmd+Y) arrives with the E batch.
-        { label: "Show Full History…", enabled: false },
+        { label: "Show Full History", accelerator: "CmdOrCtrl+Y", click: actions.onOpenHistory },
+        { label: "Downloads", accelerator: "CmdOrCtrl+Shift+J", click: actions.onOpenDownloads },
       ],
     },
     {
       label: "Bookmarks",
       submenu: [
-        { label: "Bookmark This Tab", accelerator: "CmdOrCtrl+D", enabled: false },
-        { label: "Show Bookmarks Bar", accelerator: "CmdOrCtrl+Shift+B", enabled: false },
+        { label: "Bookmark This Page", accelerator: "CmdOrCtrl+D", click: actions.onToggleBookmark },
+        { label: "Show Bookmarks Bar", type: "checkbox", checked: actions.showBookmarksBar, accelerator: "CmdOrCtrl+Shift+B", click: actions.onToggleBookmarksBar },
       ],
     },
     {

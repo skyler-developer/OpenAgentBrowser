@@ -13,16 +13,21 @@ import {
   type AppSettingsView,
   type LayoutState,
   type OmniboxSuggestion,
+  type PermissionDecision,
+  type PermissionKind,
   type TabSummary,
 } from "../shared/ipc";
 import { AgentProcess } from "./agent";
-import { resolveInput } from "./address";
+import { ENGINE_LABEL, engineSearchUrl, resolveInput } from "./address";
+import { BookmarkStore } from "./bookmarks";
+import { DownloadManager } from "./downloads";
 import { HistoryStore } from "./history-store";
 import { SettingsStore, loadDevEnv, type AppSettings } from "./settings";
-import { HOME_URL, TabManager } from "./tabs";
+import { HOME_URL, TabManager, type PageContextMenu } from "./tabs";
 import { TaskStore } from "./task-store";
 import { buildAppMenu } from "./menu";
 import { fetchSuggestions } from "./search";
+import { ZoomStore } from "./zoom-store";
 
 /** The persistent partition keeps logins across launches (ADR 0007). */
 const MAIN_PARTITION = "persist:oab-main";
@@ -51,10 +56,19 @@ export class ShellApp {
   private readonly settingsStore: SettingsStore;
   private readonly tasks: TaskStore;
   private readonly history: HistoryStore;
+  private readonly bookmarks: BookmarkStore;
+  private readonly downloads = new DownloadManager();
+  private readonly zoom: ZoomStore;
   private settings!: AppSettings;
   private pageHidden = false;
   /** Prevents the quit dialog from re-triggering once the user already confirmed. */
   private quitConfirmed = false;
+  /** Sessions that already have download/permission handlers attached. */
+  private readonly attachedSessions = new WeakSet<Electron.Session>();
+  /** "allow-always"/"deny" decisions per origin+permission (session lifetime; Chrome persists theirs). */
+  private readonly permissionDecisions = new Map<string, PermissionDecision>();
+  private nextPermissionId = 1;
+  private readonly pendingPermissions = new Map<number, { webContentsId: number; origin: string; permission: PermissionKind; callback: (granted: boolean) => void }>();
 
   constructor(
     private readonly debuggingPort: number,
@@ -63,6 +77,8 @@ export class ShellApp {
     this.settingsStore = new SettingsStore(userData);
     this.tasks = new TaskStore(userData);
     this.history = new HistoryStore(userData);
+    this.bookmarks = new BookmarkStore(userData);
+    this.zoom = new ZoomStore(userData);
   }
 
   get agentDir(): string {
@@ -86,7 +102,58 @@ export class ShellApp {
     this.rebuildMenu();
     nativeTheme.themeSource = "system";
     this.registerQuitGuard();
+    // Downloads and permission prompts are per-session (main profile plus every temporary window).
+    app.on("session-created", (created) => this.attachSession(created));
+    this.downloads.onChange(() => {
+      for (const shell of this.shells.values()) shell.win.webContents.send(IPC.DOWNLOADS_CHANGED, this.downloads.list());
+    });
+    this.bookmarks.onChange(() => {
+      for (const shell of this.shells.values()) shell.win.webContents.send(IPC.BOOKMARKS_CHANGED, this.bookmarks.list());
+    });
     await this.openWindow({ partition: MAIN_PARTITION });
+  }
+
+  /** Wires download tracking and the custom permission prompts onto one session. */
+  private attachSession(target: Electron.Session): void {
+    if (this.attachedSessions.has(target)) return;
+    this.attachedSessions.add(target);
+    this.downloads.attach(target);
+    target.setPermissionRequestHandler((webContents, permission, callback) => {
+      this.requestPermission(webContents.id, permission, callback);
+    });
+    target.setPermissionCheckHandler((webContents, permission) => {
+      if (!webContents) return false;
+      const kind = permissionKindOf(permission);
+      if (!kind) return false;
+      const key = `${originOf(webContents.getURL())}|${kind}`;
+      return this.permissionDecisions.get(key) === "allow-always";
+    });
+  }
+
+  /** E4: turns a Chromium permission request into a renderer dialog in the owning window. */
+  private requestPermission(webContentsId: number, permission: string, callback: (granted: boolean) => void): void {
+    const shellRecord = [...this.shells.values()].find((s) => s.tabs.findByWebContentsId(webContentsId));
+    const kind = permissionKindOf(permission);
+    if (!shellRecord || !kind) {
+      callback(false);
+      return;
+    }
+    const entry = shellRecord.tabs.findByWebContentsId(webContentsId);
+    const tab = entry ? shellRecord.tabs.tab(entry) : undefined;
+    const origin = originOf(tab?.view.webContents.getURL() ?? "");
+    const key = `${origin}|${kind}`;
+    const stored = this.permissionDecisions.get(key);
+    if (stored === "allow-always") {
+      callback(true);
+      return;
+    }
+    if (stored === "deny") {
+      callback(false);
+      return;
+    }
+    const id = this.nextPermissionId++;
+    this.pendingPermissions.set(id, { webContentsId, origin, permission: kind, callback });
+    shellRecord.win.webContents.send(IPC.PERMISSION_REQUEST, { id, origin, kind, label: PERMISSION_LABELS[kind] });
   }
 
   /** With Warn Before Quitting on, Cmd-Q asks for confirmation first (C11; dialog instead of
@@ -119,17 +186,24 @@ export class ShellApp {
     const rail = shell.railCollapsed ? LAYOUT.railCollapsedWidth : LAYOUT.railWidth;
     return {
       x: rail,
-      y: LAYOUT.stripHeight,
+      y: LAYOUT.stripHeight + this.bookmarksBand(),
       width: Math.max(0, width - rail - LAYOUT.sidebarWidth),
-      height: Math.max(0, height - LAYOUT.stripHeight),
+      height: Math.max(0, height - LAYOUT.stripHeight - this.bookmarksBand()),
     };
   }
 
   private layoutState(shell: Shell): LayoutState {
-    return { railCollapsed: shell.railCollapsed, showFullUrls: this.settings.alwaysShowFullUrls };
+    return { railCollapsed: shell.railCollapsed, showFullUrls: this.settings.alwaysShowFullUrls, showBookmarksBar: this.settings.showBookmarksBar };
+  }
+
+  /** Height of the bookmarks bar band (matrix H5); page views start below it when shown. */
+  private bookmarksBand(): number {
+    return this.settings.showBookmarksBar ? 32 : 0;
   }
 
   private async openWindow(options: { partition: string }): Promise<Shell> {
+    // The main partition's session may exist before start() registered session-created; attach here too.
+    this.attachSession(session.fromPartition(options.partition));
     const win = new BrowserWindow({
       width: 1400,
       height: 900,
@@ -150,6 +224,10 @@ export class ShellApp {
       bounds: () => this.contentBounds(shellRecord),
       engine: () => this.settings.searchEngine,
       onVisit: (url, title) => this.history.record(url, title),
+      onContextMenu: (tabId, payload) => this.showPageContextMenu(shellRecord, tabId, payload),
+      zoomLevel: (host) => this.zoom.get(host),
+      onZoomChange: (host, level) => this.zoom.set(host, level),
+      onFindResult: (result) => win.webContents.send(IPC.TABS_FIND_RESULT, result),
     });
     shellRecord.tabs = tabs;
     win.on("resize", () => tabs.layout());
@@ -224,6 +302,85 @@ export class ShellApp {
     const target = await this.openWindow({ partition: MAIN_PARTITION });
     // The new window starts with a home tab; replace it with the moved tab's URL.
     void target.tabs.navigate(url);
+  }
+
+  /** E1: Chrome's page context menu variants from the click context. */
+  private showPageContextMenu(shell: Shell, tabId: string, payload: PageContextMenu): void {
+    const tab = shell.tabs.tab(tabId);
+    if (!tab) return;
+    const wc = tab.view.webContents;
+    const engine = this.settings.searchEngine;
+    const isImage = payload.mediaType === "image" && payload.srcURL.length > 0;
+    const hasLink = payload.linkURL.length > 0;
+    const hasSelection = payload.selectionText.trim().length > 0;
+    const items: Electron.MenuItemConstructorOptions[] = [];
+
+    if (payload.isEditable) {
+      items.push(
+        { label: "Undo", enabled: payload.canUndo, click: () => wc.undo() },
+        { label: "Redo", enabled: payload.canRedo, click: () => wc.redo() },
+        { type: "separator" },
+        { label: "Cut", enabled: payload.canCut, click: () => wc.cut() },
+        { label: "Copy", enabled: payload.canCopy, click: () => wc.copy() },
+        { label: "Paste", enabled: payload.canPaste, click: () => wc.paste() },
+        { label: "Select All", click: () => wc.selectAll() },
+        { type: "separator" },
+      );
+    } else if (hasSelection) {
+      items.push(
+        { label: "Copy", click: () => wc.copy() },
+        { label: `Search ${ENGINE_LABEL[engine]} for "${truncate(payload.selectionText)}"`, click: () => void wc.loadURL(engineSearchUrl(engine, payload.selectionText)) },
+        { type: "separator" },
+      );
+    }
+
+    if (hasLink) {
+      items.push(
+        { label: "Open Link in New Tab", click: () => void shell.tabs.create(payload.linkURL, { atIndex: shell.tabs.indexOf(tabId) + 1 }) },
+        { label: "Open Link in New Window", click: () => void this.openWindowWithUrl(payload.linkURL) },
+        { label: "Copy Link Address", click: () => void clipboard.writeText(payload.linkURL) },
+        { type: "separator" },
+      );
+    }
+
+    if (isImage) {
+      items.push(
+        { label: "Open Image in New Tab", click: () => void shell.tabs.create(payload.srcURL, { atIndex: shell.tabs.indexOf(tabId) + 1 }) },
+        { label: "Save Image to Downloads", click: () => wc.downloadURL(payload.srcURL) },
+        { label: "Copy Image", click: () => wc.copyImageAt(0, 0) },
+        { label: "Copy Image Address", click: () => void clipboard.writeText(payload.srcURL) },
+        { type: "separator" },
+      );
+    }
+
+    items.push(
+      { label: "Back", enabled: wc.navigationHistory.canGoBack(), click: () => wc.navigationHistory.goBack() },
+      { label: "Forward", enabled: wc.navigationHistory.canGoForward(), click: () => wc.navigationHistory.goForward() },
+      { label: "Reload", click: () => wc.reload() },
+      { type: "separator" },
+      { label: "Print…", click: () => wc.print({}) },
+    );
+    Menu.buildFromTemplate(items).popup({ window: shell.win });
+  }
+
+  private async openWindowWithUrl(url: string): Promise<void> {
+    const target = await this.openWindow({ partition: MAIN_PARTITION });
+    void target.tabs.navigateUrl(url);
+  }
+
+  /** H6: open/show a finished download, or pause/resume/cancel a live one. */
+  private downloadAction(id: number, action: string): void {
+    const row = this.downloads.list().find((entry) => entry.id === id);
+    if (!row) return;
+    if (action === "open") {
+      void shell.openPath(row.savePath);
+      return;
+    }
+    if (action === "show") {
+      shell.showItemInFolder(row.savePath);
+      return;
+    }
+    this.downloads.control(id, action as "pause" | "resume" | "cancel");
   }
 
   private async settingsView(): Promise<AppSettingsView> {
@@ -317,6 +474,23 @@ export class ShellApp {
     ipcMain.handle(IPC.OMNIBOX_REMOVE_HISTORY, (_e, id: number) => this.history.remove(Number(id)));
     ipcMain.handle(IPC.SHELL_POPUP_OMNIBOX_MENU, perWindow((s) => this.popupOmniboxMenu(s)));
     ipcMain.handle(IPC.SHELL_POPUP_RELOAD_MENU, perWindow((s) => this.popupReloadMenu(s)));
+    ipcMain.handle(IPC.TABS_FIND, perWindow((s, text, forward) => s.tabs.find(String(text), Boolean(forward))));
+    ipcMain.handle(IPC.TABS_FIND_STOP, perWindow((s) => s.tabs.stopFind()));
+    ipcMain.handle(IPC.BROWSER_HISTORY_LIST, () => this.history.list());
+    ipcMain.handle(IPC.BROWSER_HISTORY_REMOVE, (_e, id: number) => this.history.remove(Number(id)));
+    ipcMain.handle(IPC.BROWSER_HISTORY_CLEAR, () => this.history.clear());
+    ipcMain.handle(IPC.BOOKMARKS_LIST, () => this.bookmarks.list());
+    ipcMain.handle(IPC.BOOKMARKS_ADD, (_e, title: string, url: string) => this.bookmarks.add(String(title), String(url)));
+    ipcMain.handle(IPC.BOOKMARKS_REMOVE, (_e, id: number) => this.bookmarks.remove(Number(id)));
+    ipcMain.handle(IPC.DOWNLOADS_LIST, () => this.downloads.list());
+    ipcMain.handle(IPC.DOWNLOADS_ACTION, perWindow((_s, id, action) => this.downloadAction(Number(id), String(action))));
+    ipcMain.handle(IPC.PERMISSION_RESPOND, (_e, id: number, decision: PermissionDecision) => {
+      const pending = this.pendingPermissions.get(Number(id));
+      if (!pending) return;
+      this.pendingPermissions.delete(Number(id));
+      if (decision !== "allow-once") this.permissionDecisions.set(`${pending.origin}|${pending.permission}`, decision);
+      pending.callback(decision !== "deny");
+    });
     ipcMain.handle(IPC.SHELL_SET_PAGE_HIDDEN, perWindow((s, hidden) => s.tabs.setHidden(Boolean(hidden))));
 
     ipcMain.handle(IPC.SHELL_POPUP_TAB_MENU, perWindow((s, id) => this.popupTabMenu(s, String(id))));
@@ -408,6 +582,23 @@ export class ShellApp {
           this.rebuildMenu();
           for (const shell of this.shells.values()) shell.win.webContents.send(IPC.SHELL_LAYOUT_CHANGED, this.layoutState(shell));
         },
+        showBookmarksBar: this.settings.showBookmarksBar,
+        onToggleBookmarksBar: () => {
+          this.settings.showBookmarksBar = !this.settings.showBookmarksBar;
+          this.settingsStore.save(this.settings);
+          this.rebuildMenu();
+          for (const shell of this.shells.values()) {
+            shell.tabs.layout();
+            shell.win.webContents.send(IPC.SHELL_LAYOUT_CHANGED, this.layoutState(shell));
+          }
+        },
+        onFind: () => this.forEachShell((s) => s.win.webContents.send(IPC.SHELL_OPEN_FIND)),
+        onFindNext: () => this.forEachShell((s) => s.win.webContents.send(IPC.SHELL_FIND_NEXT)),
+        onFindPrevious: () => this.forEachShell((s) => s.win.webContents.send(IPC.SHELL_FIND_PREVIOUS)),
+        onPrint: () => this.forEachShell((s) => s.tabs.print()),
+        onOpenHistory: () => this.forEachShell((s) => s.win.webContents.send(IPC.SHELL_OPEN_HISTORY)),
+        onOpenDownloads: () => this.forEachShell((s) => s.win.webContents.send(IPC.SHELL_OPEN_DOWNLOADS)),
+        onToggleBookmark: () => this.forEachShell((s) => s.win.webContents.send(IPC.SHELL_TOGGLE_BOOKMARK)),
       }),
     );
   }
@@ -435,6 +626,34 @@ function hostOf(url: string): string {
   } catch {
     return url;
   }
+}
+
+const PERMISSION_LABELS: Record<PermissionKind, string> = {
+  media: "摄像头和麦克风",
+  geolocation: "位置信息",
+  notifications: "通知",
+  other: "此页面请求的权限",
+};
+
+/** Maps Chromium's permission names onto the four dialog kinds (E4). */
+function permissionKindOf(permission: string): PermissionKind | null {
+  if (permission === "media" || permission === "camera" || permission === "microphone") return "media";
+  if (permission === "geolocation") return "geolocation";
+  if (permission === "notifications") return "notifications";
+  return "other";
+}
+
+function originOf(url: string): string {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return url;
+  }
+}
+
+function truncate(text: string, max = 32): string {
+  const single = text.replace(/\s+/g, " ").trim();
+  return single.length > max ? `${single.slice(0, max)}…` : single;
 }
 
 async function main(): Promise<void> {

@@ -1,10 +1,11 @@
 // Tab management for the shell: one WebContentsView per tab, stacked in the window's content view.
 // The agent process identifies tabs by CDP target id, so each tab records its target id at creation.
 
-import { WebContentsView, type Rectangle, type View, type WebContents } from "electron";
+import { dialog, WebContentsView, type Rectangle, type View, type WebContents } from "electron";
 import type { TabInfo } from "@oab/agent-core";
-import type { SearchEngine, TabSummary } from "../shared/ipc";
+import type { FindResult, SearchEngine, TabSummary } from "../shared/ipc";
 import { resolveInput } from "./address";
+import { buildErrorPage } from "./error-page";
 
 interface Tab {
   id: string;
@@ -38,6 +39,27 @@ export interface TabManagerOptions {
   engine: () => SearchEngine;
   /** Called when a page finishes loading, so the shell can record browser history (D4/H1). */
   onVisit: (url: string, title: string) => void;
+  /** Page right-click (E1): the shell builds the native menu from these fields. */
+  onContextMenu: (tabId: string, payload: PageContextMenu) => void;
+  /** Per-site zoom memory (E3). */
+  zoomLevel: (host: string) => number;
+  onZoomChange: (host: string, level: number) => void;
+  /** ⌘F match counter for the active tab (E2). */
+  onFindResult: (result: FindResult) => void;
+}
+
+/** The webContents 'context-menu' fields the shell needs to build Chrome's four menu variants. */
+export interface PageContextMenu {
+  linkURL: string;
+  srcURL: string;
+  mediaType: string;
+  selectionText: string;
+  isEditable: boolean;
+  canUndo: boolean;
+  canRedo: boolean;
+  canCut: boolean;
+  canCopy: boolean;
+  canPaste: boolean;
 }
 
 export class TabManager {
@@ -51,6 +73,8 @@ export class TabManager {
   /** Hosts the user muted (Chrome's Mute Site is site-wide). */
   private readonly mutedSites = new Set<string>();
   private readonly closed: ClosedTab[] = [];
+  /** Current find query on the active tab; equal text on the next call means "next match". */
+  private findText = "";
 
   constructor(private readonly options: TabManagerOptions) {}
 
@@ -87,6 +111,7 @@ export class TabManager {
       this.notify();
     });
     view.webContents.on("did-navigate", () => {
+      this.applyStoredZoom(tab);
       this.applyVisibility();
       this.notify();
     });
@@ -117,6 +142,42 @@ export class TabManager {
       this.order = this.order.filter((tabId) => tabId !== id);
       if (this.activeId === id) this.activate(this.order[0] ?? null);
       this.notify();
+    });
+    // E1: hand the click context to the shell, which owns the native menu and the open-in-tab policy.
+    view.webContents.on("context-menu", (_e, params) => {
+      this.options.onContextMenu(id, {
+        linkURL: params.linkURL,
+        srcURL: params.srcURL,
+        mediaType: params.mediaType,
+        selectionText: params.selectionText,
+        isEditable: params.isEditable,
+        canUndo: params.editFlags.canUndo,
+        canRedo: params.editFlags.canRedo,
+        canCut: params.editFlags.canCut,
+        canCopy: params.editFlags.canCopy,
+        canPaste: params.editFlags.canPaste,
+      });
+    });
+    view.webContents.on("found-in-page", (_e, result) => {
+      this.options.onFindResult({ matches: result.matches, activeMatch: result.activeMatchOrdinal });
+    });
+    // E6: main-frame failures get an error page; -3 is an abort (link click, redirect), not an error.
+    view.webContents.on("did-fail-load", (_e, code, description, failedUrl, isMainFrame) => {
+      if (!isMainFrame || code === -3 || failedUrl.startsWith("data:")) return;
+      void view.webContents.loadURL(buildErrorPage(code, description, failedUrl));
+    });
+    // E7: preventDefault on 'will-prevent-unload' means "allow leaving" - the reverse of the DOM event.
+    // The dialog is blocking so the answer is known synchronously.
+    view.webContents.on("will-prevent-unload", (event) => {
+      const choice = dialog.showMessageBoxSync({
+        type: "question",
+        buttons: ["离开", "留在本页"],
+        defaultId: 1,
+        cancelId: 1,
+        message: "离开此页面？",
+        detail: "所做的更改可能不会被保存。",
+      });
+      if (choice === 0) event.preventDefault();
     });
     if (options?.activate !== false) this.activate(id);
     else this.notify();
@@ -277,7 +338,7 @@ export class TabManager {
   stopLoading(): void {
     this.activeTab()?.view.webContents.stop();
   }
-  /** Zoom on the active tab; per-site memory arrives with the E batch. */
+  /** Zoom on the active tab; the shell persists per-site levels (E3). */
   zoomIn(): void {
     this.zoomBy(0.5);
   }
@@ -285,14 +346,55 @@ export class TabManager {
     this.zoomBy(-0.5);
   }
   zoomReset(): void {
-    this.activeTab()?.view.webContents.setZoomLevel(0);
+    const active = this.activeTab();
+    if (!active) return;
+    active.view.webContents.setZoomLevel(0);
+    this.options.onZoomChange(hostOf(active.view.webContents.getURL()), 0);
     this.notify();
   }
   private zoomBy(delta: number): void {
     const active = this.activeTab()?.view.webContents;
     if (!active) return;
     active.setZoomLevel(active.getZoomLevel() + delta);
+    this.options.onZoomChange(hostOf(active.getURL()), active.getZoomLevel());
     this.notify();
+  }
+
+  private applyStoredZoom(tab: Tab): void {
+    const host = hostOf(tab.view.webContents.getURL());
+    if (!host) return;
+    tab.view.webContents.setZoomLevel(this.options.zoomLevel(host));
+  }
+
+  /** E2: find in page. Same text again means "next match"; new text starts a fresh search. */
+  find(text: string, forward: boolean): void {
+    const wc = this.activeTab()?.view.webContents;
+    if (!wc) return;
+    if (!text) {
+      wc.stopFindInPage("clearSelection");
+      this.findText = "";
+      return;
+    }
+    wc.findInPage(text, { forward, findNext: text === this.findText });
+    this.findText = text;
+  }
+
+  stopFind(): void {
+    this.activeTab()?.view.webContents.stopFindInPage("clearSelection");
+    this.findText = "";
+  }
+
+  /** E9: Cmd-P opens the system print panel for the active page. */
+  print(): void {
+    this.activeTab()?.view.webContents.print({});
+  }
+
+  /** Looks a tab up by its webContents id (permission prompts arrive per webContents). */
+  findByWebContentsId(id: number): string | undefined {
+    for (const [tabId, tab] of this.tabs) {
+      if (tab.view.webContents.id === id) return tabId;
+    }
+    return undefined;
   }
   /** Opens the page's own devtools (Chrome's Alt-Cmd-I), detached so it never covers the page. */
   activeDevTools(): void {

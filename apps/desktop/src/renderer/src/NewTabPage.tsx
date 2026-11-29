@@ -4,7 +4,7 @@ import type { AgentMode } from "../../shared/ipc";
 // The new-tab page (matrix N1–N4, Tabbit's composer form): the agent input is the page, not a
 // shortcut grid. Enter sends a task in the current mode; Cmd-Enter falls back to a web search.
 // The native page view stays hidden while this is shown (see TabManager.applyVisibility).
-export function NewTabPage({ model, railWidth }: { model: string; railWidth: number }) {
+export function NewTabPage({ model, railWidth, top }: { model: string; railWidth: number; top: number }) {
   const [text, setText] = useState("");
   const [mode, setMode] = useState<AgentMode>("chat");
   const [running, setRunning] = useState(false);
@@ -42,7 +42,7 @@ export function NewTabPage({ model, railWidth }: { model: string; railWidth: num
   };
 
   return (
-    <div className="ntp" style={{ left: railWidth }}>
+    <div className="ntp" style={{ left: railWidth, top }}>
       <div className="ntp-composer">
         <textarea
           ref={field}

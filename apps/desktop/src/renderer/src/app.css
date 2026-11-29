@@ -506,6 +506,9 @@ button {
   color: var(--muted);
   font-family: ui-monospace, monospace;
   font-size: 12px;
+  /* The inner tool-block button owns padding; pre-wrap would break the detail layout. */
+  padding: 0;
+  white-space: normal;
 }
 
 .entry.tool.running {
@@ -1173,9 +1176,24 @@ button {
   white-space: nowrap;
 }
 
-.entry.tool.expanded .tool-text {
-  white-space: normal;
-  overflow: visible;
+/* Raw tool call: always in the DOM (verifiability) but only visible when expanded (A3). */
+.tool-detail {
+  display: none;
+  margin: 2px 0 6px 22px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: light-dark(#f4f4f5, #26262a);
+  font-family: ui-monospace, monospace;
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 240px;
+  overflow: auto;
+}
+
+.entry.tool.expanded .tool-detail {
+  display: block;
 }
 
 .tool-caret {

@@ -9,6 +9,9 @@ interface Entry {
   error?: boolean;
   /** For file entries: the path to reveal. */
   path?: string;
+  /** Tool entries: raw tool name + arguments for the expanded detail (A3). */
+  tool?: string;
+  input?: string;
 }
 
 export interface AgentPanelHandle {
@@ -21,7 +24,7 @@ const MODE_LABEL: Record<AgentMode, string> = { chat: "对话", local: "本机" 
 const OUTCOME_LABEL = { done: "完成", cancelled: "已停止", failed: "失败" } as const;
 
 /** Friendly one-line summaries for the tool-step blocks (A3; Tabbit's "已完成网页搜索 ⌄" form). */
-const TOOL_LABEL: Record<string, string> = {
+export const TOOL_LABEL: Record<string, string> = {
   browser_navigate: "打开网页",
   browser_click: "点击页面元素",
   browser_type: "填写内容",
@@ -59,13 +62,21 @@ function entriesFor(event: AgentEvent, key: { current: number }, task: TaskCount
       task.files += 1;
       return [{ key: ++key.current, kind: "file", text: event.path.split("/").pop() ?? event.path, path: event.path }];
     case "tool": {
-      // The row keeps the full text (tool + input) so it stays verifiable; the UI clamps it to one line.
-      const label = `${TOOL_LABEL[event.tool] ?? event.tool}${event.input ? ` ${event.input}` : ""}`;
+      // The row keeps a friendly summary; the raw tool call lives in the always-present detail node
+      // (CSS-hidden when collapsed) so the row stays verifiable and the expansion has real content.
       if (event.phase === "start") {
         task.tools += 1;
-        return [{ key: ++key.current, kind: "tool", text: label, running: true }];
+        return [{ key: ++key.current, kind: "tool", text: TOOL_LABEL[event.tool] ?? event.tool, running: true, tool: event.tool, input: event.input }];
       }
-      return [{ key: ++key.current, kind: "tool", text: `${label} · ${event.durationMs ?? 0} ms${event.isError ? " (error)" : ""}`, error: event.isError }];
+      return [
+        {
+          key: ++key.current,
+          kind: "tool",
+          text: `${TOOL_LABEL[event.tool] ?? event.tool} · ${event.durationMs ?? 0} ms${event.isError ? " (error)" : ""}`,
+          error: event.isError,
+          tool: event.tool,
+        },
+      ];
     }
     case "message":
       return [{ key: ++key.current, kind: "agent", text: event.text.trim() }];
@@ -133,9 +144,13 @@ export const AgentPanel = forwardRef<
         const startKey = pendingStarts.current.get(event.callId);
         pendingStarts.current.delete(event.callId);
         if (startKey !== undefined) {
-          // Replace the "running" row in place so each call is one line.
+          // Replace the "running" row in place so each call is one line; keep the start's detail.
           const ended = entriesFor(event, { current: 0 }, { startedAt: 0, tools: 0, files: 0 })[0]!;
-          setEntries((current) => current.map((entry) => (entry.key === startKey ? { ...entry, text: ended.text, running: false, error: ended.error } : entry)));
+          setEntries((current) =>
+            current.map((entry) =>
+              entry.key === startKey ? { ...entry, text: ended.text, running: false, error: ended.error, input: entry.input } : entry,
+            ),
+          );
           return;
         }
       }
@@ -247,11 +262,14 @@ export const AgentPanel = forwardRef<
                 <span className="file-action">在 Finder 中显示</span>
               </button>
             ) : entry.kind === "tool" ? (
-              <button className="tool-block" onClick={() => toggleExpanded(entry.key)} title="展开/收起">
-                <span className="tool-dot">{entry.running ? "◌" : "✓"}</span>
-                <span className="tool-text">{entry.text}</span>
-                <span className="tool-caret">{expanded.has(entry.key) ? "⌃" : "⌄"}</span>
-              </button>
+              <>
+                <button className="tool-block" onClick={() => toggleExpanded(entry.key)} title="展开/收起">
+                  <span className="tool-dot">{entry.running ? "◌" : "✓"}</span>
+                  <span className="tool-text">{entry.text}</span>
+                  <span className="tool-caret">{expanded.has(entry.key) ? "⌃" : "⌄"}</span>
+                </button>
+                <pre className="tool-detail">{`${TOOL_LABEL[entry.tool ?? ""] ?? entry.tool ?? ""}（${entry.tool ?? ""}）\n${entry.input?.trim() ? entry.input : "（无参数）"}`}</pre>
+              </>
             ) : (
               <>
                 {entry.kind === "handoff" ? <span className="tool-dot">✋</span> : null}

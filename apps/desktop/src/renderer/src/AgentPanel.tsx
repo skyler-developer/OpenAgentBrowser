@@ -132,8 +132,10 @@ function entriesFor(event: AgentEvent, key: { current: number }, task: TaskCount
   }
 }
 
-/** Rebuilds panel entries from a stored task. Tool start events are skipped because the end events
- * carry the duration and output; the runner's own timing is unknown, so the result line omits seconds. */
+/** Rebuilds panel entries from a stored task: prompt, mode line, tool rows and messages.
+ * Tool start events are skipped because the end event carries the duration and output.
+ * Closing rows (`done`/`cancelled`) are skipped too: the mode line already states the outcome,
+ * and a replayed history should end on the conversation itself, not on task bookkeeping. */
 function replayEntries(task: ReplayTask): { entries: Entry[]; usage: { input: number; output: number } } {
   const key = { current: 0 };
   const counters: TaskCounters = { startedAt: 0, tools: 0, files: 0 };
@@ -154,21 +156,19 @@ function replayEntries(task: ReplayTask): { entries: Entry[]; usage: { input: nu
       usage.output += event.output;
       continue;
     }
-    if (event.kind === "session" || (event.kind === "tool" && event.phase === "start")) continue;
+    if (event.kind === "session" || event.kind === "done" || event.kind === "cancelled") continue;
     if (event.kind === "tool") {
-      // Start rows are folded into their end row, so replay counts tool calls on the end events.
-      counters.tools += 1;
+      if (event.phase === "start") continue;
       const input = inputs.get(event.callId);
       entries.push(...entriesFor(event, key, counters).map((entry) => (input === undefined ? entry : { ...entry, input })));
       continue;
     }
     entries.push(...entriesFor(event, key, counters));
   }
-  entries.push({
-    key: ++key.current,
-    kind: "mode",
-    text: task.sessionFile ? "已进入该会话。继续提问即可接着聊；Agent 会先重新查看当前标签页。" : "该任务没有保存会话记录，新的提问会开启新对话。",
-  });
+  // A task without a session cannot be resumed, so the next prompt starts fresh; say so once.
+  if (!task.sessionFile) {
+    entries.push({ key: ++key.current, kind: "mode", text: "该任务没有保存会话记录，新的提问会开启新对话。" });
+  }
   return { entries, usage };
 }
 
@@ -226,6 +226,17 @@ export const AgentPanel = forwardRef<
   /** Set when the user chose "continue conversation" in the history: the next prompt resumes it. */
   const resumeRef = useRef<string | undefined>(undefined);
   const composerRef = useRef<HTMLInputElement>(null);
+  // Replays ask for the composer in an effect: the drawer that triggered them unmounts in the same
+  // commit and would otherwise take focus back as it goes away.
+  const [focusSeq, setFocusSeq] = useState(0);
+
+  useEffect(() => {
+    if (!focusSeq) return;
+    // Next frame: the new-tab search box mounts in the same commit (its overlay closes with the
+    // replay) and autofocuses, so a synchronous focus here would be stolen right after.
+    const frame = requestAnimationFrame(() => composerRef.current?.focus());
+    return () => cancelAnimationFrame(frame);
+  }, [focusSeq]);
 
   useImperativeHandle(ref, () => ({
     continueConversation(task) {
@@ -239,7 +250,7 @@ export const AgentPanel = forwardRef<
       setGroupOverrides(new Map());
       atBottomRef.current = true;
       // Land in the conversation ready to type, since picking a task already means "进入这个会话".
-      composerRef.current?.focus();
+      setFocusSeq((seq) => seq + 1);
     },
   }));
 

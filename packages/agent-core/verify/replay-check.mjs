@@ -103,8 +103,10 @@ console.log(JSON.stringify({ ...counts, scroll, detailLength, resultsAfterFollow
 const ok =
   counts.user === 1 &&
   counts.agent > 0 &&
-  counts.mode === 2 &&
-  counts.result >= 1 &&
+  counts.mode === 1 &&
+  // A replayed history ends on the conversation: no closing result row, no 「已进入该会话」 note.
+  counts.result === 0 &&
+  !counts.modeTexts.some((text) => text.includes("已进入该会话")) &&
   counts.userText === detail.text &&
   !counts.horizontalOverflow &&
   counts.drawerClosed &&

@@ -106,6 +106,7 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden;
   overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
@@ -340,12 +341,16 @@
   margin: 0;
   max-height: 320px;
   padding: 10px 12px;
-  overflow: auto;
+  /* Wrap long code lines: this panel never shows a horizontal scrollbar. */
+  overflow-y: auto;
+  overflow-x: hidden;
   overscroll-behavior: contain;
   font-family: ui-monospace, monospace;
   font-size: 12px;
   line-height: 19.2px;
-  white-space: pre;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .md-copy {
@@ -369,11 +374,13 @@
 }
 
 .md-table-wrap {
-  overflow-x: auto;
+  overflow-x: hidden;
   overscroll-behavior: contain;
 }
 
 .md-table {
+  width: 100%;
+  table-layout: fixed;
   border-collapse: collapse;
   font-size: 12px;
   line-height: 18px;
@@ -381,12 +388,13 @@
 
 .md-table th,
 .md-table td {
-  max-width: 240px;
   padding: 6px 8px;
   border: 1px solid var(--hairline);
   text-align: left;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  /* Cells wrap (fixed layout + anywhere) instead of forcing a horizontal scrollbar. */
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .md-table th {
@@ -536,7 +544,8 @@
   white-space: pre-wrap;
   word-break: break-word;
   max-height: 240px;
-  overflow: auto;
+  overflow-y: auto;
+  overflow-x: hidden;
   overscroll-behavior: contain;
 }
 

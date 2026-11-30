@@ -11,20 +11,23 @@ import { HistoryPage } from "./HistoryPage";
 import { NewTabPage } from "./NewTabPage";
 import { PermissionPrompt } from "./PermissionPrompt";
 import { SettingsPage } from "./SettingsPage";
-import { TabRail } from "./TabRail";
-import { TabStrip } from "./TabStrip";
+import type { RunPlugin } from "../../shared/plugins";
+import { usePluginView } from "./installed-plugin-ui/PluginUi";
+import { createProductUiRegistry, ProductUiSlot } from "./product-plugin-host/ProductUi";
+import type { ProductUiPlugin } from "./product-plugin-host/contracts";
+import { bindProductTabs } from "./product-plugin-host/tabs";
 
 /** Page-area overlays hide the native page views while they are open. */
 type Overlay = "none" | "taskHistory" | "settings" | "browserHistory" | "downloads";
 const PAGE_OVERLAYS: Overlay[] = ["settings", "browserHistory", "downloads"];
 const clampPanelWidth = (width: number) => Math.max(280, Math.min(560, Math.round(width)));
-
-function ToolbarIcon({ kind }: { kind: "window" | "settings" | "chat" }) {
+function ToolbarIcon({ kind }: { kind: "window" | "settings" | "chat" | "close" }) {
   return (
     <svg className="toolbar-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
       {kind === "window" ? <><rect x="8" y="8" width="12" height="12" rx="2" /><path d="M16 5V4H4v12h1" /></> : null}
       {kind === "settings" ? <><path d="m9 3-.7 2.4-2 .9L4 5.8l-2 3.4 1.7 1.8v2L2 14.8l2 3.4 2.3-.5 2 .9L9 21h6l.7-2.4 2-.9 2.3.5 2-3.4-1.7-1.8v-2L22 9.2l-2-3.4-2.3.5-2-.9L15 3Z" /><circle cx="12" cy="12" r="3" /></> : null}
       {kind === "chat" ? <><rect x="3" y="4" width="18" height="16" rx="3" /><path d="M15 4v16M7 9l3 3-3 3" /></> : null}
+      {kind === "close" ? <path d="m6 6 12 12M18 6 6 18" /> : null}
     </svg>
   );
 }
@@ -32,7 +35,21 @@ function ToolbarIcon({ kind }: { kind: "window" | "settings" | "chat" }) {
 // The shell's UI: a left vertical tab rail, a top bar (address bar), and a right sidebar (agent panel).
 // Page views are native WebContentsViews laid out by the main process in the remaining area;
 // every width/height here must match LAYOUT and the main process's contentBounds math.
-export function App() {
+export function App({ productPlugins }: { productPlugins: readonly ProductUiPlugin[] }) {
+  const [enabledProductPlugins, setEnabledProductPlugins] = useState<ReadonlySet<string>>(() => new Set());
+  const productUi = createProductUiRegistry(productPlugins, enabledProductPlugins);
+  const toggleProductPlugin = (plugin: ProductUiPlugin) => {
+    setEnabledProductPlugins((current) => {
+      const next = new Set(current);
+      if (next.delete(plugin.id)) return next;
+      const regions = new Set(plugin.ui.map(({ region }) => region));
+      for (const other of productPlugins) {
+        if (other.ui.some(({ region }) => regions.has(region))) next.delete(other.id);
+      }
+      next.add(plugin.id);
+      return next;
+    });
+  };
   const [tabs, setTabs] = useState<TabSummary[]>([]);
   const [overlay, setOverlay] = useState<Overlay>("none");
   const [tabLayout, setTabLayout] = useState<TabLayout>("horizontal");
@@ -45,6 +62,20 @@ export function App() {
   const [model, setModel] = useState("");
   const [findOpen, setFindOpen] = useState(false);
   const findTrigger = useRef<HTMLElement | null>(null);
+  const plugins = usePluginView();
+  const [pluginError, setPluginError] = useState("");
+  const runPlugin: RunPlugin = async (action, target) => {
+    setPluginError("");
+    try {
+      const result = await window.oab.plugins.run(action, target);
+      if (!result.ok) setPluginError(result.error);
+      return result.ok;
+    } catch {
+      setPluginError("无法运行插件命令");
+      return false;
+    }
+  };
+  useEffect(() => window.oab.plugins.onError(setPluginError), []);
   const panel = useRef<AgentPanelHandle>(null);
   const settingsTrigger = useRef<HTMLButtonElement>(null);
   const chatTrigger = useRef<HTMLButtonElement>(null);
@@ -87,8 +118,10 @@ export function App() {
   const currentBookmark = active ? bookmarks.find((bookmark) => bookmark.url === active.url) : undefined;
 
   useEffect(() => {
-    window.oab.tabs.list().then(setTabs);
-    return window.oab.tabs.onChanged(setTabs);
+    let useInitial = true;
+    const off = window.oab.tabs.onChanged((next) => { useInitial = false; setTabs(next); });
+    void window.oab.tabs.list().then((initial) => { if (useInitial) setTabs(initial); }).catch(() => undefined);
+    return () => { useInitial = false; off(); };
   }, []);
 
   useEffect(() => {
@@ -255,18 +288,27 @@ export function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [tabs]);
 
+  const tabViewProps = {
+    tabs: bindProductTabs(tabs),
+  };
   return (
     <>
       {vertical ? (
-        <div className="rail-slot-fixed" style={{ width: railWidth }}>
-          <TabRail tabs={tabs} collapsed={railCollapsed} />
-        </div>
+        <ProductUiSlot registry={productUi} region="window.verticalTabs" className="rail-slot-fixed" style={{ width: railWidth }}
+          viewProps={{ ...tabViewProps, orientation: "vertical", collapsed: railCollapsed }} />
       ) : (
-        <TabStrip tabs={tabs} />
+        <ProductUiSlot registry={productUi} region="window.topTabs" className="top-tabs-slot" viewProps={{ ...tabViewProps, orientation: "horizontal" }} />
       )}
       <div className="topbar" style={{ left: railWidth, top: stripTop }}>
         <AddressBar active={active} showFullUrls={showFullUrls} bookmarked={Boolean(currentBookmark)} onToggleBookmark={toggleBookmark} />
         <span className="strip-actions">
+          {plugins?.toolbar.map(({ pluginId, command, label, needsTab }, index) => (
+            <button key={`${pluginId}:${command}:${index}`} type="button" className="nav plugin-toolbar" title={label}
+              disabled={needsTab && !active}
+              onClick={() => void runPlugin({ pluginId, command }, needsTab && active ? { tabId: active.id } : undefined)}>{label}</button>
+          ))}
+          {pluginError && <button type="button" className="nav plugin-error" title={pluginError} aria-label={`插件：${pluginError}，点击关闭`}
+            onClick={() => setPluginError("")}><span role="alert">{pluginError}</span><ToolbarIcon kind="close" /></button>}
           <button type="button" className="nav" title="新临时窗口（关闭后不保留登录状态）" aria-label="新建临时窗口，关闭后不保留登录状态" onClick={() => void window.oab.shell.newTemporaryWindow()}>
             <ToolbarIcon kind="window" />
           </button>
@@ -379,7 +421,9 @@ export function App() {
       {isNewTab && overlay === "none" ? <NewTabPage model={model} railWidth={railWidth} top={pageTop + band} onTaskSent={() => {
         if (!panelVisibleRef.current) void window.oab.shell.togglePanel().catch(() => { /* The task has already been submitted. */ });
       }} /> : null}
-      {overlay === "settings" ? <SettingsPage railWidth={railWidth} onClose={() => closeOverlay()} /> : null}
+      {overlay === "settings" ? <SettingsPage railWidth={railWidth} onClose={() => closeOverlay()} productPluginOptions={productPlugins.flatMap((plugin) => plugin.optional ? [{
+        id: plugin.id, ...plugin.optional, enabled: enabledProductPlugins.has(plugin.id), toggle: () => toggleProductPlugin(plugin),
+      }] : [])} /> : null}
       {overlay === "browserHistory" ? <HistoryPage railWidth={railWidth} onClose={() => closeOverlay()} /> : null}
       {overlay === "downloads" ? <DownloadsPage railWidth={railWidth} onClose={() => closeOverlay()} /> : null}
       <PermissionPrompt railWidth={railWidth} top={stripTop} />

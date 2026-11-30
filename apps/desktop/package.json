@@ -13,12 +13,15 @@
     "verify:cdp": "electron verify/main.cjs",
     "verify:agent": "electron verify/main.cjs --agent",
     "verify:ui": "electron verify/shell-ui.cjs",
+    "verify:plugins": "electron verify/plugins.cjs",
     "vendor": "node verify/vendor.mjs"
   },
   "dependencies": {
     "@oab/agent-core": "workspace:*",
+    "quickjs-wasi": "3.6.2",
     "react": "19.3.1",
-    "react-dom": "19.3.1"
+    "react-dom": "19.3.1",
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@types/react": "19.3.3",

@@ -214,6 +214,8 @@ export interface HistoryApi {
   get(id: string): Promise<ConversationDetail | null>;
 }
 
+export type ThemePreference = "system" | "light" | "dark";
+
 /** Settings as the page sees them; the key is handled separately and never sent back in full. */
 export interface AppSettingsView {
   provider: ModelProviderSettings;
@@ -228,15 +230,21 @@ export interface AppSettingsView {
   alwaysShowFullUrls: boolean;
   /** Tab strip placement: horizontal tabs above the omnibox (default) or a left vertical rail. */
   tabLayout: TabLayout;
+  theme: ThemePreference;
   /** Whether a key is stored (never the key itself). */
   hasApiKey: boolean;
   /** Whether the OS keychain is available to store the key encrypted. */
   keyStorageAvailable: boolean;
 }
 
+/** Theme is saved independently of the main settings form. */
+export type AppSettingsUpdate = Omit<AppSettingsView, "hasApiKey" | "keyStorageAvailable" | "theme">;
+
 export interface SettingsApi {
   get(): Promise<AppSettingsView>;
-  save(settings: Omit<AppSettingsView, "hasApiKey" | "keyStorageAvailable">): Promise<void>;
+  save(settings: AppSettingsUpdate): Promise<void>;
+  setTheme(theme: ThemePreference): Promise<void>;
+  onThemeChanged(listener: (theme: ThemePreference) => void): () => void;
   setApiKey(key: string): Promise<{ stored: boolean }>;
   clearBrowsingData(): Promise<void>;
   pickDirectory(): Promise<string | null>;
@@ -273,6 +281,11 @@ export interface LayoutState {
   panelWidth: number;
 }
 
+export interface SiteInfoPopupState {
+  open: boolean;
+  focus?: "trigger" | "address";
+}
+
 export interface ShellApi {
   /** Hides or shows the page views (the settings page covers the page area). */
   setPageHidden(hidden: boolean): Promise<void>;
@@ -288,6 +301,9 @@ export interface ShellApi {
   popupOmniboxMenu(): Promise<void>;
   /** The reload button's menu (D6): Normal / Hard / Empty Cache and Hard Reload. */
   popupReloadMenu(): Promise<void>;
+  toggleSiteInfo(tabId: string, url: string, x: number, y: number): Promise<void>;
+  dismissSiteInfo(): Promise<void>;
+  onSiteInfoChanged(listener: (state: SiteInfoPopupState) => void): () => void;
   /** ⌘Y: open the browser history page. */
   onOpenHistory(listener: () => void): () => void;
   /** ⌘⇧J: open the downloads list. */
@@ -305,6 +321,13 @@ export interface ShellApi {
 }
 
 export const IPC = {
+  PLUGINS_VIEW: "plugins:view",
+  PLUGINS_INSTALL: "plugins:install",
+  PLUGINS_ENABLE: "plugins:enable",
+  PLUGINS_UNINSTALL: "plugins:uninstall",
+  PLUGINS_RUN: "plugins:run",
+  PLUGINS_CHANGED: "plugins:changed",
+  PLUGINS_ERROR: "plugins:error",
   TABS_LIST: "tabs:list",
   TABS_CREATE: "tabs:create",
   TABS_ACTIVATE: "tabs:activate",
@@ -338,6 +361,8 @@ export const IPC = {
   HISTORY_GET: "history:get",
   SETTINGS_GET: "settings:get",
   SETTINGS_SAVE: "settings:save",
+  SETTINGS_SET_THEME: "settings:set-theme",
+  SETTINGS_THEME_CHANGED: "settings:theme-changed",
   SETTINGS_SET_KEY: "settings:set-key",
   SETTINGS_CLEAR_DATA: "settings:clear-data",
   SETTINGS_PICK_DIR: "settings:pick-dir",
@@ -350,6 +375,10 @@ export const IPC = {
   SHELL_FOCUS_ADDRESS_BAR: "shell:focus-address-bar",
   SHELL_POPUP_OMNIBOX_MENU: "shell:popup-omnibox-menu",
   SHELL_POPUP_RELOAD_MENU: "shell:popup-reload-menu",
+  SHELL_TOGGLE_SITE_INFO: "shell:toggle-site-info",
+  SHELL_DISMISS_SITE_INFO: "shell:dismiss-site-info",
+  SHELL_SITE_INFO_CHANGED: "shell:site-info-changed",
+  SITE_INFO_CLOSE: "site-info:close",
   OMNIBOX_SUGGEST: "omnibox:suggest",
   OMNIBOX_SEARCH_SUGGEST: "omnibox:search-suggest",
   OMNIBOX_REMOVE_HISTORY: "omnibox:remove-history",

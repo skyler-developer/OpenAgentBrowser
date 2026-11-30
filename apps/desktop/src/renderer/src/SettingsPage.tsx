@@ -1,13 +1,16 @@
 import { useEffect, useRef, useState } from "react";
-import type { AgentMode, AppSettingsView, SearchEngine, TabLayout } from "../../shared/ipc";
+import type { AgentMode, AppSettingsView, SearchEngine, TabLayout, ThemePreference } from "../../shared/ipc";
 
-type Section = "ai" | "appearance" | "privacy" | "shortcuts";
+import { PluginSettings } from "./installed-plugin-ui/PluginUi";
+
+type Section = "ai" | "appearance" | "privacy" | "shortcuts" | "plugins";
 
 const SECTIONS: Array<{ id: Section; label: string }> = [
   { id: "ai", label: "AI 与 Agent" },
   { id: "appearance", label: "外观与行为" },
   { id: "privacy", label: "隐私与安全" },
   { id: "shortcuts", label: "快捷键与手势" },
+  { id: "plugins", label: "插件" },
 ];
 
 /** Read-only shortcut reference (matrix S1); the source of truth is the app menu + matrix C9/D3/E2. */
@@ -30,7 +33,11 @@ const SHORTCUTS: Array<[string, string]> = [
 
 // Settings page (matrix S1): left section nav, chrome://settings-style groups. Covers the page area
 // while open; the shell hides the page views.
-export function SettingsPage({ railWidth, onClose }: { railWidth: number; onClose: () => void }) {
+export function SettingsPage({ railWidth, onClose, productPluginOptions }: {
+  railWidth: number;
+  onClose: () => void;
+  productPluginOptions: readonly { id: string; label: string; description: string; enabled: boolean; toggle: () => void }[];
+}) {
   const [section, setSection] = useState<Section>("ai");
   const [view, setView] = useState<AppSettingsView | null>(null);
   const [providerId, setProviderId] = useState("deepseek");
@@ -50,12 +57,20 @@ export function SettingsPage({ railWidth, onClose }: { railWidth: number; onClos
   const [loadError, setLoadError] = useState("");
   const [busy, setBusy] = useState("");
   const actionPending = useRef(false);
+  const [pendingTheme, setPendingTheme] = useState<ThemePreference | null>(null);
+  const [themeStatus, setThemeStatus] = useState("");
+  const themeRequest = useRef(0);
 
   useEffect(() => {
     let active = true;
+    let latestTheme: ThemePreference | undefined;
+    const offTheme = window.oab.settings.onThemeChanged((theme) => {
+      latestTheme = theme;
+      setView((current) => current && { ...current, theme });
+    });
     void window.oab.settings.get().then((v) => {
       if (!active) return;
-      setView(v);
+      setView({ ...v, theme: latestTheme ?? v.theme });
       setProviderId(v.provider.id === "deepseek" ? "deepseek" : "custom");
       setBaseUrl(v.provider.baseUrl ?? "");
       setModel(v.provider.model);
@@ -67,10 +82,27 @@ export function SettingsPage({ railWidth, onClose }: { railWidth: number; onClos
       setFullUrls(v.alwaysShowFullUrls);
       setTabLayout(v.tabLayout);
     }).catch(() => {
-      if (active) setLoadError("设置加载失败，请重试。快捷键仍可查看。");
+      if (active) setLoadError("设置加载失败，请重试。插件和快捷键仍可查看。");
     });
-    return () => { active = false; };
+    return () => {
+      active = false;
+      offTheme();
+    };
   }, [loadAttempt]);
+
+  const changeTheme = async (theme: ThemePreference) => {
+    const request = ++themeRequest.current;
+    setPendingTheme(theme);
+    setThemeStatus("正在保存主题…");
+    try {
+      await window.oab.settings.setTheme(theme);
+      if (request === themeRequest.current) setThemeStatus("主题已保存到本机。");
+    } catch {
+      if (request === themeRequest.current) setThemeStatus("主题切换失败，请重新选择。");
+    } finally {
+      if (request === themeRequest.current) setPendingTheme(null);
+    }
+  };
 
   const runAction = async (label: string, action: () => Promise<void>) => {
     if (actionPending.current) return;
@@ -135,7 +167,7 @@ export function SettingsPage({ railWidth, onClose }: { railWidth: number; onClos
           ))}
         </nav>
         <div className="settings-body">
-          {!view && section !== "shortcuts" ? (
+          {!view && section !== "plugins" && section !== "shortcuts" ? (
             <div className="surface-state" role={loadError ? "alert" : "status"} aria-busy={!loadError}>
               <p className="surface-state-title">{loadError ? "设置加载失败" : "正在加载设置…"}</p>
               {loadError ? <><p>{loadError}</p><button className="surface-state-action" onClick={() => { setLoadError(""); setLoadAttempt((attempt) => attempt + 1); }}>重新加载设置</button></> : null}
@@ -186,6 +218,14 @@ export function SettingsPage({ railWidth, onClose }: { railWidth: number; onClos
           {view && section === "appearance" ? (
             <section>
               <h3>外观与行为</h3>
+              <label htmlFor="settings-theme">主题</label>
+              <select id="settings-theme" aria-describedby="settings-theme-hint" value={pendingTheme ?? view.theme} onChange={(e) => void changeTheme(e.target.value as ThemePreference)}>
+                <option value="system">跟随系统</option>
+                <option value="light">浅色</option>
+                <option value="dark">深色</option>
+              </select>
+              <p id="settings-theme-hint" className="hint">选择后立即生效，无需点击保存。</p>
+              <div className="hint" role="status">{themeStatus}</div>
               <label htmlFor="settings-tab-layout">标签页布局</label>
               <select id="settings-tab-layout" value={tabLayout} onChange={(e) => setTabLayout(e.target.value as TabLayout)}>
                 <option value="horizontal">水平（Chrome / Tabbit 形态，默认）</option>
@@ -224,6 +264,19 @@ export function SettingsPage({ railWidth, onClose }: { railWidth: number; onClos
             </>
           ) : null}
 
+          {section === "plugins" && <>
+            {productPluginOptions.length > 0 && <section>
+              <h3>内置可选插件</h3>
+              {productPluginOptions.map(({ id, label, description, enabled, toggle }) => (
+                <div className="plugin-settings-entry" key={id}>
+                  <label><input type="checkbox" checked={enabled} onChange={toggle} /> {label}</label>
+                  <p className="hint">{description}（仅当前窗口）</p>
+                </div>
+              ))}
+            </section>}
+            <PluginSettings />
+          </>}
+
           {section === "shortcuts" ? (
             <section>
               <h3>快捷键</h3>
@@ -241,10 +294,10 @@ export function SettingsPage({ railWidth, onClose }: { railWidth: number; onClos
           ) : null}
         </div>
       </div>
-      <div className="settings-foot">
+      {section !== "plugins" && <div className="settings-foot">
         <span className="status-text" role="status" aria-live="polite">{busy ? `${busy}…` : status}</span>
         <button className="send" onClick={() => void save()} disabled={!view || !!busy}>{busy === "保存设置" ? "正在保存…" : "保存"}</button>
-      </div>
+      </div>}
     </div>
   );
 }

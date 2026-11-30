@@ -7,6 +7,7 @@ import { Menu } from "electron";
 
 export interface MenuActions {
   warnBeforeQuit: boolean;
+  pluginItems: Electron.MenuItemConstructorOptions[];
   onWarnBeforeQuitToggle: (value: boolean) => void;
   onNewTab: () => void;
   onReopenTab: () => void;
@@ -42,7 +43,7 @@ export interface MenuActions {
 }
 
 export function buildAppMenu(actions: MenuActions): Menu {
-  return Menu.buildFromTemplate([
+  const items: Electron.MenuItemConstructorOptions[] = [
     {
       label: "OpenAgentBrowser",
       submenu: [
@@ -144,9 +145,8 @@ export function buildAppMenu(actions: MenuActions): Menu {
       label: "Window",
       role: "windowMenu",
     },
-    {
-      label: "Help",
-      role: "help",
-    },
-  ]);
+  ];
+  if (actions.pluginItems.length) items.push({ label: "插件", submenu: actions.pluginItems });
+  items.push({ label: "Help", role: "help" });
+  return Menu.buildFromTemplate(items);
 }

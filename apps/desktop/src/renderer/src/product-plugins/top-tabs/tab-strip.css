@@ -1,0 +1,110 @@
+/* Bundled horizontal tabs: the host sizes the slot, the plugin presents its contents. */
+.tabstrip {
+  height: 100%;
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  padding-right: 8px;
+  user-select: none;
+}
+
+.strip-tab {
+  -webkit-app-region: no-drag;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 200px;
+  min-width: 50px;
+  max-width: 240px;
+  container-type: inline-size;
+  height: 34px;
+  padding: 0 4px;
+  border-radius: 8px 8px 0 0;
+  color: var(--muted);
+  overflow: hidden;
+}
+
+.strip-tab:hover {
+  background: color-mix(in srgb, var(--fg) 9%, transparent);
+}
+
+.strip-tab.active {
+  background: var(--bg);
+  color: var(--fg);
+  box-shadow: inset 0 2px var(--accent-ink);
+}
+
+.strip-tab.pinned {
+  flex: 0 0 34px;
+  min-width: 34px;
+  max-width: 34px;
+  justify-content: center;
+  padding: 0;
+}
+
+.strip-tab.drop-before { box-shadow: inset 2px 0 var(--accent-ink); }
+.strip-tab .title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.strip-tab .close {
+  flex: none;
+  opacity: 0;
+  font-size: 14px;
+  border-radius: 4px;
+}
+
+.strip-tab:hover .close,
+.strip-tab:focus-within .close,
+.strip-tab.active .close {
+  opacity: 1;
+}
+
+@container (max-width: 54px) {
+  .strip-tab .title, .strip-tab .audio { display: none; }
+  .strip-tab .close { margin-left: auto; }
+}
+
+.strip-tab .close:hover {
+  opacity: 1;
+  background: light-dark(#d4d4d8, #52525b);
+}
+
+.tab-new {
+  -webkit-app-region: no-drag;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  margin-bottom: 3px;
+  border-radius: 6px;
+  color: var(--muted);
+  font-size: 18px;
+  line-height: 1;
+}
+
+.tab-new:hover {
+  background: color-mix(in srgb, var(--fg) 9%, transparent);
+  color: var(--fg);
+}
+
+.tab-new:active { background: var(--pressed); }
+.tab-new svg { display: block; width: 16px; height: 16px; }
+
+.strip-tab, .tab-new {
+  transition: background-color var(--motion-fast) ease-out, color var(--motion-fast) ease-out,
+    border-color var(--motion-fast) ease-out;
+}
+
+.strip-tab .close, .tab-new {
+  display: grid;
+  place-items: center;
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0;
+}
+
+.strip-tab:focus-visible, .strip-tab .close:focus-visible { outline-offset: -2px; }

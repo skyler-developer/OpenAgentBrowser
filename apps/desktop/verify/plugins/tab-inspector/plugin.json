@@ -1,0 +1,18 @@
+{
+  "id": "example.tab-inspector",
+  "name": "标签快照测试",
+  "version": "0.1.0",
+  "apiVersion": 1,
+  "entry": "main.js",
+  "capabilities": ["tabs.read"],
+  "contributes": {
+    "commands": [{ "id": "inspect", "target": "tab" }],
+    "ui": {
+      "menus": [
+        { "slot": "application", "label": "检查当前标签", "command": "inspect" },
+        { "slot": "tabContext", "label": "检查此标签", "command": "inspect" }
+      ],
+      "toolbar": [{ "label": "检查标签", "command": "inspect" }]
+    }
+  }
+}

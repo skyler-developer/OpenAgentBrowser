@@ -3,6 +3,8 @@
 import { contextBridge, ipcRenderer } from "electron";
 import { IPC, type AgentApi, type AgentEvent, type AgentMode, type AgentState, type BookmarksApi, type BrowserHistoryApi, type DownloadsApi, type HistoryApi, type OmniboxApi, type PermissionsApi, type SettingsApi, type ShellApi, type TabsApi } from "../shared/ipc";
 
+import type { PluginsApi } from "../shared/plugins";
+
 function on<T>(channel: string, listener: (value: T) => void): () => void {
   const handler = (_event: unknown, value: T) => listener(value);
   ipcRenderer.on(channel, handler);
@@ -85,6 +87,8 @@ const permissions: PermissionsApi = {
 const settings: SettingsApi = {
   get: () => ipcRenderer.invoke(IPC.SETTINGS_GET),
   save: (next) => ipcRenderer.invoke(IPC.SETTINGS_SAVE, next),
+  setTheme: (theme) => ipcRenderer.invoke(IPC.SETTINGS_SET_THEME, theme),
+  onThemeChanged: (listener) => on(IPC.SETTINGS_THEME_CHANGED, listener),
   setApiKey: (key) => ipcRenderer.invoke(IPC.SETTINGS_SET_KEY, key),
   clearBrowsingData: () => ipcRenderer.invoke(IPC.SETTINGS_CLEAR_DATA),
   pickDirectory: () => ipcRenderer.invoke(IPC.SETTINGS_PICK_DIR),
@@ -100,6 +104,9 @@ const shell: ShellApi = {
   onFocusAddressBar: (listener) => on(IPC.SHELL_FOCUS_ADDRESS_BAR, listener),
   popupOmniboxMenu: () => ipcRenderer.invoke(IPC.SHELL_POPUP_OMNIBOX_MENU),
   popupReloadMenu: () => ipcRenderer.invoke(IPC.SHELL_POPUP_RELOAD_MENU),
+  toggleSiteInfo: (tabId, url, x, y) => ipcRenderer.invoke(IPC.SHELL_TOGGLE_SITE_INFO, tabId, url, x, y),
+  dismissSiteInfo: () => ipcRenderer.invoke(IPC.SHELL_DISMISS_SITE_INFO),
+  onSiteInfoChanged: (listener) => on(IPC.SHELL_SITE_INFO_CHANGED, listener),
   onOpenHistory: (listener) => on(IPC.SHELL_OPEN_HISTORY, listener),
   onOpenDownloads: (listener) => on(IPC.SHELL_OPEN_DOWNLOADS, listener),
   onToggleBookmark: (listener) => on(IPC.SHELL_TOGGLE_BOOKMARK, listener),
@@ -116,4 +123,19 @@ const shell: ShellApi = {
   togglePanel: () => ipcRenderer.invoke(IPC.SHELL_TOGGLE_PANEL),
 };
 
-contextBridge.exposeInMainWorld("oab", { tabs, omnibox, agent, history, browserHistory, bookmarks, downloads, permissions, settings, shell });
+const plugins: PluginsApi = {
+  view: () => ipcRenderer.invoke(IPC.PLUGINS_VIEW),
+  install: () => ipcRenderer.invoke(IPC.PLUGINS_INSTALL),
+  setEnabled: (id, enabled) => ipcRenderer.invoke(IPC.PLUGINS_ENABLE, id, enabled),
+  uninstall: (id) => ipcRenderer.invoke(IPC.PLUGINS_UNINSTALL, id),
+  run: (action, target) => ipcRenderer.invoke(IPC.PLUGINS_RUN, action, target),
+  onChanged: (listener) => on(IPC.PLUGINS_CHANGED, listener),
+  onError: (listener) => on(IPC.PLUGINS_ERROR, listener),
+};
+
+if (process.argv.includes("--oab-site-info")) {
+  // The floating view cannot access the shell's browser, settings, or Agent APIs.
+  contextBridge.exposeInMainWorld("oabSiteInfo", { close: (focusAddress = false) => ipcRenderer.send(IPC.SITE_INFO_CLOSE, focusAddress) });
+} else {
+  contextBridge.exposeInMainWorld("oab", { tabs, omnibox, agent, history, browserHistory, bookmarks, downloads, permissions, settings, shell, plugins });
+}

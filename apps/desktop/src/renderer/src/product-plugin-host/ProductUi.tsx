@@ -1,0 +1,49 @@
+import type { ComponentType, CSSProperties } from "react";
+import type { ProductUiPlugin, ProductUiRegions, Region } from "./contracts";
+
+export type ProductUiRegistry = {
+  readonly [K in Region]?: { pluginId: string; View: ComponentType<ProductUiRegions[K]> };
+};
+
+/** Only statically imported OAB modules are registered here. External plugins use the sandboxed host. */
+export function createProductUiRegistry(plugins: readonly ProductUiPlugin[], enabled: ReadonlySet<string>): ProductUiRegistry {
+  const registry: { -readonly [K in keyof ProductUiRegistry]: ProductUiRegistry[K] } = {};
+  const ids = new Set<string>();
+  const used = new Set<Region>();
+  const install = (plugin: ProductUiPlugin) => {
+    for (const { region, View } of plugin.ui) {
+      if (used.has(region)) throw new Error(`Duplicate bundled provider for ${region}`);
+      used.add(region);
+      // The contribution union pairs each region with its own view props.
+      Object.assign(registry, { [region]: { pluginId: plugin.id, View } });
+    }
+  };
+  for (const plugin of plugins) {
+    if (ids.has(plugin.id)) throw new Error(`Duplicate bundled product plugin: ${plugin.id}`);
+    ids.add(plugin.id);
+    if (!plugin.optional) install(plugin);
+  }
+  used.clear();
+  for (const plugin of plugins) {
+    // A provider owns all its regions or none, so its state cannot be split across layouts.
+    if (plugin.optional && enabled.has(plugin.id) && plugin.ui.every(({ region }) => !used.has(region))) install(plugin);
+  }
+  return registry;
+}
+
+export function ProductUiSlot<K extends Region>({ registry, region, className, style, viewProps }: {
+  registry: ProductUiRegistry;
+  region: K;
+  className: string;
+  style?: CSSProperties;
+  viewProps: NoInfer<ProductUiRegions[K]>;
+}) {
+  const contribution = registry[region];
+  if (!contribution) return null;
+  const { pluginId, View } = contribution;
+  return (
+    <div className={className} style={style} data-product-region={region} data-product-plugin={pluginId}>
+      <View key={pluginId} {...viewProps} />
+    </div>
+  );
+}

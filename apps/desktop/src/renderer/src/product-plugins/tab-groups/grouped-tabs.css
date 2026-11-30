@@ -1,0 +1,69 @@
+.grouped-tabs {
+  display: flex;
+  gap: 4px;
+  height: 100%;
+  padding: 4px 8px 4px 0;
+  color: var(--fg);
+}
+.grouped-tabs[data-orientation="vertical"] {
+  flex-direction: column;
+  padding: 36px 8px 8px;
+  border-right: 1px solid var(--line);
+  background: var(--chrome);
+}
+.grouped-list, .grouped-actions, .grouped-members, .grouped-edit, .grouped-tab {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.grouped-list { flex: 1; overflow: auto; }
+.grouped-actions { flex: none; }
+.grouped-tabs[data-orientation="vertical"] :is(.grouped-list, .grouped-actions, .grouped-members) {
+  flex-direction: column;
+  align-items: stretch;
+}
+.grouped-tabs[data-orientation="vertical"] .grouped-members {
+  margin-inline-start: 4px;
+  padding-inline-start: 4px;
+  border-inline-start: 1px solid var(--control-line);
+}
+.grouped-tabs[data-compact] .grouped-members { margin-inline-start: 0; padding-inline-start: 0; }
+.grouped-tabs[data-compact] .grouped-tab-link { justify-content: center; padding: 0; }
+.grouped-tabs :is(button, select, input) {
+  -webkit-app-region: no-drag;
+  color: var(--fg);
+  min-height: 24px;
+  border-radius: 6px;
+}
+.grouped-tabs :is(button, select, input):focus-visible { outline-offset: -2px; }
+.grouped-tabs button:hover:not(:disabled) { background: var(--hover); }
+.grouped-tabs button:disabled { color: var(--muted); }
+.grouped-tabs :is(select, input) {
+  max-width: 100%;
+  min-width: 0;
+  border: 1px solid var(--control-line);
+  background: var(--panel);
+}
+.grouped-tabs .grouped-actions select { max-width: 120px; }
+.grouped-tabs[data-orientation="vertical"] .grouped-actions select { max-width: 100%; }
+.grouped-tab-link {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding-inline: 4px;
+}
+.grouped-close { flex: none; min-width: 24px; }
+.grouped-tab, .grouped-section { min-width: 0; }
+.grouped-label { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.grouped-heading { width: 100%; background: var(--panel); white-space: nowrap; }
+.grouped-tabs :is(.grouped-heading, .grouped-tab)[data-active] {
+  box-shadow: inset 0 -2px var(--accent-ink);
+  background: var(--accent-soft);
+}
+.grouped-tabs [data-drop] { outline: 2px solid var(--accent-ink); outline-offset: -2px; }
+.grouped-empty { font-size: 12px; color: var(--muted); }
+.grouped-edit input { width: 100px; }
+.grouped-edit button { flex: none; }

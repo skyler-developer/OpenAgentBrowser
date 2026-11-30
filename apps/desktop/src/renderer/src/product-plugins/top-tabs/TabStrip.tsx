@@ -1,21 +1,23 @@
 import { useState } from "react";
-import type { TabSummary } from "../../shared/ipc";
+import type { ProductTabs, ProductUiRegions } from "../../product-plugin-host/contracts";
+import "./tab-strip.css";
 
 // The horizontal tab strip (Chrome's default placement, and what Tabbit shows): favicon or
 // loading spinner, title, audio indicator and close button per tab; pinned tabs collapse to
 // favicon width; drag to reorder; middle-click closes; right-click opens the native tab menu;
 // trailing "+" opens a new tab. The strip itself is a window drag region, the tabs are not.
-export function TabStrip({ tabs }: { tabs: TabSummary[] }) {
+export function TopTabs({ tabs }: ProductUiRegions["window.topTabs"]) {
   const [dragId, setDragId] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<number | null>(null);
 
   const clearDrag = () => { setDragId(null); setDropTarget(null); };
   return (
     <header className="tabstrip" role="tablist" aria-label="标签页" aria-orientation="horizontal">
-      {tabs.map((tab, index) => (
-        <div
+      {tabs.items.map((tab, index) => {
+        const dropStyle = dropTarget === index && tab.id !== dragId ? "drop-before" : "";
+        return <div
           key={tab.id}
-          className={`strip-tab ${tab.active ? "active" : ""} ${tab.pinned ? "pinned" : ""} ${dropTarget === index && dragId !== tab.id ? "drop-before" : ""}`}
+          className={`strip-tab ${tab.active ? "active" : ""} ${tab.pinned ? "pinned" : ""} ${dropStyle}`}
           title={tab.title || tab.url}
           role="tab"
           tabIndex={0}
@@ -26,13 +28,13 @@ export function TabStrip({ tabs }: { tabs: TabSummary[] }) {
             if (event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey)) {
               event.preventDefault();
               event.stopPropagation();
-              void window.oab.shell.popupTabMenu(tab.id);
+              void tabs.openContextMenu(tab.id);
               return;
             }
             if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
             if (event.key === "Enter" || event.key === " ") {
               event.preventDefault();
-              void window.oab.tabs.activate(tab.id);
+              void tabs.activate(tab.id);
             } else if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) {
               event.preventDefault();
               const visible = Array.from(event.currentTarget.parentElement?.querySelectorAll<HTMLElement>(".strip-tab") ?? []);
@@ -41,17 +43,17 @@ export function TabStrip({ tabs }: { tabs: TabSummary[] }) {
               visible[next]?.focus();
             }
           }}
-          onClick={() => void window.oab.tabs.activate(tab.id)}
+          onClick={() => void tabs.activate(tab.id)}
           onAuxClick={(event) => {
             // Middle click closes the tab, as in Chrome.
             if (event.button === 1) {
               event.preventDefault();
-              void window.oab.tabs.close(tab.id);
+              void tabs.close(tab.id);
             }
           }}
           onContextMenu={(event) => {
             event.preventDefault();
-            void window.oab.shell.popupTabMenu(tab.id);
+            void tabs.openContextMenu(tab.id);
           }}
           draggable={!tab.pinned}
           onDragStart={(event) => {
@@ -63,10 +65,13 @@ export function TabStrip({ tabs }: { tabs: TabSummary[] }) {
             if (dragId && dragId !== tab.id && !tab.pinned) {
               event.preventDefault();
               event.dataTransfer.dropEffect = "move";
-              // Right half of a tab means "insert after it"; left half "before it".
               const rect = event.currentTarget.getBoundingClientRect();
               setDropTarget(event.clientX > rect.left + rect.width / 2 ? index + 1 : index);
             }
+          }}
+          onDragLeave={(event) => {
+            if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
+            setDropTarget(null);
           }}
           onDragEnd={clearDrag}
           onDrop={(event) => {
@@ -74,8 +79,8 @@ export function TabStrip({ tabs }: { tabs: TabSummary[] }) {
               event.preventDefault();
               const rect = event.currentTarget.getBoundingClientRect();
               const boundary = index + (event.clientX > rect.left + rect.width / 2 ? 1 : 0);
-              const from = tabs.findIndex(({ id }) => id === dragId);
-              if (from >= 0) void window.oab.tabs.moveTab(dragId, boundary - (from < boundary ? 1 : 0));
+              const from = tabs.items.findIndex(({ id }) => id === dragId);
+              if (from >= 0) void tabs.move(dragId, boundary - (from < boundary ? 1 : 0));
             }
             clearDrag();
           }}
@@ -101,16 +106,16 @@ export function TabStrip({ tabs }: { tabs: TabSummary[] }) {
                 title={`关闭 ${tabLabel(tab)}`}
                 onClick={(event) => {
                   event.stopPropagation();
-                  void window.oab.tabs.close(tab.id);
+                  void tabs.close(tab.id);
                 }}
               >
                 <TabIcon name="close" />
               </button>
             </>
           )}
-        </div>
-      ))}
-      <button className="tab-new" aria-label="New tab" title="新标签页（⌘T）" onClick={() => void window.oab.tabs.create()}>
+        </div>;
+      })}
+      <button className="tab-new" aria-label="New tab" title="新标签页（⌘T）" onClick={() => void tabs.create()}>
         <TabIcon name="plus" />
       </button>
     </header>
@@ -127,7 +132,7 @@ function TabIcon({ name }: { name: "page" | "audio" | "muted" | "close" | "plus"
 }
 
 /** The in-shell new-tab page has no document title; Chrome labels its tab "New Tab". */
-function tabLabel(tab: TabSummary): string {
+function tabLabel(tab: ProductTabs["items"][number]): string {
   if (tab.url === "about:blank" || tab.url === "") return "新标签页";
   return tab.title || tab.url;
 }

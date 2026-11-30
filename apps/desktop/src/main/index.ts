@@ -1,7 +1,7 @@
 // Shell main process. Each window owns its tabs and one agent process; settings and task history are
 // global. Remote debugging is turned on for loopback only so the agent processes can drive tabs over CDP.
 
-import { BrowserWindow, Menu, app, clipboard, dialog, ipcMain, nativeTheme, safeStorage, session, shell } from "electron";
+import { BrowserWindow, Menu, WebContentsView, app, clipboard, dialog, ipcMain, nativeTheme, safeStorage, session, shell } from "electron";
 import http from "node:http";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
@@ -10,11 +10,13 @@ import {
   IPC,
   LAYOUT,
   type AgentState,
+  type AppSettingsUpdate,
   type AppSettingsView,
   type LayoutState,
   type OmniboxSuggestion,
   type PermissionDecision,
   type PermissionKind,
+  type SiteInfoPopupState,
   type TabSummary,
 } from "../shared/ipc";
 import { AgentProcess } from "./agent";
@@ -22,16 +24,22 @@ import { ENGINE_LABEL, engineSearchUrl, resolveInput } from "./address";
 import { BookmarkStore } from "./bookmarks";
 import { DownloadManager } from "./downloads";
 import { HistoryStore } from "./history-store";
-import { SettingsStore, loadDevEnv, type AppSettings } from "./settings";
+import { SettingsStore, isThemePreference, loadDevEnv, type AppSettings } from "./settings";
 import { HOME_URL, TabManager, type PageContextMenu } from "./tabs";
 import { TaskStore } from "./task-store";
 import { buildAppMenu } from "./menu";
 import { NetworkLog } from "./network-log";
 import { fetchSuggestions } from "./search";
 import { ZoomStore } from "./zoom-store";
+import { PluginHost } from "./plugin-host";
+import type { PluginAction, PluginResult, PluginView } from "../shared/plugins";
 
 /** The persistent partition keeps logins across launches (ADR 0007). */
 const MAIN_PARTITION = "persist:oab-main";
+
+function shellBackgroundColor(): string {
+  return nativeTheme.shouldUseDarkColors ? "#1f1f23" : "#f4f4f5";
+}
 
 function freeLoopbackPort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -52,6 +60,8 @@ interface Shell {
   railCollapsed: boolean;
   /** Agent sidebar visibility (A6); toggled by Cmd-\ or the View menu. */
   panelVisible: boolean;
+  temporary: boolean;
+  siteInfo?: { context: string; close(focus?: SiteInfoPopupState["focus"]): void };
 }
 
 export class ShellApp {
@@ -62,6 +72,7 @@ export class ShellApp {
   private readonly bookmarks: BookmarkStore;
   private readonly downloads = new DownloadManager();
   private readonly zoom: ZoomStore;
+  private readonly plugins: PluginHost;
   private settings!: AppSettings;
   private pageHidden = false;
   /** Prevents the quit dialog from re-triggering once the user already confirmed. */
@@ -86,6 +97,7 @@ export class ShellApp {
     this.history = new HistoryStore(userData);
     this.bookmarks = new BookmarkStore(userData);
     this.zoom = new ZoomStore(userData);
+    this.plugins = new PluginHost(userData, () => this.publishPlugins());
   }
 
   get agentDir(): string {
@@ -105,11 +117,18 @@ export class ShellApp {
 
   async start(): Promise<void> {
     this.settings = this.settingsStore.load();
+    nativeTheme.themeSource = this.settings.theme;
+    const updateWindowBackgrounds = () => {
+      for (const { win } of this.shells.values()) win.setBackgroundColor(shellBackgroundColor());
+    };
+    nativeTheme.on("updated", updateWindowBackgrounds);
+    app.once("will-quit", () => nativeTheme.off("updated", updateWindowBackgrounds));
     // Network logs die with their tabs; whatever is on disk is from a crashed or killed previous run.
     await NetworkLog.purge(this.userData);
+    await this.plugins.load();
+    app.once("will-quit", () => this.plugins.dispose());
     this.registerIpc();
     this.rebuildMenu();
-    nativeTheme.themeSource = "system";
     this.registerQuitGuard();
     // Downloads and permission prompts are per-session (main profile plus every temporary window).
     app.on("session-created", (created) => this.attachSession(created));
@@ -236,12 +255,12 @@ export class ShellApp {
       titleBarStyle: "hiddenInset",
       trafficLightPosition: { x: 12, y: 14 },
       vibrancy: "sidebar",
-      backgroundColor: nativeTheme.shouldUseDarkColors ? "#1f1f23" : "#f4f4f5",
+      backgroundColor: shellBackgroundColor(),
       webPreferences: { preload: join(import.meta.dirname, "../preload/index.js"), sandbox: true },
     });
     const temporary = !options.partition.startsWith("persist:");
     win.setTitle(temporary ? "OpenAgentBrowser — 临时窗口" : "OpenAgentBrowser");
-    const shellRecord: Shell = { win, tabs: null as unknown as TabManager, agent: null as unknown as AgentProcess, railCollapsed: false, panelVisible: true };
+    const shellRecord: Shell = { win, tabs: null as unknown as TabManager, agent: null as unknown as AgentProcess, railCollapsed: false, panelVisible: true, temporary };
     const networkLog = new NetworkLog(join(this.userData, "network", `w-${++this.windowSeq}`));
     const tabs = new TabManager({
       contentView: win.contentView,
@@ -256,9 +275,21 @@ export class ShellApp {
       networkLog,
     });
     shellRecord.tabs = tabs;
-    win.on("resize", () => tabs.layout());
+    win.on("resize", () => {
+      shellRecord.siteInfo?.close();
+      tabs.layout();
+    });
+    win.on("blur", () => shellRecord.siteInfo?.close());
+    win.on("close", () => shellRecord.siteInfo?.close());
+    win.webContents.on("render-process-gone", () => shellRecord.siteInfo?.close());
+    win.webContents.on("did-start-navigation", ({ isMainFrame }) => {
+      if (isMainFrame) shellRecord.siteInfo?.close();
+    });
     // Keep the window title ours; the renderer document title would otherwise overwrite it.
     win.webContents.on("page-title-updated", (event) => event.preventDefault());
+    // The shell preload is only for the app UI; site navigation belongs in TabManager views.
+    win.webContents.on("will-frame-navigate", (event) => event.preventDefault());
+    win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     const agent = new AgentProcess({
       debuggingPort: this.debuggingPort,
       agentDir: this.agentDir,
@@ -272,13 +303,28 @@ export class ShellApp {
     });
     agent.setMode(this.settings.defaultMode);
     shellRecord.agent = agent;
-    this.shells.set(win.webContents.id, shellRecord);
+    const windowId = win.webContents.id;
+    this.shells.set(windowId, shellRecord);
+    win.on("focus", () => this.rebuildMenu());
     win.on("closed", () => {
+      shellRecord.siteInfo?.close();
       agent.kill();
-      this.shells.delete(win.webContents.id);
+      this.shells.delete(windowId);
+      this.plugins.forgetWindow(windowId);
+      this.rebuildMenu();
     });
 
-    tabs.onChange(() => win.webContents.send(IPC.TABS_CHANGED, tabs.list() satisfies TabSummary[]));
+    let previousMembership: string | undefined;
+    tabs.onChange(() => {
+      if (win.isDestroyed()) return;
+      const list = tabs.list() satisfies TabSummary[];
+      const active = list.find((tab) => tab.active);
+      if (shellRecord.siteInfo && shellRecord.siteInfo.context !== `${active?.id}:${active?.url}`) shellRecord.siteInfo.close();
+      win.webContents.send(IPC.TABS_CHANGED, list);
+      const membership = JSON.stringify(list.map(({ id, pinned }) => [id, pinned]));
+      if (membership !== previousMembership) win.webContents.send(IPC.PLUGINS_CHANGED, this.pluginView(shellRecord));
+      previousMembership = membership;
+    });
     const rendererUrl = process.env.ELECTRON_RENDERER_URL;
     if (rendererUrl) await win.loadURL(rendererUrl);
     else await win.loadFile(join(import.meta.dirname, "../renderer/index.html"));
@@ -287,10 +333,121 @@ export class ShellApp {
     return shellRecord;
   }
 
+  /** Site info must be stacked above the tab's native view, not merely above the shell DOM. */
+  private async toggleSiteInfo(owner: Shell, tabId: unknown, url: unknown, x: unknown, y: unknown): Promise<void> {
+    const { win, tabs } = owner;
+    if (typeof tabId !== "string" || typeof url !== "string" || typeof x !== "number" || typeof y !== "number" ||
+      !Number.isFinite(x) || !Number.isFinite(y) || tabs.activeTabId() !== tabId) return;
+    const page = tabs.tab(tabId)?.view.webContents;
+    if (!page || page.getURL() !== url || !/^https?:\/\//i.test(url)) return;
+    if (owner.siteInfo) {
+      owner.siteInfo.close("trigger");
+      return;
+    }
+
+    const { host, protocol } = new URL(url);
+    const query = { host, secure: String(protocol === "https:") };
+    const { width, height } = win.getContentBounds();
+    const popupWidth = Math.min(300, width);
+    const popupHeight = Math.min(168, height);
+    const view = new WebContentsView({ webPreferences: {
+      preload: join(import.meta.dirname, "../preload/index.js"), sandbox: true,
+      additionalArguments: ["--oab-site-info"],
+    } });
+    view.setBorderRadius(12);
+    view.setBackgroundColor(shellBackgroundColor());
+    view.setBounds({
+      x: Math.max(0, Math.min(width - popupWidth, Math.round(x))),
+      y: Math.max(0, Math.min(height - popupHeight, Math.round(y))),
+      width: popupWidth, height: popupHeight,
+    });
+    const contents = view.webContents;
+    const notify = (state: SiteInfoPopupState) => {
+      if (!win.isDestroyed() && !win.webContents.isDestroyed()) win.webContents.send(IPC.SHELL_SITE_INFO_CHANGED, state);
+    };
+    const outside = () => popup.close();
+    const onPagePointer = (_event: Electron.Event, mouse: Electron.MouseInputEvent) => {
+      if (mouse.type === "mouseDown" || mouse.type === "contextMenu") outside();
+    };
+    const popup = {
+      context: `${tabId}:${url}`,
+      close: (focus?: SiteInfoPopupState["focus"]) => {
+        if (owner.siteInfo !== popup) return;
+        owner.siteInfo = undefined;
+        page.off("before-mouse-event", onPagePointer);
+        page.off("focus", outside);
+        if (!win.isDestroyed()) win.contentView.removeChildView(view);
+        if (!contents.isDestroyed()) contents.close();
+        if (focus && !win.isDestroyed() && !win.webContents.isDestroyed()) win.webContents.focus();
+        notify({ open: false, focus });
+      },
+    };
+    owner.siteInfo = popup;
+    contents.on("destroyed", outside);
+    contents.on("render-process-gone", outside);
+    page.on("before-mouse-event", onPagePointer);
+    page.on("focus", outside);
+    contents.setWindowOpenHandler(() => ({ action: "deny" }));
+    contents.on("will-frame-navigate", (event) => event.preventDefault());
+    contents.ipc.on(IPC.SITE_INFO_CLOSE, (_event, focusAddress: unknown) => popup.close(focusAddress === true ? "address" : "trigger"));
+    contents.on("before-input-event", (event, input) => {
+      if (input.key !== "Escape" || input.type !== "keyDown" || input.isAutoRepeat || input.isComposing || input.control || input.meta || input.alt) return;
+      event.preventDefault();
+      popup.close("trigger");
+    });
+    notify({ open: true });
+    try {
+      const rendererUrl = process.env.ELECTRON_RENDERER_URL;
+      if (rendererUrl) {
+        const target = new URL(rendererUrl);
+        for (const [key, value] of Object.entries(query)) target.searchParams.set(key, value);
+        await contents.loadURL(target.href);
+      } else {
+        await contents.loadFile(join(import.meta.dirname, "../renderer/index.html"), { query });
+      }
+      if (owner.siteInfo !== popup || win.isDestroyed()) return;
+      win.contentView.addChildView(view);
+      contents.focus();
+    } catch {
+      popup.close();
+    }
+  }
+
   private shellFor(senderId: number): Shell {
     const found = this.shells.get(senderId);
     if (!found) throw new Error("unknown window");
     return found;
+  }
+
+  private pluginView(shell: Shell): PluginView {
+    return this.plugins.view(!shell.temporary);
+  }
+
+  private publishPlugins(): void {
+    this.rebuildMenu();
+    for (const shell of this.shells.values()) {
+      if (!shell.win.isDestroyed() && !shell.temporary) shell.win.webContents.send(IPC.PLUGINS_CHANGED, this.pluginView(shell));
+    }
+  }
+
+  private runPlugin(shell: Shell, action: unknown, target?: unknown): Promise<PluginResult> {
+    if (shell.temporary || shell.win.isDestroyed()) return Promise.resolve({ ok: false, error: "此窗口不支持插件" });
+    return this.plugins.run(shell.win.webContents.id, () => shell.win.isDestroyed() ? undefined : shell.tabs.list(), action, target);
+  }
+
+  private clickPlugin(shell: Shell, action: PluginAction, target?: { tabId?: string }): void {
+    void this.runPlugin(shell, { pluginId: action.pluginId, command: action.command }, target).then((result) => {
+      if (!result.ok && !shell.win.isDestroyed()) shell.win.webContents.send(IPC.PLUGINS_ERROR, result.error);
+    });
+  }
+
+  private pluginTabMenu(shell: Shell, id: string): Electron.MenuItemConstructorOptions[] {
+    if (shell.temporary) return [];
+    const items = this.plugins.menus("tabContext").map((item) => ({
+      label: item.label,
+      click: () => this.clickPlugin(shell, item, item.needsTab ? { tabId: id } : undefined),
+    }));
+    return items.length ? [{ type: "separator" }, ...items] : [];
   }
 
   /** The native tab context menu (C3), at the mouse position, acting on one tab. */
@@ -316,6 +473,7 @@ export class ShellApp {
       { label: "Close Tab", accelerator: "CmdOrCtrl+W", click: () => shell.tabs.close(id) },
       { label: "Close Other Tabs", enabled: shell.tabs.count() > 1, click: () => shell.tabs.closeOthers(id) },
       { label: this.settings.tabLayout === "vertical" ? "Close Tabs Below" : "Close Tabs to the Right", enabled: !last, click: () => shell.tabs.closeTabsBelow(id) },
+      ...this.pluginTabMenu(shell, id),
     ]);
     menu.popup({ window: shell.win });
   }
@@ -420,6 +578,7 @@ export class ShellApp {
       searchEngine: this.settings.searchEngine,
       alwaysShowFullUrls: this.settings.alwaysShowFullUrls,
       tabLayout: this.settings.tabLayout,
+      theme: this.settings.theme,
       hasApiKey: (await this.settingsStore.loadApiKey()) !== null,
       keyStorageAvailable: await safeStorage.isAsyncEncryptionAvailable(),
     };
@@ -479,6 +638,25 @@ export class ShellApp {
     const perWindow = <T>(fn: (shell: Shell, ...args: unknown[]) => T | Promise<T>) =>
       (event: Electron.IpcMainInvokeEvent, ...args: unknown[]) => fn(this.shellFor(event.sender.id), ...args);
 
+    const pluginWindow = (event: Electron.IpcMainInvokeEvent): Shell => {
+      const owner = this.shellFor(event.sender.id);
+      if (event.senderFrame !== event.sender.mainFrame) throw new Error("plugins require the shell's main frame");
+      return owner;
+    };
+    ipcMain.handle(IPC.PLUGINS_VIEW, (event) => this.pluginView(pluginWindow(event)));
+    ipcMain.handle(IPC.PLUGINS_RUN, (event, action: unknown, target: unknown) => this.runPlugin(pluginWindow(event), action, target));
+    ipcMain.handle(IPC.PLUGINS_INSTALL, async (event): Promise<PluginResult | null> => {
+      const owner = pluginWindow(event);
+      if (owner.temporary) return { ok: false, error: "临时窗口不支持安装插件" };
+      const selected = await dialog.showOpenDialog(owner.win, { title: "安装本地插件：选择包含 plugin.json 的目录", properties: ["openDirectory"] });
+      const path = selected.filePaths[0];
+      return selected.canceled || !path || owner.win.isDestroyed() ? null : this.plugins.install(path);
+    });
+    ipcMain.handle(IPC.PLUGINS_ENABLE, (event, id: unknown, enabled: unknown) => pluginWindow(event).temporary
+      ? { ok: false, error: "临时窗口不能管理插件" } : this.plugins.setEnabled(id, enabled));
+    ipcMain.handle(IPC.PLUGINS_UNINSTALL, (event, id: unknown) => pluginWindow(event).temporary
+      ? { ok: false, error: "临时窗口不能管理插件" } : this.plugins.uninstall(id));
+
     ipcMain.handle(IPC.TABS_LIST, perWindow((s) => s.tabs.list()));
     ipcMain.handle(IPC.TABS_CREATE, perWindow((s, url) => s.tabs.create(typeof url === "string" && url ? url : HOME_URL)));
     ipcMain.handle(IPC.TABS_ACTIVATE, perWindow((s, id) => s.tabs.activate(String(id))));
@@ -502,6 +680,8 @@ export class ShellApp {
     ipcMain.handle(IPC.OMNIBOX_REMOVE_HISTORY, (_e, id: number) => this.history.remove(Number(id)));
     ipcMain.handle(IPC.SHELL_POPUP_OMNIBOX_MENU, perWindow((s) => this.popupOmniboxMenu(s)));
     ipcMain.handle(IPC.SHELL_POPUP_RELOAD_MENU, perWindow((s) => this.popupReloadMenu(s)));
+    ipcMain.handle(IPC.SHELL_TOGGLE_SITE_INFO, perWindow((s, tabId, url, x, y) => this.toggleSiteInfo(s, tabId, url, x, y)));
+    ipcMain.handle(IPC.SHELL_DISMISS_SITE_INFO, perWindow((s) => s.siteInfo?.close()));
     ipcMain.handle(IPC.TABS_FIND, perWindow((s, text, forward) => s.tabs.find(String(text), Boolean(forward))));
     ipcMain.handle(IPC.TABS_FIND_STOP, perWindow((s) => s.tabs.stopFind()));
     ipcMain.handle(IPC.BROWSER_HISTORY_LIST, () => this.history.list());
@@ -521,7 +701,10 @@ export class ShellApp {
       if (decision !== "allow-once") this.permissionDecisions.set(`${pending.origin}|${pending.permission}`, decision);
       pending.callback(decision !== "deny");
     });
-    ipcMain.handle(IPC.SHELL_SET_PAGE_HIDDEN, perWindow((s, hidden) => s.tabs.setHidden(Boolean(hidden))));
+    ipcMain.handle(IPC.SHELL_SET_PAGE_HIDDEN, perWindow((s, hidden) => {
+      if (hidden) s.siteInfo?.close();
+      s.tabs.setHidden(Boolean(hidden));
+    }));
 
     ipcMain.handle(IPC.SHELL_POPUP_TAB_MENU, perWindow((s, id) => this.popupTabMenu(s, String(id))));
     ipcMain.handle(IPC.SHELL_GET_LAYOUT, perWindow((s) => this.layoutState(s)));
@@ -569,8 +752,8 @@ export class ShellApp {
     ipcMain.handle(IPC.HISTORY_GET, (_e, id: string) => this.tasks.readConversation(id));
 
     ipcMain.handle(IPC.SETTINGS_GET, () => this.settingsView());
-    ipcMain.handle(IPC.SETTINGS_SAVE, async (_e, next: Omit<AppSettingsView, "hasApiKey" | "keyStorageAvailable">) => {
-      this.settings = { ...this.settings, ...next, blockedSites: next.blockedSites ?? [], warnBeforeQuit: next.warnBeforeQuit };
+    ipcMain.handle(IPC.SETTINGS_SAVE, async (_e, next: AppSettingsUpdate) => {
+      this.settings = { ...this.settings, ...next, blockedSites: next.blockedSites ?? [], theme: this.settings.theme };
       this.settingsStore.save(this.settings);
       mkdirSync(this.settings.workspaceDir, { recursive: true });
       this.rebuildMenu();
@@ -580,6 +763,15 @@ export class ShellApp {
         shell.win.webContents.send(IPC.SHELL_LAYOUT_CHANGED, this.layoutState(shell));
       }
       await Promise.all([...this.shells.values()].map((shell) => shell.agent.updateSettings()));
+    });
+    ipcMain.handle(IPC.SETTINGS_SET_THEME, (_e, theme: unknown) => {
+      if (!isThemePreference(theme)) throw new Error("Invalid theme preference");
+      if (theme === this.settings.theme) return;
+      const next = { ...this.settings, theme };
+      this.settingsStore.save(next);
+      this.settings = next;
+      nativeTheme.themeSource = theme;
+      for (const { win } of this.shells.values()) win.webContents.send(IPC.SETTINGS_THEME_CHANGED, theme);
     });
     ipcMain.handle(IPC.SETTINGS_SET_KEY, async (_e, key: string) => {
       const result = await this.settingsStore.saveApiKey(String(key).trim());
@@ -598,9 +790,21 @@ export class ShellApp {
 
   /** Rebuilds the application menu (C11). Re-run when settings that the menu reflects change. */
   rebuildMenu(): void {
+    const focused = this.focusedShell();
+    const pluginItems = focused && !focused.temporary ? this.plugins.menus("application").map((item) => ({
+      label: item.label,
+      click: () => {
+        const window = this.focusedShell();
+        if (!window || window.temporary) return;
+        const tab = item.needsTab ? window.tabs.list().find((tab) => tab.active) : undefined;
+        if (item.needsTab && !tab) return;
+        this.clickPlugin(window, item, tab ? { tabId: tab.id } : undefined);
+      },
+    })) : [];
     Menu.setApplicationMenu(
       buildAppMenu({
         warnBeforeQuit: this.settings.warnBeforeQuit,
+        pluginItems,
         onWarnBeforeQuitToggle: (value) => {
           this.settings.warnBeforeQuit = value;
           this.settingsStore.save(this.settings);
@@ -632,7 +836,10 @@ export class ShellApp {
         onDevTools: () => this.forEachShell((s) => s.tabs.activeDevTools()),
         onBack: () => this.forEachShell((s) => s.tabs.back()),
         onForward: () => this.forEachShell((s) => s.tabs.forward()),
-        onFocusAddressBar: () => this.forEachShell((s) => s.win.webContents.send(IPC.SHELL_FOCUS_ADDRESS_BAR)),
+        onFocusAddressBar: () => this.forEachShell((s) => {
+          if (s.siteInfo) s.siteInfo.close("address");
+          else s.win.webContents.send(IPC.SHELL_FOCUS_ADDRESS_BAR);
+        }),
         showFullUrls: this.settings.alwaysShowFullUrls,
         onToggleShowFullUrls: () => {
           this.settings.alwaysShowFullUrls = !this.settings.alwaysShowFullUrls;
@@ -673,8 +880,12 @@ export class ShellApp {
     shell.win.webContents.send(IPC.SHELL_LAYOUT_CHANGED, this.layoutState(shell));
   }
 
+  private focusedShell(): Shell | undefined {
+    return [...this.shells.values()].find((s) => s.win.isFocused()) ?? [...this.shells.values()][0];
+  }
+
   private forEachShell(fn: (shell: Shell) => void): void {
-    const focused = [...this.shells.values()].find((s) => s.win.isFocused()) ?? [...this.shells.values()][0];
+    const focused = this.focusedShell();
     if (focused) fn(focused);
   }
 

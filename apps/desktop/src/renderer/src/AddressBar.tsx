@@ -12,7 +12,10 @@ type AddressBarProps = {
 };
 
 export function AddressBar({ active, showFullUrls, bookmarked, onToggleBookmark }: AddressBarProps) {
-  const context = `${active?.id ?? ""}:${active?.url ?? ""}`;
+  const url = active?.url ?? "";
+  const context = `${active?.id ?? ""}:${url}`;
+  const host = webHostOf(url);
+  const secure = /^https:/i.test(url);
   const [edit, setEdit] = useState<{ context: string; text: string } | null>(null);
   const draft = edit?.context === context ? edit.text : null;
   const [suggestions, setSuggestions] = useState<OmniboxSuggestion[]>([]);
@@ -22,12 +25,11 @@ export function AddressBar({ active, showFullUrls, bookmarked, onToggleBookmark 
   const composition = useRef(false);
   const [inlineAllowed, setInlineAllowed] = useState(false);
   const [zoomFocused, setZoomFocused] = useState(false);
-  const [popover, setPopover] = useState<{ kind: "site" | "zoom"; context: string } | null>(null);
-  const siteOpen = popover?.context === context && popover.kind === "site";
-  const zoomOpen = popover?.context === context && popover.kind === "zoom";
+  const [siteOpen, setSiteOpen] = useState(false);
+  const [zoomContext, setZoomContext] = useState<string | null>(null);
+  const zoomOpen = zoomContext === context;
   const siteTrigger = useRef<HTMLButtonElement>(null);
   const zoomTrigger = useRef<HTMLButtonElement>(null);
-  const sitePanel = useRef<HTMLDivElement>(null);
   const zoomPanel = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const ids = useId();
@@ -179,26 +181,47 @@ export function AddressBar({ active, showFullUrls, bookmarked, onToggleBookmark 
     }
   };
 
+  useEffect(() => window.oab.shell.onSiteInfoChanged(({ open, focus }) => {
+    setSiteOpen(open);
+    if (focus === "trigger") (siteTrigger.current ?? input.current)?.focus({ preventScroll: true });
+    if (focus === "address") input.current?.focus({ preventScroll: true });
+  }), []);
+
   useEffect(() => {
-    if (!siteOpen && !zoomOpen) return;
-    const trigger = siteOpen ? siteTrigger.current : zoomTrigger.current;
-    const panel = siteOpen ? sitePanel.current : zoomPanel.current;
+    if (!siteOpen) return;
+    const close = () => { void window.oab.shell.dismissSiteInfo().catch(() => undefined); };
+    const dismiss = (event: Event) => {
+      if (event.target instanceof Node && !siteTrigger.current?.contains(event.target)) close();
+    };
+    document.addEventListener("pointerdown", dismiss, true);
+    document.addEventListener("focusin", dismiss);
+    const offLayout = window.oab.shell.onLayoutChanged(close);
+    return () => {
+      document.removeEventListener("pointerdown", dismiss, true);
+      document.removeEventListener("focusin", dismiss);
+      offLayout();
+    };
+  }, [siteOpen]);
+
+  useEffect(() => {
+    if (!zoomOpen) return;
+    const trigger = zoomTrigger.current;
+    const panel = zoomPanel.current;
     // Nonmodal: no focus trap. Tab leaves naturally; outside clicks never steal focus back.
-    if (siteOpen) panel?.focus();
-    else panel?.querySelector<HTMLButtonElement>("button")?.focus();
+    panel?.querySelector<HTMLButtonElement>("button")?.focus();
     const outside = (event: Event) => {
-      if (event.target instanceof Node && !panel?.contains(event.target) && !trigger?.contains(event.target)) setPopover(null);
+      if (event.target instanceof Node && !panel?.contains(event.target) && !trigger?.contains(event.target)) setZoomContext(null);
     };
     const escape = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.isComposing || event.keyCode === 229) return;
       event.preventDefault();
       event.stopPropagation();
-      setPopover(null);
+      setZoomContext(null);
       trigger?.focus();
     };
-    const blur = () => setPopover(null);
+    const blur = () => setZoomContext(null);
     // Native page focus may leave the renderer without a DOM pointer/focusin event.
-    const focusOut = (event: FocusEvent) => { if (!event.relatedTarget) setPopover(null); };
+    const focusOut = (event: FocusEvent) => { if (!event.relatedTarget) setZoomContext(null); };
     document.addEventListener("pointerdown", outside, true);
     document.addEventListener("focusin", outside);
     document.addEventListener("focusout", focusOut);
@@ -211,7 +234,7 @@ export function AddressBar({ active, showFullUrls, bookmarked, onToggleBookmark 
       document.removeEventListener("keydown", escape, true);
       window.removeEventListener("blur", blur);
     };
-  }, [siteOpen, zoomOpen]);
+  }, [zoomOpen]);
 
   useEffect(() => () => {
     if (longPress.current !== null) window.clearTimeout(longPress.current);
@@ -221,8 +244,6 @@ export function AddressBar({ active, showFullUrls, bookmarked, onToggleBookmark 
     if (open && selected >= 0) document.getElementById(`${ids}-option-${selected}`)?.scrollIntoView({ block: "nearest" });
   }, [open, selected, ids]);
 
-  const host = hostOf(active?.url ?? "");
-  const secure = (active?.url ?? "").startsWith("https:");
   const zoom = active?.zoomPercent ?? 100;
 
   return (
@@ -255,20 +276,25 @@ export function AddressBar({ active, showFullUrls, bookmarked, onToggleBookmark 
       >
         <Icon name="reload" />
       </button>
-      <button
-        className={`nav ${siteOpen ? "on" : ""}`}
-        title={secure ? "连接安全" : host ? "连接不安全" : "站点信息"}
-        ref={siteTrigger}
-        onClick={() => setPopover(siteOpen ? null : { kind: "site", context })}
-        aria-label="Site information"
-        aria-haspopup="dialog"
-        aria-expanded={siteOpen}
-        aria-controls={siteOpen ? `${ids}-site` : undefined}
-      >
-        {/* Chrome replaced the padlock with this tune icon in Chrome 117; insecure pages keep a warning. */}
-        {host && !secure ? <Icon name="warning" /> : <TuneIcon />}
-      </button>
       <div className="omnibox">
+        {host ? (
+          <button
+            className={`nav site-trigger ${siteOpen ? "on" : ""}`}
+            title={secure ? "连接安全" : "连接不安全"}
+            ref={siteTrigger}
+            onClick={() => {
+              const bounds = input.current?.getBoundingClientRect();
+              if (!active || !bounds) return;
+              setZoomContext(null);
+              void window.oab.shell.toggleSiteInfo(active.id, url, bounds.left, bounds.bottom + 4).catch(() => undefined);
+            }}
+            aria-label="Site information"
+            aria-haspopup="dialog"
+            aria-expanded={siteOpen}
+          >
+            {secure ? <TuneIcon /> : <Icon name="warning" />}
+          </button>
+        ) : null}
         <input
           ref={input}
           className="input"
@@ -301,7 +327,7 @@ export function AddressBar({ active, showFullUrls, bookmarked, onToggleBookmark 
           onFocus={() => {
             selectPending.current = true;
             setInlineAllowed(false);
-            setPopover(null);
+            setZoomContext(null);
             setDraft(active?.url === "about:blank" ? "" : active?.url ?? "");
           }}
           onBlur={() => {
@@ -362,19 +388,10 @@ export function AddressBar({ active, showFullUrls, bookmarked, onToggleBookmark 
         </button>
       </div>
       {zoom !== 100 || zoomOpen || zoomFocused ? (
-        <button ref={zoomTrigger} onFocus={() => setZoomFocused(true)} onBlur={() => setZoomFocused(false)} className={`nav zoom-chip ${zoomOpen ? "on" : ""}`} onClick={() => setPopover(zoomOpen ? null : { kind: "zoom", context })} title="缩放"
+        <button ref={zoomTrigger} onFocus={() => setZoomFocused(true)} onBlur={() => setZoomFocused(false)} className={`nav zoom-chip ${zoomOpen ? "on" : ""}`} onClick={() => setZoomContext(zoomOpen ? null : context)} title="缩放"
           aria-label={`缩放：${zoom}%`} aria-haspopup="dialog" aria-expanded={zoomOpen} aria-controls={zoomOpen ? `${ids}-zoom` : undefined}>
           {zoom}%
         </button>
-      ) : null}
-      {siteOpen ? (
-        <div className="site-panel" role="dialog" aria-modal="false" aria-label="站点信息" id={`${ids}-site`} ref={sitePanel} tabIndex={-1}>
-          <strong>{host || "此页面"}</strong>
-          <p className={secure ? "ok" : "warn"}>{secure ? "连接安全" : host ? "此页面不安全（不是 HTTPS）" : "尚未加载页面"}</p>
-          <hr />
-          <button disabled title="随书签批次提供">网站设置</button>
-          <button disabled title="随权限批次提供">Cookie 与网站数据</button>
-        </div>
       ) : null}
       {zoomOpen ? (
         <div className="zoom-panel" role="dialog" aria-modal="false" aria-label="页面缩放" id={`${ids}-zoom`} ref={zoomPanel}>
@@ -384,6 +401,36 @@ export function AddressBar({ active, showFullUrls, bookmarked, onToggleBookmark 
         </div>
       ) : null}
     </div>
+  );
+}
+
+export function SiteInfoPanel({ host, secure, onClose }: { host: string; secure: boolean; onClose(focusAddress?: boolean): void }) {
+  const panel = useRef<HTMLElement>(null);
+  // Focus the dialog for keyboard input and announcement, not the close button on open.
+  useLayoutEffect(() => { panel.current?.focus({ preventScroll: true }); }, []);
+  return (
+    <section
+      ref={panel}
+      className="site-panel"
+      role="dialog"
+      aria-labelledby="site-info-host"
+      tabIndex={-1}
+      onKeyDown={(event) => {
+        if (event.key !== "Tab" || event.nativeEvent.isComposing || event.keyCode === 229 || event.altKey || event.ctrlKey || event.metaKey) return;
+        if (!event.shiftKey && event.target === event.currentTarget) return;
+        event.preventDefault();
+        onClose(!event.shiftKey);
+      }}
+    >
+      <header>
+        <strong id="site-info-host" title={host}>{host}</strong>
+        <button type="button" className="nav" aria-label="关闭站点信息" onClick={() => onClose()}><Icon name="close" /></button>
+      </header>
+      <p className={secure ? "ok" : "warn"}>{secure ? "连接安全" : "此页面不安全（不是 HTTPS）"}</p>
+      <hr />
+      <button type="button" disabled title="随书签批次提供">网站设置</button>
+      <button type="button" disabled title="随权限批次提供">Cookie 与网站数据</button>
+    </section>
   );
 }
 
@@ -397,9 +444,10 @@ function displayUrl(url: string, full: boolean): string {
   return /^[^/]+\/$/.test(compact) ? compact.slice(0, -1) : compact;
 }
 
-function hostOf(url: string): string {
+function webHostOf(url: string): string {
   try {
-    return new URL(url).host;
+    const { protocol, host } = new URL(url);
+    return protocol === "http:" || protocol === "https:" ? host : "";
   } catch {
     return "";
   }

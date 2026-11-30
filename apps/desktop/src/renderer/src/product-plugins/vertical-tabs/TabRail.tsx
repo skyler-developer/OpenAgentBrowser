@@ -1,23 +1,20 @@
-import { useRef, useState } from "react";
-import { LAYOUT } from "../../shared/ipc";
-import type { TabSummary } from "../../shared/ipc";
+import { useState } from "react";
+import type { ProductTabs, ProductUiRegions } from "../../product-plugin-host/contracts";
+import "./tab-rail.css";
 
 // The vertical tab rail (matrix C1): favicon (spinner while loading), audio indicator,
 // pinned tabs as a top block, right-click for Chrome's native tab menu, middle-click to close,
 // drag to reorder. Collapse (Shift-Cmd-L) shrinks it to a favicon column.
-export function TabRail({ tabs, collapsed }: { tabs: TabSummary[]; collapsed: boolean }) {
+export function TabRail({ tabs, collapsed }: ProductUiRegions["window.verticalTabs"]) {
   const [dragId, setDragId] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<number | null>(null);
-  const scroll = useRef<HTMLDivElement>(null);
-
-  const width = collapsed ? LAYOUT.railCollapsedWidth : LAYOUT.railWidth;
   const clearDrag = () => { setDragId(null); setDropTarget(null); };
 
   return (
-    <nav className="rail" style={{ width }} data-collapsed={collapsed || undefined} aria-label="标签页侧栏">
-      <div className="rail-scroll" ref={scroll} role="tablist" aria-label="标签页" aria-orientation="vertical">
-        {tabs.map((tab, index) => (
-          <div
+    <nav className="rail" data-collapsed={collapsed || undefined} aria-label="标签页侧栏">
+      <div className="rail-scroll" role="tablist" aria-label="标签页" aria-orientation="vertical">
+        {tabs.items.map((tab, index) => {
+          return <div
             key={tab.id}
             className={`rail-tab ${tab.active ? "active" : ""} ${tab.pinned ? "pinned" : ""} ${dropTarget === index && dragId !== tab.id ? "drop-before" : ""}`}
             title={tab.title || tab.url}
@@ -30,13 +27,13 @@ export function TabRail({ tabs, collapsed }: { tabs: TabSummary[]; collapsed: bo
               if (event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey)) {
                 event.preventDefault();
                 event.stopPropagation();
-                void window.oab.shell.popupTabMenu(tab.id);
+                void tabs.openContextMenu(tab.id);
                 return;
               }
               if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
               if (event.key === "Enter" || event.key === " ") {
                 event.preventDefault();
-                void window.oab.tabs.activate(tab.id);
+                void tabs.activate(tab.id);
               } else if (["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) {
                 event.preventDefault();
                 const visible = Array.from(event.currentTarget.parentElement?.querySelectorAll<HTMLElement>(".rail-tab") ?? []);
@@ -45,18 +42,18 @@ export function TabRail({ tabs, collapsed }: { tabs: TabSummary[]; collapsed: bo
                 visible[next]?.focus();
               }
             }}
-            onClick={() => void window.oab.tabs.activate(tab.id)}
+            onClick={() => void tabs.activate(tab.id)}
             onAuxClick={(event) => {
               // Middle click closes the tab, as in Chrome.
               if (event.button === 1) {
                 event.preventDefault();
-                void window.oab.tabs.close(tab.id);
+                void tabs.close(tab.id);
               }
             }}
             onContextMenu={(event) => {
               // The native menu lives in the main process (it needs Menu.popup).
               event.preventDefault();
-              void window.oab.shell.popupTabMenu(tab.id);
+              void tabs.openContextMenu(tab.id);
             }}
             draggable={!tab.pinned}
             onDragStart={(event) => {
@@ -71,11 +68,15 @@ export function TabRail({ tabs, collapsed }: { tabs: TabSummary[]; collapsed: bo
                 setDropTarget(index);
               }
             }}
+            onDragLeave={(event) => {
+              if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
+              setDropTarget(null);
+            }}
             onDragEnd={clearDrag}
             onDrop={(event) => {
               if (dragId && dragId !== tab.id && !tab.pinned) {
                 event.preventDefault();
-                void window.oab.tabs.moveTab(dragId, index);
+                void tabs.move(dragId, index);
               }
               clearDrag();
             }}
@@ -101,26 +102,19 @@ export function TabRail({ tabs, collapsed }: { tabs: TabSummary[]; collapsed: bo
                   title={`关闭 ${tabLabel(tab)}`}
                   onClick={(event) => {
                     event.stopPropagation();
-                    void window.oab.tabs.close(tab.id);
+                    void tabs.close(tab.id);
                   }}
                 >
                   <TabIcon name="close" />
                 </button>
               </>
             )}
-          </div>
-        ))}
+          </div>;
+        })}
       </div>
-      {!collapsed && (
-        <button className="new" aria-label="New tab" onClick={() => void window.oab.tabs.create()}>
-          <TabIcon name="plus" />
-        </button>
-      )}
-      {collapsed && (
-        <button className="new icon-only" aria-label="New tab" onClick={() => void window.oab.tabs.create()}>
-          <TabIcon name="plus" />
-        </button>
-      )}
+      <button className={collapsed ? "new icon-only" : "new"} aria-label="New tab" onClick={() => void tabs.create()}>
+        <TabIcon name="plus" />
+      </button>
     </nav>
   );
 }
@@ -135,7 +129,7 @@ function TabIcon({ name }: { name: "page" | "audio" | "muted" | "close" | "plus"
 }
 
 /** The in-shell new-tab page has no document title; Chrome labels its tab "New Tab". */
-function tabLabel(tab: TabSummary): string {
+function tabLabel(tab: ProductTabs["items"][number]): string {
   if (tab.url === "about:blank" || tab.url === "") return "新标签页";
   return tab.title || tab.url;
 }

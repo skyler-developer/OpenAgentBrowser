@@ -1,8 +1,10 @@
 // Verify the built desktop shell in Electron with a disposable profile and local pages.
 const assert = require("node:assert/strict");
-const { mkdtemp, mkdir, rm, writeFile } = require("node:fs/promises");
+const { execFile } = require("node:child_process");
+const { copyFile, mkdtemp, mkdir, readFile, rm, writeFile } = require("node:fs/promises");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
+const { promisify } = require("node:util");
 const { app, BrowserWindow, Menu, nativeTheme } = require("electron");
 
 async function until(label, predicate) {
@@ -14,28 +16,167 @@ async function until(label, predicate) {
   assert.fail(`timed out: ${label}`);
 }
 
+async function launchShell(profile) {
+  app.setPath("userData", profile);
+  app.on("before-quit", (event) => event.preventDefault());
+  await import("../out/main/index.js");
+  await until("browser shell", () => BrowserWindow.getAllWindows().length > 0);
+  const window = BrowserWindow.getAllWindows()[0];
+  const js = (fn, ...args) => window.webContents.executeJavaScript(`(${fn})(...${JSON.stringify(args)})`);
+  return { window, js };
+}
+
 async function main() {
   const profile = await mkdtemp(join(tmpdir(), "oab-shell-ui-"));
   const sourceTheme = nativeTheme.themeSource;
-  app.on("before-quit", (event) => event.preventDefault());
   try {
-    app.setPath("userData", profile);
     const workspaceDir = join(profile, "workspace");
     await mkdir(workspaceDir);
-    await writeFile(join(profile, "settings.json"), JSON.stringify({ workspaceDir }));
-    await import("../out/main/index.js");
-    await until("browser shell", () => BrowserWindow.getAllWindows().length > 0);
-    const window = BrowserWindow.getAllWindows()[0];
-    const js = (fn, ...args) => window.webContents.executeJavaScript(`(${fn})(...${JSON.stringify(args)})`);
-    await until("shell ready", () => js(() => Boolean(document.querySelector(".strip-tab.active"))).catch(() => false));
-    await js(() => window.oab.tabs.create());
-    await until("two shell tabs", () => js(() => document.querySelectorAll(".strip-tab").length === 2));
+    const settingsFile = join(profile, "settings.json");
+    await writeFile(settingsFile, JSON.stringify({ workspaceDir }));
+    const { window, js } = await launchShell(profile);
+    await verifyBundledTopTabs(js);
+    await verifyBundledVerticalTabs(js);
+    await verifyThemePreference(js, settingsFile);
     await verifyShellUi(window, js);
+    await verifyThemeRestart(settingsFile);
   } finally {
     nativeTheme.themeSource = sourceTheme;
     for (const window of BrowserWindow.getAllWindows()) window.destroy();
     await rm(profile, { recursive: true, force: true, maxRetries: 3 });
   }
+}
+
+async function verifyThemePreference(js, settingsFile) {
+  const settingsButton = 'button[title="设置"]';
+  const themeSelect = "#settings-theme";
+  const openAppearance = async () => {
+    await js((selector) => document.querySelector(selector).click(), settingsButton);
+    await until("settings takes focus before theme selection", () => js(() => document.activeElement?.matches('button[aria-label="Close settings"]')));
+    await js(() => Array.from(document.querySelectorAll(".settings-nav button")).find((button) => button.textContent === "外观与行为").click());
+    await until("theme selector ready", () => js((selector) => Boolean(document.querySelector(selector)), themeSelect));
+  };
+  const closeSettings = async () => {
+    await js(() => document.querySelector('button[aria-label="Close settings"]').click());
+    await until("theme settings restore focus", () => js((selector) =>
+      !document.querySelector(".settings") && document.activeElement?.matches(selector), settingsButton));
+  };
+  const theme = () => js((selector) => document.querySelector(selector).value, themeSelect);
+  const assertScheme = (scheme) => until(`${scheme} theme reaches the renderer`, () => js((scheme) =>
+    matchMedia(`(prefers-color-scheme: ${scheme})`).matches &&
+    getComputedStyle(document.documentElement).backgroundColor === (scheme === "dark" ? "rgb(31, 31, 35)" : "rgb(244, 244, 245)"), scheme));
+  await openAppearance();
+  assert.equal(nativeTheme.themeSource, "system");
+  assert.equal(await theme(), "system", "an existing profile without a theme follows the system");
+  const systemScheme = await js(() => matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+
+  for (const preference of ["light", "dark", "system", "dark"]) {
+    await js((selector, preference) => {
+      const input = document.querySelector(selector);
+      input.focus();
+      input.value = preference;
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    }, themeSelect, preference);
+    await until(`${preference} theme saved independently`, async () =>
+      nativeTheme.themeSource === preference && await js((selector) =>
+        document.activeElement?.matches(selector) && document.querySelector(".settings-body [role=status]").textContent.includes("主题已保存"), themeSelect));
+    await assertScheme(preference === "system" ? systemScheme : preference);
+    assert.equal(JSON.parse(await readFile(settingsFile, "utf8")).theme, preference);
+  }
+
+  const invalidThemeError = await js(() => window.oab.settings.setTheme("invalid").then(() => "", (error) => error.message));
+  assert.match(invalidThemeError, /Invalid theme preference/);
+  assert.equal(nativeTheme.themeSource, "dark", "invalid values do not change the active theme");
+  await closeSettings();
+  await openAppearance();
+  assert.equal(await theme(), "dark", "reopening settings shows the saved preference");
+  await closeSettings();
+}
+
+async function verifyThemeRestart(settingsFile) {
+  const profile = await mkdtemp(join(tmpdir(), "oab-theme-restart-"));
+  try {
+    // Reuse the actual saved settings in a separate profile so both Electron processes can run safely.
+    await copyFile(settingsFile, join(profile, "settings.json"));
+    const { stdout } = await promisify(execFile)(process.execPath, [__filename, "--check-restored-theme", profile], { timeout: 15_000 });
+    assert.match(stdout, /PASS: saved theme restored at startup/);
+    console.log(stdout.trim());
+  } finally {
+    await rm(profile, { recursive: true, force: true, maxRetries: 3 });
+  }
+}
+
+async function verifyRestoredTheme(profile) {
+  const { js } = await launchShell(profile);
+  assert.equal(nativeTheme.themeSource, "dark", "the saved theme is applied before the first window");
+  await until("restored dark theme in the renderer", () => js(() =>
+    Boolean(document.querySelector(".topbar")) && matchMedia("(prefers-color-scheme: dark)").matches).catch(() => false));
+  console.log("PASS: saved theme restored at startup");
+}
+
+async function verifyBundledTopTabs(js) {
+  const slot = '[data-product-region="window.topTabs"][data-product-plugin="oab.top-tabs"]';
+  await until("bundled top tabs ready on a clean profile", () => js((slot) => Boolean(document.querySelector(`${slot} .strip-tab.active`)), slot).catch(() => false));
+  assert.deepEqual((await js(() => window.oab.plugins.view())).installed, [], "built-in tabs need no external installation");
+  const clickNew = () => js((slot) => document.querySelector(`${slot} .tab-new`).click(), slot);
+  const count = (length) => js((slot, length) => document.querySelectorAll(`${slot} .strip-tab`).length === length, slot, length);
+  const activeTab = () => js(async () => (await window.oab.tabs.list()).find((tab) => tab.active)?.id);
+  const key = (key) => js((key) => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })), key);
+  const original = await activeTab();
+  await clickNew();
+  await until("top tabs plugin creates and selects a tab", async () => await count(2) && (await activeTab()) !== original);
+  await js((slot) => document.querySelector(`${slot} .strip-tab.active`).focus(), slot);
+  await key("ArrowLeft");
+  assert(await js((slot) => document.activeElement.matches(`${slot} .strip-tab:first-child`), slot), "plugin supports keyboard focus navigation");
+  await key("Enter");
+  await until("top tabs plugin activates the focused tab", async () => (await activeTab()) === original && await js((slot) => Boolean(document.querySelector(`${slot} .strip-tab:first-child[aria-selected=true]`)), slot));
+  await js((slot) => document.querySelector(`${slot} .strip-tab:last-of-type .close`).click(), slot);
+  await until("top tabs plugin closes the selected target", async () => await count(1) && (await activeTab()) === original);
+  await clickNew();
+  await until("two shell tabs for the remaining checks", () => count(2));
+}
+
+const verticalTabsSlot = '[data-product-region="window.verticalTabs"][data-product-plugin="oab.vertical-tabs"]';
+const topTabsSlot = '[data-product-region="window.topTabs"]';
+
+async function verifyBundledVerticalTabs(js) {
+  const viewAction = (label) => Menu.getApplicationMenu().items.find((item) => item.label === "View").submenu.items.find((item) => item.label === label);
+  const rail = `${verticalTabsSlot} .rail`;
+  const click = (selector) => js((selector) => document.querySelector(selector).click(), selector);
+  const activeTab = () => js(async () => (await window.oab.tabs.list()).find((tab) => tab.active)?.id);
+  const count = (length) => js((rail, length) => document.querySelectorAll(`${rail} .rail-tab`).length === length, rail, length);
+  const original = await activeTab();
+  viewAction("Show Vertical Tabs").click();
+  await until("bundled vertical tabs mount without the top strip", () => js((rail, top) =>
+    !document.querySelector(top) && Boolean(document.querySelector(`${rail} [role=tablist][aria-orientation=vertical] .rail-tab.active`)), rail, topTabsSlot));
+  const expandedWidth = await js((rail) => document.querySelector(rail).getBoundingClientRect().width, rail);
+  viewAction("Collapse Tab Rail").click();
+  await until("vertical tabs collapse without losing the active tab", () => js((rail, expandedWidth) => {
+    const nav = document.querySelector(rail);
+    return nav.hasAttribute("data-collapsed") && nav.getBoundingClientRect().width < expandedWidth &&
+      Boolean(nav.querySelector(".rail-tab.active")) && !nav.querySelector(".rail-tab .title") &&
+      document.querySelector(".topbar").getBoundingClientRect().left === nav.getBoundingClientRect().right;
+  }, rail, expandedWidth));
+  await click(`${rail} .new.icon-only`);
+  await until("collapsed rail creates and activates a tab", async () => await count(3) && (await activeTab()) !== original);
+  viewAction("Collapse Tab Rail").click();
+  await until("vertical tabs expand and restore labels", () => js((rail) => {
+    const nav = document.querySelector(rail);
+    return !nav.hasAttribute("data-collapsed") && Boolean(nav.querySelector(".rail-tab.active .title"));
+  }, rail));
+  await js((rail) => {
+    const active = document.querySelector(`${rail} .rail-tab.active`);
+    active.focus();
+    active.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }));
+  }, rail);
+  assert(await js((rail) => document.activeElement.matches(`${rail} .rail-tab:nth-child(2)`), rail), "vertical plugin moves keyboard focus between tabs");
+  await js(() => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
+  await until("vertical plugin activates the focused tab", async () => (await activeTab()) === original);
+  await click(`${rail} .rail-tab:last-child .close`);
+  await until("vertical plugin closes the requested tab", async () => await count(2) && (await activeTab()) === original);
+  viewAction("Show Vertical Tabs").click();
+  await until("switching back unmounts the vertical plugin", () => js((rail, top) =>
+    !document.querySelector(rail) && Boolean(document.querySelector(`${top} .strip-tab.active`)), rail, topTabsSlot));
 }
 
 async function verifyShellUi(window, js) {
@@ -44,6 +185,10 @@ async function verifyShellUi(window, js) {
   const focus = (selector) => js((selector) => document.querySelector(selector).focus(), selector);
   const focused = (selector) => js((selector) => document.activeElement?.matches(selector), selector);
   const key = (key, extra = {}) => js((key, extra) => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...extra })), key, extra);
+
+  assert(await js(() => document.querySelector(".omnibox input").value === "" &&
+    !document.querySelector('button[aria-label="Site information"], .site-panel')),
+  "a blank new tab does not show a site information button or dialog");
 
   const search = '.agent-head button[aria-label="搜索对话"]';
   await click(search);
@@ -69,13 +214,102 @@ async function verifyShellUi(window, js) {
   await Promise.all(views.map((view) => view.webContents.loadFile(join(__dirname, "pages", "tab-a.html"))));
   await until("active native view", () => views.some((view) => view.getVisible()));
   const page = views.find((view) => view.getVisible());
+  const site = '.omnibox button[aria-label="Site information"]';
+  const protocol = page.webContents.session.protocol;
+  protocol.handle("https", () => new Response("<!doctype html><title>Site information test</title>", { headers: { "Content-Type": "text/html" } }));
+  try {
+    await page.webContents.loadURL("https://site.example/");
+    await until("web page shows a site information button", () => js((selector) => Boolean(document.querySelector(selector)), site));
+    assert(await js((selector) => {
+      const button = document.querySelector(selector);
+      const input = document.querySelector(".omnibox input");
+      const icon = button.getBoundingClientRect();
+      const field = input.getBoundingClientRect();
+      return icon.left > field.left && icon.top > field.top && icon.bottom < field.bottom &&
+        icon.right < field.left + parseFloat(getComputedStyle(input).paddingLeft) &&
+        button.contains(document.elementFromPoint(icon.left + icon.width / 2, icon.top + icon.height / 2));
+    }, site), "the site button sits inside the address pill, before the URL text, and is clickable");
+    const anchored = await js(() => {
+      const { left, bottom } = document.querySelector(".omnibox input").getBoundingClientRect();
+      return { x: Math.round(left), y: Math.round(bottom + 4) };
+    });
+    const floatingView = () => window.contentView.children.find((child) => child.webContents &&
+      child.webContents !== window.webContents && !views.includes(child));
+    const openSite = async () => {
+      await click(site);
+      await until("site information takes focus in a separate native view", async () => {
+        const popup = floatingView();
+        return popup?.getVisible() && await popup.webContents.executeJavaScript(`
+          document.activeElement?.matches('[role="dialog"]') &&
+          getComputedStyle(document.querySelector('.site-panel header button')).outlineStyle === "none" &&
+          document.querySelector('[role="dialog"]').textContent.includes("site.example") &&
+          !window.oab && document.querySelector('[role="dialog"]').scrollHeight <= innerHeight`);
+      });
+      return floatingView();
+    };
+    const pageBounds = page.getBounds();
+    const popup = await openSite();
+    const bounds = popup.getBounds();
+    assert.deepEqual({ x: bounds.x, y: bounds.y }, anchored, "the native popup aligns with the omnibox");
+    assert(bounds.y + bounds.height > pageBounds.y && window.contentView.children.indexOf(popup) > window.contentView.children.indexOf(page),
+      "the native popup overlaps and is stacked above the page view");
+    assert(page.getVisible(), "the underlying page remains visible");
+    assert.deepEqual(page.getBounds(), pageBounds, "opening site info does not move or resize the page");
+    popup.webContents.sendInputEvent({ type: "keyDown", keyCode: "Escape" });
+    await until("Escape removes the floating view and restores trigger focus", async () => !floatingView() &&
+      await focused(`${site}[aria-expanded="false"]`));
+
+    const reopen = await openSite();
+    await reopen.webContents.executeJavaScript(`document.querySelector('.site-panel header button').click()`);
+    await until("the close button removes the floating view and restores focus", async () => !floatingView() && await focused(site));
+
+    const keyboard = await openSite();
+    const pressTab = () => {
+      keyboard.webContents.sendInputEvent({ type: "keyDown", keyCode: "Tab" });
+      keyboard.webContents.sendInputEvent({ type: "keyUp", keyCode: "Tab" });
+    };
+    pressTab();
+    await until("Tab gives the close button a visible keyboard focus ring", () => keyboard.webContents.executeJavaScript(`
+      document.activeElement?.ariaLabel === "关闭站点信息" && getComputedStyle(document.activeElement).outlineStyle === "solid"`));
+    pressTab();
+    await until("Tab past the close button continues to the URL field", async () => !floatingView() && await focused(".omnibox input"));
+
+    await openSite();
+    await click(site);
+    await until("clicking the trigger again closes the popup instead of reopening it", async () => !floatingView() &&
+      await focused(`${site}[aria-expanded="false"]`));
+
+    await openSite();
+    await page.webContents.executeJavaScript(`document.addEventListener('click', () => { document.title = 'Page clicked'; }, { once: true })`);
+    const outside = { x: pageBounds.width - 16, y: 100 };
+    page.webContents.sendInputEvent({ type: "mouseMove", ...outside });
+    assert(floatingView(), "moving the pointer off the popup does not dismiss it");
+    page.webContents.sendInputEvent({ type: "mouseDown", button: "left", clickCount: 1, ...outside });
+    page.webContents.sendInputEvent({ type: "mouseUp", button: "left", clickCount: 1, ...outside });
+    await until("outside clicks dismiss the floating view and reach the page", () => !floatingView() && page.webContents.getTitle() === "Page clicked");
+    assert.equal(page.webContents.getURL(), "https://site.example/", "closing site info does not navigate the page");
+
+    await openSite();
+    await page.webContents.loadURL("https://other.example/");
+    await until("navigation removes the previous site's popup", async () => !floatingView() &&
+      await js((selector) => document.querySelector(selector)?.ariaExpanded === "false", site));
+  } finally {
+    protocol.unhandle("https");
+    await page.webContents.loadFile(join(__dirname, "pages", "tab-a.html"));
+  }
   const settings = 'button[title="设置"]';
   const verticalTabs = () => appItems("View").find((item) => item.label === "Show Vertical Tabs");
   const bookmarksBar = () => appItems("Bookmarks").find((item) => item.label === "Show Bookmarks Bar");
   for (const vertical of [false, true]) {
     const layout = vertical ? "vertical" : "horizontal";
     if (verticalTabs().checked !== vertical) verticalTabs().click();
-    await until(`${layout} tab layout`, () => js((vertical) => Boolean(document.querySelector(vertical ? ".rail" : ".tabstrip")), vertical));
+    await until(`${layout} tab layout`, () => js((vertical, top, rail) => {
+      const topSlot = document.querySelector(top);
+      const verticalSlot = document.querySelector(rail);
+      const bounds = document.querySelector(".topbar").getBoundingClientRect();
+      if (vertical) return !topSlot && verticalSlot?.getBoundingClientRect().right === bounds.left;
+      return !verticalSlot && topSlot?.getBoundingClientRect().bottom === bounds.top;
+    }, vertical, topTabsSlot, verticalTabsSlot));
     for (const bookmarks of [false, true]) {
       if (bookmarksBar().checked !== bookmarks) bookmarksBar().click();
       await until(`bookmarks bar ${bookmarks}`, () => js((shown) => Boolean(document.querySelector(".bookmarks-bar")) === shown, bookmarks));
@@ -132,12 +366,106 @@ async function verifyShellUi(window, js) {
   try {
     await window.webContents.debugger.sendCommand("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
     await until("reduced motion tokens", () => js(() => ["--motion-fast", "--motion-pop", "--motion-panel"].every((token) => getComputedStyle(document.documentElement).getPropertyValue(token).trim() === "0ms")));
+    await verifyAgentScrolling(window, js);
   } finally { window.webContents.debugger.detach(); }
-  console.log("PASS: shell focus, keyboard tab switch and resize, light/dark, both tab layouts, bookmarks bar, sidebar 280/360/560, native view alignment and visibility, downloads, Find IME guard and reduced motion");
+  console.log("PASS: omnibox site button and native popup stacking, shell focus, keyboard tab switch and resize, light/dark, both tab layouts, bookmarks bar, sidebar 280/360/560, native view alignment and visibility, downloads, Find IME guard, reduced motion and Agent Markdown/tool detail scrolling");
+}
+
+async function verifyAgentScrolling(window, js) {
+  const short = ".md-code:first-of-type .md-code-pre";
+  const tall = ".md-code:last-of-type .md-code-pre";
+  const table = ".md-table-wrap";
+  const detail = ".tool-detail";
+  const text = [
+    ...Array.from({ length: 20 }, (_, i) => `Conversation intro ${i + 1}`), "",
+    "```text", "long-line-".repeat(24), "```", "",
+    "| Heading |", "| --- |", "| Table content |", "",
+    "```text", ...Array.from({ length: 40 }, (_, i) => `Line ${i + 1}`), "```", "",
+    ...Array.from({ length: 45 }, (_, i) => `Conversation line ${i + 1}`),
+  ].join("\n");
+  const send = (event) => window.webContents.send("agent:event", event);
+  send({ kind: "message", text });
+  send({ kind: "tool", phase: "start", callId: "scroll-test", tool: "bash", input: "{}" });
+  send({ kind: "tool", phase: "end", callId: "scroll-test", tool: "bash", durationMs: 100, output: "Tool result line\n".repeat(40) });
+  const tail = "Conversation after the tool";
+  send({ kind: "message", text: `${tail}\n`.repeat(40) });
+  await until("Agent conversation renders and follows the tail", () => js((tail) => {
+    const log = document.querySelector(".agent-log");
+    return log.textContent.includes(tail) && log.scrollHeight - log.clientHeight - log.scrollTop < 1;
+  }, tail));
+  await js(() => {
+    document.querySelector('.tool-group-head[aria-expanded="false"]').click();
+    document.querySelector(".tool-block").click();
+  });
+  await until("expanded tool detail overflows vertically", () => js((selector) => {
+    const block = document.querySelector(selector);
+    return block.clientHeight > 0 && block.scrollHeight > block.clientHeight;
+  }, detail));
+
+  const position = (selector) => js((selector) => {
+    const block = document.querySelector(selector);
+    return { log: block.closest(".agent-log").scrollTop, top: block.scrollTop, left: block.scrollLeft, max: block.scrollHeight - block.clientHeight };
+  }, selector);
+  const wheel = async (selector, deltaX, deltaY) => {
+    const { x, y, hit } = await js((selector) => {
+      const rect = document.querySelector(selector).getBoundingClientRect();
+      const x = Math.round(rect.left + rect.width / 2);
+      const y = Math.round(rect.top + rect.height / 2);
+      return { x, y, hit: Boolean(document.elementFromPoint(x, y)?.closest(selector)) };
+    }, selector);
+    assert(hit, `wheel hits ${selector} at (${x}, ${y})`);
+    // Dispatch trusted input so Chromium runs its native scroll chaining.
+    await window.webContents.debugger.sendCommand("Input.dispatchMouseEvent", { type: "mouseWheel", x, y, deltaX, deltaY });
+  };
+  const center = (selector) => js((selector) => document.querySelector(selector).scrollIntoView({ block: "center" }), selector);
+
+  await center(short);
+  assert(await js((selector) => {
+    const block = document.querySelector(selector);
+    return block.scrollHeight === block.clientHeight && block.scrollWidth > block.clientWidth;
+  }, short), "the short code block overflows only horizontally");
+  let before = await position(short);
+  await wheel(short, 0, 70);
+  await until("vertical wheel over short code scrolls the Agent log", async () => (await position(short)).log > before.log);
+  before = await position(short);
+  await wheel(short, 70, 0);
+  await until("horizontal wheel scrolls the code block", async () => (await position(short)).left > before.left);
+  assert.equal((await position(short)).log, before.log, "horizontal code scrolling does not move the Agent log");
+
+  await center(table);
+  before = await position(table);
+  await wheel(table, 0, 70);
+  await until("vertical wheel over a Markdown table scrolls the Agent log", async () => (await position(table)).log > before.log);
+
+  for (const [selector, label] of [[tall, "tall Markdown code"], [detail, "tool detail"]]) {
+    await center(selector);
+    before = await position(selector);
+    await wheel(selector, 0, 70);
+    await until(`vertical wheel scrolls ${label} internally`, async () => (await position(selector)).top > before.top);
+    assert.equal((await position(selector)).log, before.log, `the Agent log stays put while ${label} can scroll`);
+
+    for (const direction of [1, -1]) {
+      const edge = direction === 1 ? "bottom" : "top";
+      await center(selector);
+      await js((selector, direction) => {
+        const block = document.querySelector(selector);
+        block.scrollTop = direction === 1 ? block.scrollHeight - block.clientHeight - 20 : 20;
+      }, selector, direction);
+      await wheel(selector, 0, 24 * direction);
+      await until(`vertical wheel reaches the ${edge} of ${label}`, async () => {
+        const { top, max } = await position(selector);
+        return Math.abs(top - (direction === 1 ? max : 0)) < 1;
+      });
+      before = await position(selector);
+      await wheel(selector, 0, 70 * direction);
+      await until(`vertical wheel at the ${edge} of ${label} scrolls the Agent log`, async () => ((await position(selector)).log - before.log) * direction > 0);
+    }
+  }
 }
 
 const watchdog = setTimeout(() => { console.error("shell UI verification timed out"); app.exit(1); }, 45_000);
-main().then(() => { clearTimeout(watchdog); app.exit(0); }).catch((error) => {
+const run = process.argv[2] === "--check-restored-theme" ? verifyRestoredTheme(process.argv[3]) : main();
+run.then(() => { clearTimeout(watchdog); app.exit(0); }).catch((error) => {
   console.error(error);
   clearTimeout(watchdog);
   app.exit(1);

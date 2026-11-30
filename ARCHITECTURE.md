@@ -10,6 +10,8 @@ apps/desktop/            Electron shell
     index.ts             windows, IPC registration, shell layout bounds, page context menus, permission routing
     tabs.ts              TabManager: one WebContentsView per tab, rail order, pin/mute, find, zoom, error pages
     menu.ts              macOS application menu (Chrome-aligned) with menu accelerators
+    plugin-host.ts       installed plugin catalog, namespaced commands and opaque per-window state
+    plugin-contract.ts  validates manifests, inputs and outputs; plugin-worker.ts embeds QuickJS/WASM
     address.ts           omnibox input resolution (URL vs search) and engine search URLs
     history-store.ts     browser history (500 entries) behind omnibox suggestions and the Cmd-Y page
     search.ts            engine suggestion proxy (Google / DuckDuckGo / Bing) for the omnibox
@@ -22,11 +24,14 @@ apps/desktop/            Electron shell
     task-store.ts        task records (task.json + task.jsonl, newest 500)
     network-log.ts       per-tab API log (ADR 0008): CDP Network session per page view -> index.jsonl + <seq>.json / .jsonl
   src/preload/           Sandboxed preload exposing window.oab.{tabs,omnibox,agent,history,browserHistory,
-                         bookmarks,downloads,permissions,settings,shell}
-  src/renderer/src/      React UI: TabRail, top bar (AddressBar), AgentPanel sidebar, BookmarksBar, FindBar,
-                         NewTabPage, HistoryPage, Downloads, PermissionPrompt, SettingsPage, HistoryDrawer
+                         bookmarks,downloads,permissions,settings,shell,plugins}
+  src/renderer/src/      React shell and UI composition
+    main.tsx, App.tsx     app assembly, window snapshot, slot geometry and capability injection
+    product-plugin-host/ typed slot contracts, bundled provider selection and tab capability adapter
+    product-plugins/     bundled registry and separate top-tabs/, vertical-tabs/ and tab-groups/ plugins
+    installed-plugin-ui/ settings UI and subscriptions for sandboxed third-party plugins
   src/shared/            IPC channel names, payload shapes and the LAYOUT constants shared with the main process
-  verify/                Phase 2 and phase 4 verification (Electron + CDP / real model from a utility process)
+  verify/                Electron checks; plugins.cjs exercises bundled views and plugins/tab-inspector
 packages/agent-core/     Agent core on the pi SDK. No Electron, no Playwright.
   src/index.ts           createBrowserAgentSession: pi session with coding-agent defaults off
   src/browser-tools.ts   Browser tools as a pi extension, mirroring Playwright's page API (BROWSER_TOOL_NAMES)
@@ -59,6 +64,16 @@ docs/                    Project knowledge base (see docs/README.md); not part o
 ```
 
 The main process is the only place that touches `WebContents`. The agent process never imports Electron; it identifies tabs by the CDP target id the main process sends it.
+
+OAB product plugins are not pi extensions. Installed third-party plugins run in a fresh QuickJS/WASM VM per request in a dedicated Worker. `plugin-host.ts` exchanges bounded JSON with the Worker; guests do not access the shell, Agent or `WebContents`. The shell renders validated menu and toolbar contributions; installed plugins cannot mount React views. Bundled views are composed separately in the trusted product renderer.
+
+## 插件优先与宿主边界
+
+**宿主提供浏览器基础能力、原子 API 与扩展点；其余 UI、交互和功能优先由插件实现。** 宿主保留真实标签与导航、窗口与原生网页视图、登录态、权限与凭据、Agent 核心循环以及插件生命周期。UI 随应用默认交付，不代表必须写进宿主；宿主可新增可复用、按需授权的能力或区域，但不应新增某个插件专用的状态、命令目标、样式或渲染分支。详见 [ADR 0010](docs/adr/0010-plugin-first-product-ui.md)。
+
+- `main.tsx` 装配 `product-plugins/index.ts` 的内置清单；`App.tsx` 提供窗口几何和 `ProductUiSlot`，不直接引用各插件组件。`product-plugin-host/contracts.ts` 定义区域和数据接口，`tabs.ts` 注入本窗口的只读标签快照和新建、激活、关闭、移动、打开原生菜单等操作。插件实现依赖契约，不直接调用宿主桥 `window.oab`。
+- `top-tabs/` 与 `vertical-tabs/` 分别提供普通横栏和竖栏。`tab-groups/` 是可选的内置插件，启用后替换两个区域，自己拥有组状态、UI 和样式；宿主没有分组协议。停用后恢复默认标签栏，不改变真实标签或激活状态。当前开关和分组状态是窗口内状态，不跨重启保存。
+- 新功能优先验证「只改插件能否改变展示或规则」「撤下插件能否恢复默认且不损伤核心状态」。现有 UI 按需迁移；第三方自写 UI 不在当前能力范围内。
 
 ## Shell UI (Chrome-aligned, Tabbit-shaped agent panel)
 
@@ -110,6 +125,7 @@ Run from the repository root with Node 24 (`.nvmrc`) and the pnpm version pinned
 | `pnpm lint` | ESLint over the whole repo, including boundary rules |
 | `pnpm test` | Boundary-rule tests (`node --test`) |
 | `pnpm verify:pi` | Phase 1 check: pi embedded with defaults off, against a real model (needs `DEEPSEEK_API_KEY` in `.env`) |
+| `pnpm verify:plugins` | Production Electron checks for bundled tab groups, default-view fallback and sandboxed command plugins |
 | `pnpm verify:cdp` | Phase 2 check: Playwright over CDP from a utility process (opens a window briefly) |
 | `pnpm verify:agent` | Phase 4 check: a real model driving tabs from a utility process — observe-act, a codemode script filling 20 rows, and the permission gate (needs `DEEPSEEK_API_KEY` in `.env`) |
 | `pnpm verify:bench [--repeat N] [--only a,b] [--json file]` | Capability benchmark against the running shell (`pnpm dev` first): 3 M0 tasks, 9 complex-page tasks (nested iframes, virtualised list, canvas terminal), a 400-row table export, cross-origin iframes (read + the terminal-action gate) and the Stop fallback. Reads the shell's debug port from its user-data directory |

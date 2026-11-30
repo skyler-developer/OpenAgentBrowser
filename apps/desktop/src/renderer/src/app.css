@@ -48,54 +48,13 @@ button {
   cursor: pointer;
 }
 
-/* ---- window chrome: left tab rail + top bar ---- */
+/* ---- native window geometry: vertical tabs slot ---- */
 .rail-slot-fixed {
   position: absolute;
   top: 0;
   left: 0;
   bottom: 0;
   z-index: 10;
-}
-
-.rail {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  border-right: 1px solid var(--line);
-  background: var(--chrome);
-}
-
-.rail-scroll {
-  flex: 1;
-  overflow-y: auto;
-  /* top clearance: the native traffic lights (hiddenInset) sit over the rail's top-left corner. */
-  padding: 36px 8px 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.rail-tab {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 30px;
-  padding: 0 10px;
-  border-radius: 8px;
-  cursor: default;
-  user-select: none;
-}
-
-.rail-tab.active {
-  background: var(--panel);
-}
-
-.rail-tab.pinned {
-  padding: 0 13px;
-}
-
-.rail-tab.drop-before {
-  box-shadow: inset 0 2px 0 var(--accent-ink);
 }
 
 .favicon {
@@ -135,147 +94,29 @@ button {
   font-size: 11px;
 }
 
-.rail .title {
+.strip-actions > .plugin-toolbar, .strip-actions > .plugin-error {
+  width: auto;
+  max-width: min(116px, 12vw);
+  padding: 0 6px;
   overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 12px;
+  display: block;
 }
+.strip-actions > .plugin-error { color: light-dark(#b42318, #ffa5a0); }
+.plugin-settings-entry { padding: 12px 0; border-top: 1px solid light-dark(#ddd, #444); }
 
-.rail-tab .close {
-  margin-left: auto;
-  color: var(--muted);
-  padding: 0 2px;
-  font-size: 14px;
-  border-radius: 4px;
-}
-
-.rail-tab .close:hover {
-  background: light-dark(#d4d4d8, #52525b);
-}
-
-.rail[data-collapsed] .rail-tab {
-  justify-content: center;
-  padding: 0;
-}
-
-.rail .new {
-  height: 30px;
-  margin: 0 8px 8px;
-  border-radius: 8px;
-  font-size: 18px;
-  color: var(--muted);
-}
-
-.rail .new:hover {
-  background: var(--panel);
-  color: var(--fg);
-}
-
-.rail .new.icon-only {
-  margin: 0 8px 8px;
-}
-
-/* ---- horizontal tab strip (default layout): tabs sit on the omnibox row's top edge ---- */
-.tabstrip {
+/* Native window geometry and traffic-light clearance belong to the host. */
+.top-tabs-slot {
   position: absolute;
   top: 0;
   left: 0;
   right: 0;
-  height: 40px;
-  display: flex;
-  align-items: flex-end;
-  gap: 2px;
-  /* Traffic lights (hiddenInset) sit over the strip's left corner. */
-  padding: 0 8px 0 78px;
+  height: var(--strip-top, 40px);
+  padding-left: 78px;
   background: var(--chrome);
   -webkit-app-region: drag;
-  user-select: none;
-}
-
-.strip-tab {
-  -webkit-app-region: no-drag;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex: 1 1 200px;
-  min-width: 50px;
-  max-width: 240px;
-  container-type: inline-size;
-  height: 34px;
-  padding: 0 4px;
-  border-radius: 8px 8px 0 0;
-  color: var(--muted);
-  overflow: hidden;
-}
-
-.strip-tab:hover {
-  background: color-mix(in srgb, var(--fg) 9%, transparent);
-}
-
-.strip-tab.active {
-  background: var(--bg);
-  color: var(--fg);
-}
-
-.strip-tab.pinned {
-  flex: 0 0 34px;
-  min-width: 34px;
-  max-width: 34px;
-  justify-content: center;
-  padding: 0;
-}
-
-.strip-tab.drop-before {
-  box-shadow: inset 2px 0 0 var(--accent);
-}
-
-.strip-tab .title {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.strip-tab .close {
-  flex: none;
-  opacity: 0;
-  padding: 0 2px;
-  font-size: 14px;
-  border-radius: 4px;
-}
-
-.strip-tab:hover .close,
-.strip-tab:focus-within .close,
-.strip-tab.active .close {
-  opacity: 1;
-}
-
-@container (max-width: 54px) {
-  .strip-tab .title, .strip-tab .audio { display: none; }
-  .strip-tab .close { margin-left: auto; }
-}
-
-.strip-tab .close:hover {
-  opacity: 1;
-  background: light-dark(#d4d4d8, #52525b);
-}
-
-.tab-new {
-  -webkit-app-region: no-drag;
-  flex: none;
-  width: 28px;
-  height: 28px;
-  margin-bottom: 3px;
-  border-radius: 6px;
-  color: var(--muted);
-  font-size: 18px;
-  line-height: 1;
-}
-
-.tab-new:hover {
-  background: color-mix(in srgb, var(--fg) 9%, transparent);
-  color: var(--fg);
 }
 
 /* ---- top bar: address bar + actions; drag region for the hiddenInset title bar ---- */
@@ -374,8 +215,7 @@ button {
   background: light-dark(#d4d4d8, #52525b);
 }
 
-/* ---- site info + zoom popovers (D7 / D9) ---- */
-.site-panel,
+/* ---- zoom popover (D9) ---- */
 .zoom-panel {
   position: absolute;
   top: 36px;
@@ -390,8 +230,32 @@ button {
   min-width: 200px;
 }
 
+/* Site info (D7) fills its own native view, layered above the loaded page. */
 .site-panel {
-  left: 30px;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+}
+
+.site-panel:focus { outline: none; }
+
+.site-panel header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.site-panel strong {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .site-panel p {
@@ -406,7 +270,8 @@ button {
   margin: 2px 0;
 }
 
-.site-panel button {
+.site-panel > button {
+  min-height: 24px;
   text-align: left;
   padding: 4px 6px;
   border-radius: 6px;
@@ -998,12 +863,26 @@ button {
   background: light-dark(#f0f0f2, #3f3f46);
 }
 
-/* ---- bookmark star (H4): sits inside the omnibox pill's right edge ---- */
-.star {
+/* ---- omnibox actions: site info on the left, bookmark star on the right ---- */
+.omnibox .site-trigger,
+.omnibox .star {
   position: absolute;
   top: 50%;
-  right: 4px;
   transform: translateY(-50%);
+  width: 24px;
+  height: 24px;
+}
+
+.omnibox .site-trigger {
+  left: 4px;
+  border-radius: 50%;
+  background: var(--surface-inset);
+}
+
+.omnibox .site-trigger:focus-visible { outline-offset: -2px; }
+
+.omnibox .star {
+  right: 4px;
   width: 26px;
   height: 26px;
   font-size: 14px;
@@ -1011,6 +890,10 @@ button {
 
 .omnibox .input {
   padding-right: 34px;
+}
+
+.site-trigger + .input {
+  padding-left: 36px;
 }
 
 .star.on {
@@ -1095,7 +978,7 @@ button {
 :where(button, input, select, textarea) { accent-color: var(--accent); }
 :where(button:disabled, button[aria-disabled="true"]) { cursor: default; }
 
-.nav, .chat-toggle, .tab-new, .strip-tab, .rail-tab, .rail .new, .close, .bookmark,
+.nav, .chat-toggle, .close, .bookmark,
 .suggest-row, .suggest-remove, .zoom-panel button, .settings-nav button, .row button,
 .settings-body section > button, .history-row, .history-remove, .ntp-modes button,
 .ntp-search, .ntp-send, .surface-state-action {
@@ -1104,7 +987,7 @@ button {
 }
 
 .nav { flex: none; display: inline-grid; place-items: center; padding: 0; }
-.nav svg, .toolbar-icon, .close svg, .suggest-icon svg, .audio svg, .tab-new svg, .rail .new svg {
+.nav svg, .toolbar-icon, .close svg, .suggest-icon svg, .audio svg {
   display: block;
   flex: none;
   width: 16px;
@@ -1112,7 +995,7 @@ button {
 }
 
 .close svg, .audio svg { width: 14px; height: 14px; }
-.rail-tab .close, .strip-tab .close, .suggest-remove, .history-remove, .tab-new, .rail .new {
+.suggest-remove, .history-remove {
   display: grid;
   place-items: center;
   min-width: 24px;
@@ -1120,11 +1003,7 @@ button {
   padding: 0;
 }
 
-.strip-tab:focus-visible, .rail-tab:focus-visible, .bookmark:focus-visible,
-.strip-tab .close:focus-visible, .rail-tab .close:focus-visible { outline-offset: -2px; }
-.rail-tab:hover:not(.active) { background: var(--hover); }
-.strip-tab.active { box-shadow: inset 0 2px var(--accent-ink); }
-.strip-tab.drop-before { box-shadow: inset 2px 0 var(--accent-ink); }
+.bookmark:focus-visible { outline-offset: -2px; }
 
 .nav:not(:disabled):not([aria-disabled="true"]):hover, .settings-nav button:not(.on):hover,
 .suggest-remove:hover, .history-remove:hover, .ntp-search:not(:disabled):hover, .chat-toggle:hover {
@@ -1132,15 +1011,12 @@ button {
   color: var(--fg);
 }
 .nav:not(:disabled):not([aria-disabled="true"]):active, .chat-toggle:active,
-.tab-new:active, .bookmark:active, .ntp-search:not(:disabled):active { background: var(--pressed); }
+.bookmark:active, .ntp-search:not(:disabled):active { background: var(--pressed); }
 .nav.on, .nav.star.on, .suggest-row.on { color: var(--accent-ink); background: var(--accent-soft); }
-.rail .new.icon-only { margin-inline: 4px; }
 .strip-actions { flex: none; align-items: center; }
 .input:focus-visible { border-color: var(--accent-ink); outline: 2px solid var(--accent-ink); outline-offset: -2px; }
 .suggest-icon { flex: none; opacity: 1; color: var(--muted); }
-.site-panel { max-width: min(320px, 80vw); overflow-wrap: anywhere; }
-.site-panel button { min-height: 24px; }
-.suggestions, .site-panel, .zoom-panel, .findbar, .permission-pop {
+.suggestions, .zoom-panel, .findbar, .permission-pop {
   -webkit-app-region: no-drag;
   border: 1px solid var(--line);
   border-radius: 12px;

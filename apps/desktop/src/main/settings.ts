@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { safeStorage } from "electron";
-import type { AgentMode, ModelProviderSettings, SearchEngine, TabLayout } from "../shared/ipc";
+import type { AgentMode, ModelProviderSettings, SearchEngine, TabLayout, ThemePreference } from "../shared/ipc";
 
 export interface AppSettings {
   provider: ModelProviderSettings;
@@ -23,6 +23,7 @@ export interface AppSettings {
   showBookmarksBar: boolean;
   /** Tab strip placement: horizontal (Chrome-like, default) or the left vertical rail. */
   tabLayout: TabLayout;
+  theme: ThemePreference;
   /** Agent sidebar width in CSS pixels (matrix A1); the page area is laid out beside it. */
   panelWidth: number;
 }
@@ -38,8 +39,13 @@ export const DEFAULT_SETTINGS: AppSettings = {
   // Tabbit shows the bookmarks bar by default and the three-row header is the target UI shape.
   showBookmarksBar: true,
   tabLayout: "horizontal",
+  theme: "system",
   panelWidth: 360,
 };
+
+export function isThemePreference(value: unknown): value is ThemePreference {
+  return value === "system" || value === "light" || value === "dark";
+}
 
 /** Where this build keeps settings; passed in so this module stays testable. */
 export class SettingsStore {
@@ -53,6 +59,7 @@ export class SettingsStore {
       ...parsed,
       provider: { ...DEFAULT_SETTINGS.provider, ...(parsed.provider ?? {}) },
       blockedSites: parsed.blockedSites ?? [],
+      theme: isThemePreference(parsed.theme) ? parsed.theme : DEFAULT_SETTINGS.theme,
     };
   }
 

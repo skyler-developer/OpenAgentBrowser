@@ -1,122 +1,252 @@
-// Checks that 继续对话 in the history drawer replays the stored conversation into the agent panel.
-// Prerequisites: `pnpm build && pnpm dev` running, so the debug port file exists.
-//
-//   node packages/agent-core/verify/replay-check.mjs [debugPort]
+// End-to-end sidebar and history regression. Uses a disposable Electron profile and a local mock model.
+// Run from the repo root: pnpm build && node packages/agent-core/verify/replay-check.mjs
 
-import { existsSync, readFileSync } from "node:fs";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { createRequire } from "node:module";
-import { homedir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 
-const require = createRequire(import.meta.url);
-const pw = await import(createRequire(require.resolve("@oab/browser-adapter")).resolve("playwright"));
-const chromium = pw.chromium ?? pw.default.chromium;
+const here = fileURLToPath(import.meta.url);
+const desktop = new URL("../../../apps/desktop/", import.meta.url);
 
-const portFile = join(homedir(), "Library", "Application Support", "@oab", "desktop", "debug-port");
-const port = /^\d+$/.test(process.argv[2] ?? "") ? process.argv[2] : existsSync(portFile) ? readFileSync(portFile, "utf8").trim() : undefined;
-if (!port) throw new Error("usage: replay-check.mjs [debugPort] (or start the shell first)");
-
-const browser = await chromium.connectOverCDP({ endpointURL: `http://127.0.0.1:${port}` });
-const ctx = browser.contexts()[0];
-const ui = ctx.pages().find((p) => /localhost:517\d/.test(p.url()));
-if (!ui) throw new Error(`shell UI page not found; pages: ${ctx.pages().map((p) => p.url()).join(", ")}`);
-
-// Fresh renderer: HMR keeps stale component state that would hide the bug.
-await ui.reload();
-await ui.waitForTimeout(2000);
-
-const tasks = () => ui.evaluate(() => window.oab.history.list());
-if (!(await tasks()).some((task) => task.sessionFile)) {
-  await ui.fill(".agent-input input", "看看当前有哪些标签页。");
-  await ui.keyboard.press("Enter");
-  await ui.waitForFunction(() => document.querySelectorAll(".entry.result").length > 0, null, { timeout: 180_000 });
-  await ui.waitForTimeout(1500);
+if (process.versions.electron) {
+  // Set paths before loading the product entry point; never open the user's profile.
+  const { app } = await import("electron");
+  assert.ok(process.env.OAB_HISTORY_TEST_PROFILE);
+  app.setPath("userData", process.env.OAB_HISTORY_TEST_PROFILE);
+  await import(new URL("out/main/index.js", desktop));
+} else {
+  await verify();
 }
-// Prefer a task that actually has tool calls and messages, so the replay assertions are meaningful.
-const detail = await ui.evaluate(async () => {
-  const scored = [];
-  for (const task of (await window.oab.history.list()).filter((t) => t.sessionFile)) {
-    const detail = await window.oab.history.get(task.id);
-    const tools = detail.events.filter((e) => e.kind === "tool" && e.phase === "end").length;
-    const messages = detail.events.filter((e) => e.kind === "message").length;
-    if (tools > 0 && messages > 0) scored.push({ detail, score: tools * 2 + messages });
+
+async function verify() {
+  const require = createRequire(import.meta.url);
+  const desktopRequire = createRequire(new URL("package.json", desktop));
+  const electron = desktopRequire("electron");
+  const { chromium } = createRequire(require.resolve("@oab/browser-adapter"))("playwright");
+  const profile = mkdtempSync(join(tmpdir(), "oab-history-"));
+  const requests = [];
+  const slowResponse = Promise.withResolvers();
+  const slowRequest = Promise.withResolvers();
+  const server = createServer(async (req, res) => {
+    if (req.method === "GET") {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end("<!doctype html><title>Sidebar test page</title>");
+      return;
+    }
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const { messages } = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    const users = messages.filter((message) => message.role === "user").map(({ content }) =>
+      typeof content === "string" ? content : content.map((part) => part.text ?? "").join(""),
+    );
+    requests.push(users);
+    if (users.at(-1) === "Keep running until stopped") {
+      slowRequest.resolve();
+      await slowResponse.promise;
+      if (res.destroyed) return;
+    }
+    if (users.at(-1) === "Trigger a model error") {
+      res.writeHead(400, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: { message: "Mock model rejected the request" } }));
+      return;
+    }
+    const chunk = {
+      id: "mock-response",
+      object: "chat.completion.chunk",
+      created: 1,
+      model: "history-fixture",
+    };
+    const callTool = users.at(-1) === "First question" && messages.at(-1).role === "user";
+    const delta = callTool
+      ? { role: "assistant", tool_calls: [{ index: 0, id: "mock-tool", type: "function", function: { name: "list_tabs", arguments: "{}" } }] }
+      : { role: "assistant", content: `Mock reply ${requests.length}` };
+    res.writeHead(200, { "Content-Type": "text/event-stream" });
+    res.write(`data: ${JSON.stringify({ ...chunk, choices: [{ index: 0, delta }] })}\n\n`);
+    res.end(`data: ${JSON.stringify({ ...chunk, choices: [{ index: 0, delta: {}, finish_reason: callTool ? "tool_calls" : "stop" }], usage: { prompt_tokens: 12, completion_tokens: 4, total_tokens: 16 } })}\n\ndata: [DONE]\n\n`);
+  });
+
+  let child;
+  let exited;
+  try {
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    writeFileSync(join(profile, "settings.json"), JSON.stringify({
+      provider: { id: "history-mock", name: "History Mock", model: "history-fixture", baseUrl: `http://127.0.0.1:${server.address().port}/v1` },
+      workspaceDir: join(profile, "workspace"),
+    }));
+    // Two similar failures without a session must remain two independent history rows.
+    for (let i = 1; i <= 2; i++) {
+      const id = `standalone-${i}`;
+      const dir = join(profile, "tasks", id);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "task.json"), JSON.stringify({ id, startedAt: `2026-01-01T00:00:0${i}.000Z`, text: "Standalone failure", mode: "chat", outcome: "failed" }));
+      writeFileSync(join(dir, "task.jsonl"), `${JSON.stringify({ kind: "error", id: i, message: "No session was saved" })}\n`);
+    }
+
+    const env = { ...process.env, OAB_HISTORY_TEST_PROFILE: profile, DEEPSEEK_API_KEY: "test-key" };
+    delete env.ELECTRON_RUN_AS_NODE;
+    child = spawn(electron, [here], { env, stdio: "inherit" });
+    exited = once(child, "exit");
+    const portFile = join(profile, "debug-port");
+    const deadline = Date.now() + 15_000;
+    let endpointURL;
+    while (!endpointURL && Date.now() < deadline && child.exitCode === null) {
+      if (existsSync(portFile)) {
+        const url = `http://127.0.0.1:${readFileSync(portFile, "utf8")}`;
+        if (await fetch(`${url}/json/version`).then((response) => response.ok, () => false)) endpointURL = url;
+      }
+      if (!endpointURL) await delay(50);
+    }
+    assert.ok(endpointURL, "isolated shell did not expose its debug port");
+    const browser = await chromium.connectOverCDP({ endpointURL });
+    const context = browser.contexts()[0];
+    const ui = context.pages()[0] ?? await context.waitForEvent("page");
+    const composer = ui.getByRole("textbox", { name: "输入任务" });
+    const mode = ui.getByRole("combobox", { name: "权限模式" });
+    const sendButton = ui.getByRole("button", { name: "发送", exact: true });
+    const historyButton = ui.getByRole("button", { name: "历史会话", exact: true });
+    const historyRows = ui.locator(".history-item");
+    const userTexts = async () => (await ui.locator(".agent-log .entry.user").allTextContents()).map((text) => text.trim());
+    const list = () => ui.evaluate(() => window.oab.history.list());
+    const get = (id) => ui.evaluate((key) => window.oab.history.get(key), id);
+
+    async function send(text, outcome) {
+      const results = ui.locator(".agent-log .entry.result");
+      const before = await results.count();
+      await composer.fill(text);
+      await composer.press("Enter");
+      await ui.waitForFunction((count) => document.querySelectorAll(".agent-log .entry.result").length === count + 1, before);
+      assert.match(await results.last().textContent(), outcome === "failed" ? /失败/ : /完成/);
+      await ui.waitForFunction(() => !document.querySelector('button[aria-label="历史会话"]').disabled);
+    }
+
+    await composer.waitFor();
+    assert.equal(await sendButton.isDisabled(), true);
+    assert.equal(await ui.locator(".agent-page").count(), 0, "no page row on the blank new tab");
+    const fixtureUrl = `http://127.0.0.1:${server.address().port}/sidebar?detail=${"x".repeat(240)}`;
+    const fixtureTab = await ui.evaluate((url) => window.oab.tabs.create(url), fixtureUrl);
+    const pageTitle = ui.locator(".agent-page-title").filter({ hasText: /^Sidebar test page$/ });
+    await pageTitle.waitFor();
+    assert.equal(await ui.locator(".agent-page-url").textContent(), fixtureUrl);
+    assert.equal(await ui.locator(".agent-page").getByRole("button").count(), 0);
+    await ui.evaluate(() => window.oab.tabs.create());
+    await pageTitle.waitFor({ state: "detached" });
+    await ui.evaluate((id) => window.oab.tabs.activate(id), fixtureTab.id);
+    await pageTitle.waitFor();
+
+    assert.equal(await mode.inputValue(), "chat");
+    const messages = ui.locator(".agent-log .entry");
+    await mode.selectOption("local");
+    await ui.locator(".badge-local").waitFor();
+    assert.equal(await ui.evaluate(() => window.oab.agent.mode()), "local");
+    assert.equal(await messages.count(), 0, "switching to local mode leaves the conversation empty");
+    await mode.selectOption("chat");
+    await ui.locator(".badge-local").waitFor({ state: "detached" });
+    assert.equal(await ui.evaluate(() => window.oab.agent.mode()), "chat");
+    assert.equal(await messages.count(), 0, "switching back to chat mode leaves the conversation empty");
+
+    for (const [width, colorScheme] of [[280, "dark"], [560, "light"]]) {
+      await ui.emulateMedia({ colorScheme });
+      await ui.evaluate((next) => window.oab.shell.setPanelWidth(next), width);
+      await ui.waitForFunction((expected) => document.querySelector(".sidebar").clientWidth === expected - 1, width);
+      assert.equal(await ui.locator(".agent-input").evaluate((card) => card.scrollWidth <= card.clientWidth), true);
+      assert.equal(await ui.locator(".agent-page").evaluate((row) => row.scrollWidth <= row.clientWidth), true);
+    }
+    await ui.emulateMedia({ colorScheme: null });
+
+    await send("First question", "done");
+    await send("Trigger a model error", "failed");
+    await send("Third question", "done");
+    assert.deepEqual((await list()).map(({ title, turnCount }) => [title, turnCount]), [
+      ["First question", 3], ["Standalone failure", 1], ["Standalone failure", 1],
+    ]);
+    const [conversation, standalone] = await list();
+    const detail = await get(conversation.id);
+    assert.ok(detail.sessionFile);
+    assert.deepEqual(detail.turns.map(({ text, outcome }) => [text, outcome]), [
+      ["First question", "done"], ["Trigger a model error", "failed"], ["Third question", "done"],
+    ]);
+    assert.ok(detail.turns.every((turn) => turn.sessionFile === detail.sessionFile));
+    assert.deepEqual((await get(standalone.id)).turns.map((turn) => turn.id), [standalone.id]);
+    assert.equal(await get("unknown-conversation"), null);
+
+    // Reload so the displayed rounds can only come from the history API.
+    await ui.reload();
+    await historyButton.click();
+    await historyRows.first().waitFor();
+    assert.equal(await historyRows.count(), 3);
+    assert.match(await historyRows.first().textContent(), /3 轮/);
+    await historyRows.first().click();
+    await ui.locator(".history").waitFor({ state: "detached" });
+    assert.deepEqual(await userTexts(), detail.turns.map(({ text }) => text));
+    assert.match(await ui.locator(".entry.agent.error").textContent(), /Mock model rejected the request/);
+    assert.equal(await ui.locator(".entry.result").count(), 0);
+    await ui.waitForFunction(() => document.activeElement === document.querySelector(".agent-input textarea"));
+    await ui.locator(".agent-log .tool-group-head").first().click();
+    const toolRow = ui.locator(".agent-log .entry.tool").first();
+    await toolRow.locator(".tool-block").click();
+    assert.match(await toolRow.locator(".tool-detail").innerText(), /list_tabs[\s\S]*结果：/);
+
+    await send("Follow-up question", "done");
+    const resumed = await get(conversation.id);
+    assert.equal(resumed.sessionFile, detail.sessionFile);
+    assert.equal(resumed.turns.length, 4);
+    assert.ok(requests.at(-1).includes("First question"), "model receives earlier turns on resume");
+    assert.equal((await list())[0].id, conversation.id);
+
+    await historyButton.click();
+    await historyRows.filter({ hasText: "Standalone failure" }).first().click();
+    await ui.locator(".history").waitFor({ state: "detached" });
+    assert.deepEqual(await userTexts(), ["Standalone failure"]);
+    assert.match(await ui.locator(".entry.mode").last().textContent(), /新的提问会开启新对话/);
+    const requestCount = requests.length;
+    await composer.fill("Fresh question");
+    await composer.press("End");
+    await composer.press("Shift+Enter");
+    await composer.pressSequentially("Second line");
+    assert.equal(await composer.inputValue(), "Fresh question\nSecond line");
+    await composer.dispatchEvent("keydown", { key: "Enter", isComposing: true, bubbles: true });
+    assert.equal(await composer.inputValue(), "Fresh question\nSecond line", "IME confirmation leaves the draft intact");
+    assert.equal(requests.length, requestCount);
+    await composer.press("Enter");
+    const result = ui.locator(".agent-log .entry.result");
+    await result.waitFor();
+    assert.match(await result.textContent(), /完成/);
+    assert.deepEqual(requests.at(-1), ["Fresh question\nSecond line"]);
+    assert.equal(await ui.locator(".agent-log .entry.user").innerText(), "Fresh question\nSecond line");
+    assert.equal((await list()).length, 4);
+    assert.equal((await get(conversation.id)).turns.length, 4);
+
+    await composer.fill("Keep running until stopped");
+    await sendButton.click();
+    const stopButton = ui.getByRole("button", { name: "停止当前任务" });
+    await stopButton.waitFor();
+    await Promise.race([slowRequest.promise, delay(5_000, false, { ref: false }).then(() => assert.fail("mock model did not receive the slow request"))]);
+    assert.equal(await mode.isDisabled(), true);
+    const draft = "Draft\nSecond line\nThird line\nFourth line";
+    const shortHeight = (await composer.boundingBox()).height;
+    await composer.fill(draft);
+    assert.ok((await composer.boundingBox()).height > shortHeight);
+    await composer.press("Enter");
+    assert.equal(await composer.inputValue(), draft, "running tasks do not submit the draft");
+    await stopButton.click();
+    await stopButton.waitFor({ state: "detached" });
+    assert.equal(await composer.inputValue(), draft, "stopping preserves the draft");
+    await result.filter({ hasText: "已停止" }).waitFor();
+    await browser.close();
+    console.log("PASS: sidebar composer, stop and draft, page context, mode selector, grouped history, replay and session resume");
+  } finally {
+    slowResponse.resolve();
+    if (child && child.exitCode === null && child.signalCode === null) child.kill();
+    if (exited) await exited;
+    server.close();
+    rmSync(profile, { recursive: true, force: true });
   }
-  scored.sort((a, b) => b.score - a.score);
-  return scored[0]?.detail ?? null;
-});
-if (!detail) throw new Error("no stored task with tool calls and messages");
-const target = { id: detail.id, sessionFile: detail.sessionFile };
-console.log(`task ${target.id}: ${detail.events.length} events, outcome=${detail.outcome}, tools=${detail.events.filter((e) => e.kind === "tool" && e.phase === "end").length}`);
-
-// Picking a task is the only click: no 继续对话 button exists any more.
-if (await ui.$(".history-continue")) throw new Error("stale 继续对话 button still rendered");
-await ui.click('button[title="历史"]');
-await ui.waitForSelector(".history-item", { timeout: 5000 });
-await ui.screenshot({ path: "/tmp/oab-history-list.png" });
-await ui.click(`.history-item:nth-of-type(${(await tasks()).findIndex((task) => task.id === target.id) + 1})`);
-await ui.waitForTimeout(900);
-
-const counts = await ui.evaluate(() => {
-  const log = document.querySelector(".agent-log");
-  const q = (selector) => document.querySelectorAll(`.agent-log ${selector}`).length;
-  return {
-    user: q(".entry.user"),
-    agent: q(".entry.agent"),
-    tool: q(".entry.tool"),
-    mode: q(".entry.mode"),
-    result: q(".entry.result"),
-    groups: q(".tool-group"),
-    files: q(".file-card"),
-    // Rows squeezed below their content would paint over the next row (see the .agent class
-    // collision that collapsed every assistant message to zero height).
-    squeezed: [...document.querySelectorAll(".agent-log .entry")].filter((e) => e.scrollHeight - e.clientHeight > 4).length,
-    modeTexts: [...document.querySelectorAll(".agent-log .entry.mode")].map((e) => e.textContent.trim()),
-    userText: document.querySelector(".agent-log .entry.user")?.textContent.trim() ?? "",
-    horizontalOverflow: log.scrollWidth > log.clientWidth + 1,
-    drawerClosed: document.querySelector(".history") === null,
-    composerFocused: document.activeElement === document.querySelector(".agent-input input"),
-  };
-});
-
-const scroll = await ui.evaluate(() => {
-  const log = document.querySelector(".agent-log");
-  return { atBottom: log.scrollHeight - log.scrollTop - log.clientHeight < 8, scrollHeight: log.scrollHeight };
-});
-await ui.screenshot({ path: "/tmp/oab-replay-collapsed.png" });
-
-// Expand the first tool group to confirm the replayed rows still carry their details.
-let detailLength = 0;
-const head = await ui.$(".agent-log .tool-group-head");
-if (head) {
-  await head.click();
-  await ui.waitForTimeout(200);
-  detailLength = await ui.evaluate(() => Math.max(0, ...[...document.querySelectorAll(".agent-log .tool-detail")].map((e) => e.textContent.trim().length)));
 }
-
-await ui.screenshot({ path: "/tmp/oab-replay.png" });
-
-// The next prompt must continue the replayed session rather than starting a new one.
-const resultsBefore = counts.result;
-await ui.fill(".agent-input input", "只回复一个数字：1。不要调用任何工具。");
-await ui.keyboard.press("Enter");
-await ui.waitForFunction((n) => document.querySelectorAll(".agent-log .entry.result").length > n, resultsBefore, { timeout: 180_000 });
-const replied = await ui.evaluate(() => document.querySelectorAll(".agent-log .entry.result").length);
-console.log(JSON.stringify({ ...counts, scroll, detailLength, resultsAfterFollowUp: replied }, null, 2));
-
-const ok =
-  counts.user === 1 &&
-  counts.agent > 0 &&
-  counts.mode === 1 &&
-  // A replayed history ends on the conversation: no closing result row, no 「已进入该会话」 note.
-  counts.result === 0 &&
-  !counts.modeTexts.some((text) => text.includes("已进入该会话")) &&
-  counts.userText === detail.text &&
-  counts.squeezed === 0 &&
-  !counts.horizontalOverflow &&
-  counts.drawerClosed &&
-  counts.composerFocused &&
-  detailLength > 0 &&
-  scroll.atBottom &&
-  replied > resultsBefore;
-console.log(ok ? "PASS" : "FAIL");
-process.exit(ok ? 0 : 1);

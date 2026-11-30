@@ -24,22 +24,23 @@ if (!ui) throw new Error(`shell UI page not found; pages: ${ctx.pages().map((p) 
 await ui.reload();
 await ui.waitForTimeout(2000);
 
-// Rank stored tasks by how much visible text their messages carry, then open them until one
+// Rank stored conversations by how much visible text their messages carry, then open them until one
 // overflows the log: only an overflowing log has edges to overscroll.
 const candidates = await ui.evaluate(async () => {
   const scored = [];
-  for (const task of (await window.oab.history.list()).filter((t) => t.sessionFile)) {
-    const detail = await window.oab.history.get(task.id);
-    const text = detail.events.reduce((sum, event) => sum + (event.kind === "message" ? event.text.length : 0), 0);
-    scored.push({ id: task.id, text });
+  for (const conversation of await window.oab.history.list()) {
+    const detail = await window.oab.history.get(conversation.id);
+    if (!detail?.sessionFile) continue;
+    const text = detail.turns.flatMap((turn) => turn.events).reduce((sum, event) => sum + (event.kind === "message" ? event.text.length : 0), 0);
+    scored.push({ id: conversation.id, text });
   }
   return scored.sort((a, b) => b.text - a.text).slice(0, 8);
 });
 const list = await ui.evaluate(() => window.oab.history.list());
 for (const candidate of candidates) {
-  await ui.click('button[title="历史"]');
+  await ui.getByRole("button", { name: "历史会话", exact: true }).click();
   await ui.waitForSelector(".history-item", { timeout: 5000 });
-  await ui.click(`.history-item:nth-of-type(${list.findIndex((task) => task.id === candidate.id) + 1})`);
+  await ui.locator(".history-item").nth(list.findIndex((conversation) => conversation.id === candidate.id)).click();
   await ui.waitForTimeout(900);
   const overflows = await ui.evaluate(() => {
     const node = document.querySelector(".agent-log");

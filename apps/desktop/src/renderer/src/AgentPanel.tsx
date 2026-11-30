@@ -1,5 +1,5 @@
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
-import type { AgentEvent, AgentMode, AgentState, TabSummary } from "../../shared/ipc";
+import type { AgentEvent, AgentMode, AgentState, ConversationDetail, TabSummary } from "../../shared/ipc";
 import { Markdown } from "./Markdown";
 
 interface Entry {
@@ -20,23 +20,31 @@ interface Entry {
   startedAt?: number;
 }
 
-/** A stored task, replayed into the panel when the user picks it in the history drawer.
- * `sessionFile` is absent for tasks recorded before the agent wrote a session. */
-export interface ReplayTask {
-  sessionFile?: string;
-  prompt: string;
-  mode: AgentMode;
-  outcome?: "done" | "cancelled" | "failed";
-  startedAt: string;
-  events: AgentEvent[];
-}
-
 export interface AgentPanelHandle {
-  /** Enters a stored conversation: replays it into the log and continues the same session on the next prompt. */
-  continueConversation(task: ReplayTask): void;
+  /** Enter a stored conversation and resume its session on the next prompt. */
+  continueConversation(conversation: ConversationDetail): void;
 }
 
 const MODE_LABEL: Record<AgentMode, string> = { chat: "对话", local: "本机" };
+
+const ICON_PATH = {
+  new: "M12 5v14M5 12h14",
+  history: "M3 12a9 9 0 1 0 2.6-6.4L3 8m0-4v4h4m5 0v4l3 2",
+  search: "M16 16l4 4M18 11a7 7 0 1 1-14 0 7 7 0 0 1 14 0Z",
+  page: "M4 5h16v14H4zM4 9h16",
+  chat: "M6 5h12a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-7l-5 4v-4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Z",
+  local: "M3 5h18v12H3zM8 21h8m-4-4v4",
+  down: "m6 9 6 6 6-6",
+  send: "M12 19V5m-5 5 5-5 5 5",
+} as const;
+
+function PanelIcon({ name }: { name: keyof typeof ICON_PATH | "stop" }) {
+  return (
+    <svg className="panel-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      {name === "stop" ? <rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none" /> : <path d={ICON_PATH[name]} />}
+    </svg>
+  );
+}
 
 const OUTCOME_LABEL = { done: "完成", cancelled: "已停止", failed: "失败" } as const;
 
@@ -132,44 +140,44 @@ function entriesFor(event: AgentEvent, key: { current: number }, task: TaskCount
   }
 }
 
-/** Rebuilds panel entries from a stored task: prompt, mode line, tool rows and messages.
- * Tool start events are skipped because the end event carries the duration and output.
- * Closing rows (`done`/`cancelled`) are skipped too: the mode line already states the outcome,
- * and a replayed history should end on the conversation itself, not on task bookkeeping. */
-function replayEntries(task: ReplayTask): { entries: Entry[]; usage: { input: number; output: number } } {
+/** Replay retained turns in order. Each turn already shows its outcome, so omit closing result rows. */
+function replayEntries(conversation: ConversationDetail) {
   const key = { current: 0 };
-  const counters: TaskCounters = { startedAt: 0, tools: 0, files: 0 };
   const usage = { input: 0, output: 0 };
-  // Tool inputs only exist on start events; pair them by callId so replayed rows still expand to content.
-  const inputs = new Map(task.events.flatMap((event) => (event.kind === "tool" && event.phase === "start" ? [[event.callId, event.input] as const] : [])));
-  const entries: Entry[] = [
-    { key: ++key.current, kind: "user", text: task.prompt },
-    {
-      key: ++key.current,
-      kind: "mode",
-      text: `${MODE_LABEL[task.mode]} · ${task.outcome ? OUTCOME_LABEL[task.outcome] : "未完成"} · ${new Date(task.startedAt).toLocaleString()}`,
-    },
-  ];
-  for (const event of task.events) {
-    if (event.kind === "usage") {
-      usage.input += event.input;
-      usage.output += event.output;
-      continue;
+  const entries: Entry[] = [];
+  for (const turn of conversation.turns) {
+    const counters: TaskCounters = { startedAt: 0, tools: 0, files: 0 };
+    const inputs = new Map<string, string | undefined>();
+    entries.push(
+      { key: ++key.current, kind: "user", text: turn.text },
+      {
+        key: ++key.current,
+        kind: "mode",
+        text: `${MODE_LABEL[turn.mode]} · ${turn.outcome ? OUTCOME_LABEL[turn.outcome] : "未完成"} · ${new Date(turn.startedAt).toLocaleString()}`,
+      },
+    );
+    for (const event of turn.events) {
+      if (event.kind === "usage") {
+        usage.input += event.input;
+        usage.output += event.output;
+        continue;
+      }
+      if (event.kind === "session" || event.kind === "done" || event.kind === "cancelled") continue;
+      if (event.kind === "tool") {
+        if (event.phase === "start") {
+          inputs.set(event.callId, event.input);
+        } else {
+          entries.push(...entriesFor(event, key, counters).map((entry) => ({ ...entry, input: inputs.get(event.callId) })));
+        }
+        continue;
+      }
+      entries.push(...entriesFor(event, key, counters).filter((entry) => entry.kind !== "result"));
     }
-    if (event.kind === "session" || event.kind === "done" || event.kind === "cancelled") continue;
-    if (event.kind === "tool") {
-      if (event.phase === "start") continue;
-      const input = inputs.get(event.callId);
-      entries.push(...entriesFor(event, key, counters).map((entry) => (input === undefined ? entry : { ...entry, input })));
-      continue;
-    }
-    entries.push(...entriesFor(event, key, counters));
   }
-  // A task without a session cannot be resumed, so the next prompt starts fresh; say so once.
-  if (!task.sessionFile) {
+  if (!conversation.sessionFile) {
     entries.push({ key: ++key.current, kind: "mode", text: "该任务没有保存会话记录，新的提问会开启新对话。" });
   }
-  return { entries, usage };
+  return { entries, usage, lastKey: key.current };
 }
 
 type Block = { kind: "single"; entry: Entry } | { kind: "tools"; key: number; entries: Entry[] };
@@ -200,9 +208,7 @@ function fileBadge(name: string): string {
   return ext ? ext.toUpperCase().slice(0, 4) : "文件";
 }
 
-// The agent sidebar (panel UI v1): Chrome-calibre spacing scale, markdown for both sides of the
-// conversation, aggregated step blocks, a two-row composer/status bar, and a log that stops
-// auto-scrolling once the reader scrolls up.
+// The sidebar follows the conversation tail only while the reader is at the bottom.
 export const AgentPanel = forwardRef<
   AgentPanelHandle,
   { activeTab?: TabSummary; model: string; onOpenHistory: () => void; onPromptSent: () => void }
@@ -223,9 +229,9 @@ export const AgentPanel = forwardRef<
   const listRef = useRef<HTMLDivElement>(null);
   const atBottomRef = useRef(true);
   const task = useRef<TaskCounters>({ startedAt: 0, tools: 0, files: 0 });
-  /** Set when the user chose "continue conversation" in the history: the next prompt resumes it. */
-  const resumeRef = useRef<string | undefined>(undefined);
-  const composerRef = useRef<HTMLInputElement>(null);
+  /** The next prompt resumes the selected file, or starts fresh if it was never saved. */
+  const resumeRef = useRef<string | null | undefined>(undefined);
+  const composerRef = useRef<HTMLTextAreaElement>(null);
   // Replays ask for the composer in an effect: the drawer that triggered them unmounts in the same
   // commit and would otherwise take focus back as it goes away.
   const [focusSeq, setFocusSeq] = useState(0);
@@ -239,17 +245,19 @@ export const AgentPanel = forwardRef<
   }, [focusSeq]);
 
   useImperativeHandle(ref, () => ({
-    continueConversation(task) {
-      resumeRef.current = task.sessionFile;
-      const replayed = replayEntries(task);
-      // Keys continue after the replay so later live events never collide with replayed rows.
-      key.current = replayed.entries.reduce((max, entry) => Math.max(max, entry.key), 0);
+    continueConversation(conversation) {
+      resumeRef.current = conversation.sessionFile ?? null;
+      const replayed = replayEntries(conversation);
+      key.current = replayed.lastKey;
+      pendingStarts.current.clear();
       setEntries(replayed.entries);
       setUsage(replayed.usage);
       setExpanded(new Set());
       setGroupOverrides(new Map());
+      setSearchOpen(false);
+      setQuery("");
       atBottomRef.current = true;
-      // Land in the conversation ready to type, since picking a task already means "进入这个会话".
+      setAtBottom(true);
       setFocusSeq((seq) => seq + 1);
     },
   }));
@@ -303,6 +311,17 @@ export const AgentPanel = forwardRef<
     return () => cancelAnimationFrame(frame);
   }, [entries]);
 
+  useEffect(() => {
+    const log = listRef.current;
+    if (!log) return;
+    // A growing draft changes the log viewport without adding any messages.
+    const observer = new ResizeObserver(() => {
+      if (atBottomRef.current) log.scrollTop = log.scrollHeight;
+    });
+    observer.observe(log);
+    return () => observer.disconnect();
+  }, []);
+
   const onScroll = () => {
     const element = listRef.current;
     if (!element) return;
@@ -326,14 +345,6 @@ export const AgentPanel = forwardRef<
   const switchMode = async (next: AgentMode) => {
     if (next === mode || running) return;
     await window.oab.agent.setMode(next);
-    setEntries((current) => [
-      ...current,
-      {
-        key: ++key.current,
-        kind: "mode",
-        text: next === "local" ? "已切换到本机模式：Agent 可以操作浏览器、读写文件、执行命令（终点动作仍由你完成）" : "已切换到对话模式：Agent 只能读取和浏览",
-      },
-    ]);
   };
 
   const newConversation = async () => {
@@ -349,14 +360,18 @@ export const AgentPanel = forwardRef<
   const submit = () => {
     const text = input.trim();
     if (!text || running) return;
-    setEntries((current) => [...current, { key: ++key.current, kind: "user", text }]);
+    const resume = resumeRef.current;
+    resumeRef.current = undefined;
+    const userEntry: Entry = { key: ++key.current, kind: "user", text };
+    setEntries((current) => resume === null ? [userEntry] : [...current, userEntry]);
+    if (resume === null) setUsage({ input: 0, output: 0 });
     setInput("");
     task.current = { startedAt: Date.now(), tools: 0, files: 0 };
     atBottomRef.current = true;
+    setAtBottom(true);
     // The history drawer covers the panel; it must not hide the running task or its Stop button.
     onPromptSent();
-    void window.oab.agent.prompt(text, resumeRef.current);
-    resumeRef.current = undefined;
+    void window.oab.agent.prompt(text, resume);
   };
 
   const toggleExpanded = (entryKey: number) => {
@@ -368,7 +383,8 @@ export const AgentPanel = forwardRef<
     });
   };
 
-  const statusText = state === "stopped" ? "未开始" : running ? "执行中" : activeTab ? `当前页 · ${activeTab.title || activeTab.url}` : "就绪";
+  const page = activeTab?.url && activeTab.url !== "about:blank" ? activeTab : undefined;
+  const pageTitle = page?.title || page?.url;
 
   const renderEntry = (entry: Entry) => {
     switch (entry.kind) {
@@ -424,19 +440,18 @@ export const AgentPanel = forwardRef<
   return (
     <div className={`agent-panel ${mode === "local" ? "local" : ""}`}>
       <div className="agent-head">
-        <span className={`status ${state}`} title={statusText}>
-          {statusText}
-        </span>
+        <span className="agent-heading">Chat</span>
         {mode === "local" ? <span className="badge-local">本机</span> : null}
+        <span className="agent-status" role="status">{running ? "执行中" : ""}</span>
         <span className="head-actions">
-          <button className={`nav ${searchOpen ? "on" : ""}`} title="搜索对话" aria-label="搜索对话" aria-pressed={searchOpen} onClick={() => setSearchOpen((open) => !open)}>
-            ⌕
-          </button>
           <button className="nav" title="新对话" aria-label="新对话" onClick={() => void newConversation()} disabled={running}>
-            +
+            <PanelIcon name="new" />
           </button>
-          <button className="nav" title="历史" aria-label="历史任务" onClick={onOpenHistory}>
-            ☰
+          <button className="nav" title="历史会话" aria-label="历史会话" onClick={onOpenHistory} disabled={running}>
+            <PanelIcon name="history" />
+          </button>
+          <button className={`nav ${searchOpen ? "on" : ""}`} title="搜索对话" aria-label="搜索对话" aria-pressed={searchOpen} onClick={() => setSearchOpen((open) => !open)}>
+            <PanelIcon name="search" />
           </button>
         </span>
       </div>
@@ -461,6 +476,7 @@ export const AgentPanel = forwardRef<
           </span>
         </div>
       ) : null}
+      <div className="agent-thread">
         <div className="agent-log" role="log" aria-live="polite" aria-relevant="additions" aria-busy={running} ref={listRef} onScroll={onScroll}>
           {entries.length === 0 ? (
             <div className="agent-empty">
@@ -499,9 +515,7 @@ export const AgentPanel = forwardRef<
                   <span className={`dot ${groupRunning ? "spin" : "done"}`} aria-hidden />
                   <span className="tool-group-title">执行步骤 · {block.entries.length} 步</span>
                   <span className="tool-group-meta">{meta}</span>
-                  <span className="caret" aria-hidden>
-                    {open ? "▾" : "▸"}
-                  </span>
+                  <span className="caret" aria-hidden><PanelIcon name="down" /></span>
                 </button>
                 <div className="tool-group-body">
                   {block.entries.map((entry) => (
@@ -510,9 +524,7 @@ export const AgentPanel = forwardRef<
                         <span className={`dot ${entry.running ? "spin" : entry.error ? "fail" : "done"}`} aria-hidden />
                         <span className="tool-text">{entry.running ? `${entry.text} · ${((now - (entry.startedAt ?? now)) / 1000).toFixed(1)}s` : entry.text}</span>
                         <span className="tool-chip">{entry.tool}</span>
-                        <span className="caret" aria-hidden>
-                          {expanded.has(entry.key) ? "▾" : "▸"}
-                        </span>
+                        <span className="caret" aria-hidden><PanelIcon name="down" /></span>
                       </button>
                       <pre className="tool-detail" aria-label="工具参数与结果" tabIndex={0}>
                         {toolDetail(entry.tool, entry.input, entry.output)}
@@ -525,50 +537,65 @@ export const AgentPanel = forwardRef<
           })}
           {/* Scrollable blank tail: reaching the true end is visually obvious. */}
           {entries.length > 0 ? <div className="agent-tail" aria-hidden /> : null}
-      </div>
-      {!atBottom && entries.length > 0 ? (
-        <button className="jump-bottom" aria-label="回到底部" onClick={jumpToBottom}>
-          回到底部
-        </button>
-      ) : null}
-      <div className="agent-input">
-        <input
-          ref={composerRef}
-          value={input}
-          onChange={(event) => setInput(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") submit();
-          }}
-          placeholder={running ? "执行中…可先写下来" : "输入任务，让 Agent 去做"}
-          aria-label="输入任务"
-        />
-        {running ? (
-          <button className="stop" title="停止当前任务" onClick={() => void window.oab.agent.cancel()}>
-            停止
-          </button>
-        ) : (
-          <button className="send" title="发送（Enter）" onClick={submit} disabled={!input.trim()}>
-            发送
-          </button>
-        )}
-      </div>
-      <div className="agent-bar">
-        <div className="mode-switch" role="group" aria-label="权限模式" title={running ? "任务运行中不能切换模式" : "模式在下发任务时生效"}>
-          {(["chat", "local"] as const).map((value) => (
-            <button key={value} className={mode === value ? "on" : ""} aria-pressed={mode === value} disabled={running} onClick={() => void switchMode(value)}>
-              {MODE_LABEL[value]}
-            </button>
-          ))}
         </div>
-        <div className="agent-foot">
-          <span className="agent-model" title="当前模型（设置页可改）">
-            {model || "未配置模型"}
-          </span>
-          {usage.input + usage.output > 0 ? (
-            <span className="agent-tokens" title="本对话累计 token">
-              {formatTokens(usage.input)} in / {formatTokens(usage.output)} out
-            </span>
-          ) : null}
+        {!atBottom && entries.length > 0 ? (
+          <button className="jump-bottom" aria-label="回到底部" onClick={jumpToBottom}>
+            回到底部
+          </button>
+        ) : null}
+      </div>
+      <div className="agent-composer">
+        {page && pageTitle ? (
+          <div className="agent-page" title={page.title && page.title !== page.url ? `${pageTitle}\n${page.url}` : page.url}>
+            <PanelIcon name="page" />
+            <span className="agent-page-label">当前页</span>
+            <span className="agent-page-title">{pageTitle}</span>
+            {page.url !== pageTitle ? <span className="agent-page-url">{page.url}</span> : null}
+          </div>
+        ) : null}
+        <div className="agent-input">
+          <textarea
+            ref={composerRef}
+            rows={2}
+            value={input}
+            onChange={(event) => setInput(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
+              event.preventDefault();
+              if (!event.repeat) submit();
+            }}
+            placeholder={running ? "执行中…可先写下来" : "输入任务，或问问当前页面"}
+            aria-label="输入任务"
+            spellCheck={false}
+          />
+          <div className="agent-bar">
+            <label className="mode-switch">
+              <PanelIcon name={mode} />
+              <select value={mode} disabled={running} aria-label="权限模式" title={running ? "任务运行中不能切换模式" : "模式在下发任务时生效"} onChange={(event) => void switchMode(event.target.value === "local" ? "local" : "chat")}>
+                {Object.entries(MODE_LABEL).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+              </select>
+              <PanelIcon name="down" />
+            </label>
+            <div className="agent-foot">
+              <span className="agent-model" title={model ? `${model}（设置页可改）` : "未配置模型"}>
+                {model || "未配置模型"}
+              </span>
+              {usage.input + usage.output > 0 ? (
+                <span className="agent-tokens" title="本对话累计 token">
+                  {formatTokens(usage.input)} in / {formatTokens(usage.output)} out
+                </span>
+              ) : null}
+            </div>
+            {running ? (
+              <button className="stop" title="停止当前任务" aria-label="停止当前任务" onClick={() => void window.oab.agent.cancel()}>
+                <PanelIcon name="stop" />
+              </button>
+            ) : (
+              <button className="send" title="发送（Enter）" aria-label="发送" onClick={submit} disabled={!input.trim()}>
+                <PanelIcon name="send" />
+              </button>
+            )}
+          </div>
         </div>
       </div>
     </div>

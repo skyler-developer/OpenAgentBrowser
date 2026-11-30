@@ -69,9 +69,10 @@ export class AgentProcess {
     return this.starting;
   }
 
-  async prompt(text: string, resume?: string): Promise<void> {
+  async prompt(text: string, resume?: string | null): Promise<void> {
     await this.start();
     if (!this.port) return;
+    if (resume === null) this.reset();
     this.pushTabs();
     const task = this.options.tasks.begin({ text, mode: this.mode });
     this.taskId = task.id;

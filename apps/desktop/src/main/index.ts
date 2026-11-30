@@ -549,7 +549,7 @@ export class ShellApp {
     ipcMain.handle(IPC.AGENT_SET_MODE, perWindow((s, mode) => s.agent.setMode(mode as AgentMode)));
     ipcMain.handle(IPC.AGENT_RESET, perWindow((s) => s.agent.reset()));
     ipcMain.handle(IPC.AGENT_PROMPT, (event, text, resume) => {
-      const resumeFile = typeof resume === "string" ? resume : undefined;
+      const resumeFile = typeof resume === "string" || resume === null ? resume : undefined;
       return this.shellFor(event.sender.id).agent.prompt(String(text), resumeFile);
     });
     ipcMain.handle(IPC.AGENT_CANCEL, perWindow((s) => s.agent.cancel()));
@@ -565,8 +565,8 @@ export class ShellApp {
       await this.openWindow({ partition: `oab-temp-${Date.now().toString(36)}` });
     });
 
-    ipcMain.handle(IPC.HISTORY_LIST, () => this.tasks.list());
-    ipcMain.handle(IPC.HISTORY_GET, (_e, id: string) => this.tasks.read(String(id)));
+    ipcMain.handle(IPC.HISTORY_LIST, () => this.tasks.listConversations());
+    ipcMain.handle(IPC.HISTORY_GET, (_e, id: string) => this.tasks.readConversation(id));
 
     ipcMain.handle(IPC.SETTINGS_GET, () => this.settingsView());
     ipcMain.handle(IPC.SETTINGS_SAVE, async (_e, next: Omit<AppSettingsView, "hasApiKey" | "keyStorageAvailable">) => {

@@ -4,24 +4,7 @@
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync, appendFileSync } from "node:fs";
 import { join } from "node:path";
-import type { AgentEvent, AgentMode } from "@oab/agent-core";
-
-export type TaskOutcome = "done" | "cancelled" | "failed";
-
-export interface TaskMeta {
-  id: string;
-  startedAt: string;
-  text: string;
-  mode: AgentMode;
-  outcome?: TaskOutcome;
-  endedAt?: string;
-  /** Conversation file the task ran in; lets the user continue the conversation later. */
-  sessionFile?: string;
-}
-
-export interface TaskDetail extends TaskMeta {
-  events: AgentEvent[];
-}
+import type { AgentEvent, AgentMode, ConversationDetail, ConversationSummary, TaskMeta, TaskOutcome } from "../shared/ipc";
 
 /** New tasks are kept, oldest removed beyond this count. */
 export const MAX_TASKS = 500;
@@ -64,28 +47,55 @@ export class TaskStore {
     this.prune();
   }
 
-  list(): TaskMeta[] {
+  /** Most recently active conversations first. Tasks without a session remain independent. */
+  listConversations(): ConversationSummary[] {
+    const conversations = new Map<string, ConversationSummary>();
+    for (const task of this.list()) {
+      const key = task.sessionFile ? `session:${task.sessionFile}` : `task:${task.id}`;
+      const existing = conversations.get(key);
+      if (existing) {
+        // The oldest retained turn supplies the title and ID; the newest supplies status and ordering.
+        existing.id = task.id;
+        existing.title = task.text;
+        existing.turnCount += 1;
+      } else {
+        conversations.set(key, {
+          id: task.id,
+          title: task.text,
+          updatedAt: task.startedAt,
+          turnCount: 1,
+          latestOutcome: task.outcome,
+        });
+      }
+    }
+    return [...conversations.values()];
+  }
+
+  readConversation(id: string): ConversationDetail | null {
+    const tasks = this.list();
+    const selected = tasks.find((task) => task.id === id);
+    if (!selected) return null;
+    const sessionFile = selected.sessionFile || undefined;
+    const turns = sessionFile ? tasks.filter((task) => task.sessionFile === sessionFile).reverse() : [selected];
+    return { sessionFile, turns: turns.map((task) => ({ ...task, events: this.readEvents(task.id) })) };
+  }
+
+  private list(): TaskMeta[] {
     const root = join(this.userData, "tasks");
     if (!existsSync(root)) return [];
     return readdirSync(root)
       .filter((name) => existsSync(join(root, name, "task.json")))
       .map((name) => JSON.parse(readFileSync(join(root, name, "task.json"), "utf8")) as TaskMeta)
-      .sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+      .sort((a, b) => b.startedAt.localeCompare(a.startedAt) || b.id.localeCompare(a.id));
   }
 
-  read(id: string): TaskDetail | null {
-    const dir = this.dir(id);
-    const metaFile = join(dir, "task.json");
-    if (!existsSync(metaFile)) return null;
-    const meta = JSON.parse(readFileSync(metaFile, "utf8")) as TaskMeta;
-    const log = join(dir, "task.jsonl");
-    const events = existsSync(log)
-      ? readFileSync(log, "utf8")
-          .split("\n")
-          .filter(Boolean)
-          .map((line) => (JSON.parse(line) as { at: string } & AgentEvent))
-      : [];
-    return { ...meta, events };
+  private readEvents(id: string): AgentEvent[] {
+    const log = join(this.dir(id), "task.jsonl");
+    if (!existsSync(log)) return [];
+    return readFileSync(log, "utf8")
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as AgentEvent);
   }
 
   prune(): void {

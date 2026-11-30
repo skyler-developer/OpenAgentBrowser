@@ -165,8 +165,8 @@ export interface AgentApi {
   state(): Promise<AgentState>;
   mode(): Promise<AgentMode>;
   setMode(mode: AgentMode): Promise<void>;
-  /** Sends a task. With `resume`, continues the conversation stored in that session file. */
-  prompt(text: string, resume?: string): Promise<void>;
+  /** Resumes the supplied session, starts fresh for null, or keeps the active session if omitted. */
+  prompt(text: string, resume?: string | null): Promise<void>;
   /** Starts a fresh conversation; the next prompt does not see earlier messages. */
   reset(): Promise<void>;
   cancel(): Promise<void>;
@@ -186,6 +186,7 @@ export interface TaskMeta {
   mode: AgentMode;
   outcome?: TaskOutcome;
   endedAt?: string;
+  /** Conversation file the task ran in, if one was recorded. */
   sessionFile?: string;
 }
 
@@ -193,9 +194,24 @@ export interface TaskDetail extends TaskMeta {
   events: AgentEvent[];
 }
 
+export interface ConversationSummary {
+  /** ID of the oldest retained task in this conversation. */
+  id: string;
+  title: string;
+  updatedAt: string;
+  turnCount: number;
+  latestOutcome?: TaskOutcome;
+}
+
+export interface ConversationDetail {
+  sessionFile?: string;
+  /** Retained turns, oldest first. */
+  turns: TaskDetail[];
+}
+
 export interface HistoryApi {
-  list(): Promise<TaskMeta[]>;
-  get(id: string): Promise<TaskDetail | null>;
+  list(): Promise<ConversationSummary[]>;
+  get(id: string): Promise<ConversationDetail | null>;
 }
 
 /** Settings as the page sees them; the key is handled separately and never sent back in full. */

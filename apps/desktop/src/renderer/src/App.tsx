@@ -223,19 +223,9 @@ export function App() {
             {overlay === "taskHistory" ? (
               <HistoryDrawer
                 onClose={() => setOverlay("none")}
-                onOpenTask={(task) => {
-                  void window.oab.history.get(task.id).then((detail) => {
-                    if (!detail) return;
-                    panel.current?.continueConversation({
-                      sessionFile: detail.sessionFile,
-                      prompt: detail.text,
-                      mode: detail.mode,
-                      outcome: detail.outcome,
-                      startedAt: detail.startedAt,
-                      events: detail.events,
-                    });
-                    setOverlay("none");
-                  });
+                onOpenConversation={(conversation) => {
+                  panel.current?.continueConversation(conversation);
+                  setOverlay("none");
                 }}
               />
             ) : null}

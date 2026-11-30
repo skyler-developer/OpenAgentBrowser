@@ -140,7 +140,6 @@ async function run(port: PortLike, debuggingPort: number, initialSettings: Agent
     });
     const entry = { session, sessionFile };
     conversations.set(mode, entry);
-    event({ kind: "session", sessionFile, mode });
     return entry;
   }
 
@@ -175,6 +174,8 @@ async function run(port: PortLike, debuggingPort: number, initialSettings: Agent
         try {
           // Resuming is explicit per prompt: a resumed conversation becomes the current one for its mode.
           const { session, sessionFile } = await openConversation(msg.mode, msg.resume);
+          // Associate every turn before execution, even when reusing an open session and the prompt fails.
+          if (sessionFile) event({ kind: "session", sessionFile, mode: msg.mode });
           const promptText = msg.resume ? `${msg.text}\n\n(Note: this continues an earlier conversation. Page state may have changed; call list_tabs before acting on a tab.)` : msg.text;
           await session.prompt(promptText);
           // pi resolves prompt() even when the model call failed; surface that instead of an empty "done".

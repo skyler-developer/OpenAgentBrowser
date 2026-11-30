@@ -1,6 +1,5 @@
 import { useState } from "react";
-import type { ProductTabs, ProductUiRegions } from "../../product-plugin-host/contracts";
-import "./tab-rail.css";
+import type { ProductTabs, ProductUiRegions } from "@oab/plugin-sdk";
 
 // The vertical tab rail (matrix C1): favicon (spinner while loading), audio indicator,
 // pinned tabs as a top block, right-click for Chrome's native tab menu, middle-click to close,
@@ -11,7 +10,7 @@ export function TabRail({ tabs, collapsed }: ProductUiRegions["window.verticalTa
   const clearDrag = () => { setDragId(null); setDropTarget(null); };
 
   return (
-    <nav className="rail" data-collapsed={collapsed || undefined} aria-label="标签页侧栏">
+    <nav className="rail" data-oab-tab-view data-collapsed={collapsed || undefined} aria-label="标签页侧栏">
       <div className="rail-scroll" role="tablist" aria-label="标签页" aria-orientation="vertical">
         {tabs.items.map((tab, index) => {
           return <div

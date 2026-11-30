@@ -18,6 +18,10 @@
   },
   "dependencies": {
     "@oab/agent-core": "workspace:*",
+    "@oab/plugin-sdk": "workspace:^",
+    "@oab/plugin-tab-groups": "workspace:^",
+    "@oab/plugin-top-tabs": "workspace:^",
+    "@oab/plugin-vertical-tabs": "workspace:^",
     "quickjs-wasi": "3.6.2",
     "react": "19.3.1",
     "react-dom": "19.3.1",

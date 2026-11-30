@@ -14,8 +14,18 @@ export default tseslint.config(
   { ignores: ["**/node_modules/**", "**/dist/**", "**/out/**", "**/verify/**"] },
   tseslint.configs.recommended,
   {
-    files: ["apps/desktop/src/renderer/**/*.{ts,tsx}"],
+    files: ["apps/desktop/src/renderer/**/*.{ts,tsx}", "packages/plugin-*/src/**/*.{ts,tsx}"],
     extends: [reactHooks.configs.flat.recommended],
+  },
+  {
+    files: ["packages/plugin-*/src/**/*.{ts,tsx,js,mjs}"],
+    rules: {
+      "no-restricted-imports": ["error", { patterns: [{
+        group: ["@oab/desktop", "@oab/desktop/**", "**/apps/desktop/**", "electron", "electron/**"],
+        message: "Product plugins depend on the public SDK, not the desktop implementation.",
+        ...NEVER,
+      }] }],
+    },
   },
   {
     files: ["packages/agent-core/**/*.{ts,tsx,js,mjs}"],

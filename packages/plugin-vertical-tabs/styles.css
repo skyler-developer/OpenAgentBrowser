@@ -1,9 +1,11 @@
+@import "@oab/plugin-sdk/theme.css";
+
 .rail {
   display: flex;
   flex-direction: column;
   height: 100%;
-  border-right: 1px solid var(--line);
-  background: var(--chrome);
+  border-right: 1px solid var(--tab-line);
+  background: var(--tab-chrome);
 }
 
 .rail-scroll {
@@ -27,10 +29,10 @@
   user-select: none;
 }
 
-.rail-tab.active { background: var(--panel); }
+.rail-tab.active { background: var(--tab-panel); }
 .rail-tab.pinned { padding: 0 13px; }
-.rail-tab.drop-before { box-shadow: inset 0 2px 0 var(--accent-ink); }
-.rail-tab:hover:not(.active) { background: var(--hover); }
+.rail-tab.drop-before { box-shadow: inset 0 2px 0 var(--tab-accent); }
+.rail-tab:hover:not(.active) { background: var(--tab-hover); }
 
 .rail .title {
   overflow: hidden;
@@ -40,7 +42,7 @@
 
 .rail-tab .close {
   margin-left: auto;
-  color: var(--muted);
+  color: var(--tab-muted);
   font-size: 14px;
   border-radius: 4px;
 }
@@ -57,20 +59,20 @@
   margin: 0 8px 8px;
   border-radius: 8px;
   font-size: 18px;
-  color: var(--muted);
+  color: var(--tab-muted);
 }
 
 .rail .new:hover {
-  background: var(--panel);
-  color: var(--fg);
+  background: var(--tab-panel);
+  color: var(--tab-fg);
 }
 
 .rail .new.icon-only { margin-inline: 4px; }
 .rail .new svg { display: block; width: 16px; height: 16px; }
 
 .rail-tab, .rail .new {
-  transition: background-color var(--motion-fast) ease-out, color var(--motion-fast) ease-out,
-    border-color var(--motion-fast) ease-out;
+  transition: background-color var(--tab-motion) ease-out, color var(--tab-motion) ease-out,
+    border-color var(--tab-motion) ease-out;
 }
 
 .rail-tab .close, .rail .new {

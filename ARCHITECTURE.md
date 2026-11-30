@@ -27,8 +27,8 @@ apps/desktop/            Electron shell
                          bookmarks,downloads,permissions,settings,shell,plugins}
   src/renderer/src/      React shell and UI composition
     main.tsx, App.tsx     app assembly, window snapshot, slot geometry and capability injection
-    product-plugin-host/ typed slot contracts, bundled provider selection and tab capability adapter
-    product-plugins/     bundled registry and separate top-tabs/, vertical-tabs/ and tab-groups/ plugins
+    product-plugin-host/ bundled provider selection, slot mounting and desktop-to-SDK capability adapter
+    product-plugins/     static registration list; imports plugin packages and their CSS by package name
     installed-plugin-ui/ settings UI and subscriptions for sandboxed third-party plugins
   src/shared/            IPC channel names, payload shapes and the LAYOUT constants shared with the main process
   verify/                Electron checks; plugins.cjs exercises bundled views and plugins/tab-inspector
@@ -45,6 +45,10 @@ packages/agent-core/     Agent core on the pi SDK. No Electron, no Playwright.
 packages/browser-adapter/ Browser access layer. The only place that imports Playwright.
   src/index.ts           BrowserAdapter: connect over CDP, tab registry, tab -> Page by target id
   verify/                Utility-process CDP worker used by the phase 2 verification
+packages/plugin-sdk/     Public product UI contracts and theme defaults; no desktop or Electron dependency
+packages/plugin-top-tabs/ Default horizontal tab view
+packages/plugin-vertical-tabs/ Default vertical tab view
+packages/plugin-tab-groups/ Optional provider for both tab regions
 tools/                   Repository-level tests (package boundary rules)
 docs/                    Project knowledge base (see docs/README.md); not part of the build
 ```
@@ -71,8 +75,10 @@ OAB product plugins are not pi extensions. Installed third-party plugins run in 
 
 **宿主提供浏览器基础能力、原子 API 与扩展点；其余 UI、交互和功能优先由插件实现。** 宿主保留真实标签与导航、窗口与原生网页视图、登录态、权限与凭据、Agent 核心循环以及插件生命周期。UI 随应用默认交付，不代表必须写进宿主；宿主可新增可复用、按需授权的能力或区域，但不应新增某个插件专用的状态、命令目标、样式或渲染分支。详见 [ADR 0010](docs/adr/0010-plugin-first-product-ui.md)。
 
-- `main.tsx` 装配 `product-plugins/index.ts` 的内置清单；`App.tsx` 提供窗口几何和 `ProductUiSlot`，不直接引用各插件组件。`product-plugin-host/contracts.ts` 定义区域和数据接口，`tabs.ts` 注入本窗口的只读标签快照和新建、激活、关闭、移动、打开原生菜单等操作。插件实现依赖契约，不直接调用宿主桥 `window.oab`。
-- `top-tabs/` 与 `vertical-tabs/` 分别提供普通横栏和竖栏。`tab-groups/` 是可选的内置插件，启用后替换两个区域，自己拥有组状态、UI 和样式；宿主没有分组协议。停用后恢复默认标签栏，不改变真实标签或激活状态。当前开关和分组状态是窗口内状态，不跨重启保存。
+- `main.tsx` 装配 `product-plugins/index.ts` 的内置清单；清单通过包名引入插件与样式，`App.tsx` 提供窗口几何和 `ProductUiSlot`。`@oab/plugin-sdk` 定义区域、标签快照和原子 API；`product-plugin-host/tabs.ts` 将私有 `TabSummary` 映射成公开快照，并注入新建、激活、关闭、移动和打开原生菜单等操作。插件不引用桌面 IPC，也不直接调用 `window.oab`。
+- `@oab/plugin-top-tabs` 和 `@oab/plugin-vertical-tabs` 分别提供默认横栏和竖栏。`@oab/plugin-tab-groups` 是可选内置包，启用后替换两个区域，拥有自己的分组状态、UI 和样式。停用后恢复默认标签栏，不改真实标签或激活状态。分组和开关仅保留在当前窗口，不跨重启保存。
+- **依赖方向**：`desktop` 依赖独立插件包和 SDK，插件依赖公开 SDK 与 React，不反向引用桌面源码。各插件通过 `styles.css` 入口交付样式，使用 SDK 的默认主题与 `--oab-tab-*` 覆盖变量，不依赖宿主的 `app.css`。
+- `pnpm pack` 可分别交付 SDK 和插件的 JS、类型声明及 CSS；仓外消费需要可解析的 SDK、React 和支持包内 CSS 导入的构建工具。OAB 目前只在构建时注册这些可信包，已安装的 OAB 不能通过「安装本地插件」导入它们。见 [ADR 0011](docs/adr/0011-product-plugin-packages.md)。
 - 新功能优先验证「只改插件能否改变展示或规则」「撤下插件能否恢复默认且不损伤核心状态」。现有 UI 按需迁移；第三方自写 UI 不在当前能力范围内。
 
 ## Shell UI (Chrome-aligned, Tabbit-shaped agent panel)
@@ -109,6 +115,7 @@ Consequences worth remembering:
 | `packages/agent-core` | `electron`, `playwright`, `@oab/desktop` | Agent core must stay embeddable; browser access goes through `@oab/browser-adapter` |
 | `packages/browser-adapter` | `electron` (type imports allowed), `@oab/agent-core`, `@oab/desktop` | Lowest layer; it runs inside Electron's utility process through globals, not the module |
 | `apps/desktop` | `playwright`, `@oab/agent-core` (type imports allowed) | Playwright lives in the agent process; the shell only locates the worker and talks over a MessagePort |
+| `packages/plugin-*` | `electron`, `@oab/desktop`, imports into `apps/desktop` (including type imports) | Plugins and SDK must be consumable without private desktop source |
 
 `tools/boundary-rules.test.mjs` lints deliberate violations and asserts each rule fires exactly once, so a rule cannot be silently weakened.
 
@@ -119,7 +126,7 @@ Run from the repository root with Node 24 (`.nvmrc`) and the pnpm version pinned
 | Command | What it does |
 |---|---|
 | `pnpm install` | Installs dependencies from the official registry, then downloads the Electron binary (warns if GitHub is unreachable; retry with `pnpm electron:install`) |
-| `pnpm dev` | Builds main/preload, starts the Vite dev server, launches Electron |
+| `pnpm dev` | Compiles workspace packages, then builds main/preload, starts the Vite dev server and launches Electron |
 | `pnpm build` | `tsc -b` for packages, `electron-vite build` for the shell |
 | `pnpm typecheck` | Type-checks packages and both shell tsconfigs |
 | `pnpm lint` | ESLint over the whole repo, including boundary rules |

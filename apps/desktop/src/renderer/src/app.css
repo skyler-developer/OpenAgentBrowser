@@ -57,41 +57,20 @@ button {
   z-index: 10;
 }
 
-.favicon {
-  width: 16px;
-  height: 16px;
-  flex: none;
-  border-radius: 3px;
-}
-
-.favicon.fallback {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--muted);
-  font-size: 12px;
-}
-
-/* Chrome's tab spinner: shown in place of the favicon while the page loads. */
-.spinner {
-  width: 16px;
-  height: 16px;
-  flex: none;
-  border: 2px solid var(--muted);
-  border-top-color: transparent;
-  border-radius: 50%;
-  animation: spin 0.8s linear infinite;
-}
-
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-.audio {
-  flex: none;
-  font-size: 11px;
+/* Bridge the shell theme to the SDK's public tab-view tokens. */
+[data-product-region] {
+  --oab-tab-background: var(--bg);
+  --oab-tab-panel: var(--panel);
+  --oab-tab-foreground: var(--fg);
+  --oab-tab-muted: var(--muted);
+  --oab-tab-chrome: var(--chrome);
+  --oab-tab-line: var(--line);
+  --oab-tab-control-line: var(--control-line);
+  --oab-tab-accent: var(--accent-ink);
+  --oab-tab-accent-soft: var(--accent-soft);
+  --oab-tab-hover: var(--hover);
+  --oab-tab-pressed: var(--pressed);
+  --oab-tab-motion: var(--motion-fast);
 }
 
 .strip-actions > .plugin-toolbar, .strip-actions > .plugin-error {
@@ -987,14 +966,14 @@ button {
 }
 
 .nav { flex: none; display: inline-grid; place-items: center; padding: 0; }
-.nav svg, .toolbar-icon, .close svg, .suggest-icon svg, .audio svg {
+.nav svg, .toolbar-icon, .close svg, .suggest-icon svg {
   display: block;
   flex: none;
   width: 16px;
   height: 16px;
 }
 
-.close svg, .audio svg { width: 14px; height: 14px; }
+.close svg { width: 14px; height: 14px; }
 .suggest-remove, .history-remove {
   display: grid;
   place-items: center;
@@ -1094,5 +1073,4 @@ button {
 
 @media (prefers-reduced-motion: reduce) {
   :root { --motion-fast: 0ms; --motion-pop: 0ms; --motion-panel: 0ms; }
-  .spinner { animation: none; border-top-color: var(--accent-ink); }
 }

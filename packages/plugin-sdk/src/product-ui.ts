@@ -1,14 +1,5 @@
 import type { ComponentType } from "react";
-import type { TabSummary } from "../../../shared/ipc";
-/** Window-scoped capabilities injected into bundled views, not into installed plugins. */
-export interface ProductTabs {
-  readonly items: readonly Readonly<TabSummary>[];
-  create(): Promise<TabSummary>;
-  activate(id: string): Promise<void>;
-  close(id: string): Promise<void>;
-  move(id: string, toIndex: number): Promise<void>;
-  openContextMenu(id: string): Promise<void>;
-}
+import type { ProductTabs } from "./tabs.js";
 
 interface TabViewProps {
   tabs: ProductTabs;
@@ -27,7 +18,7 @@ type ProductUiContribution = {
 
 export interface ProductUiPlugin {
   id: string;
-  /** Omitted for the default providers. Optional providers can replace their regions. */
+  /** Optional providers can replace the default providers for their regions. */
   optional?: { label: string; description: string };
   ui: readonly ProductUiContribution[];
 }

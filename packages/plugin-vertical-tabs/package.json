@@ -1,0 +1,15 @@
+{
+  "name": "@oab/plugin-vertical-tabs",
+  "version": "0.1.0",
+  "type": "module",
+  "files": ["dist", "styles.css"],
+  "exports": {
+    ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" },
+    "./styles.css": "./styles.css"
+  },
+  "sideEffects": ["*.css"],
+  "scripts": { "build": "tsc -b", "prepack": "pnpm build" },
+  "dependencies": { "@oab/plugin-sdk": "workspace:^" },
+  "peerDependencies": { "react": "^19.0.0" },
+  "devDependencies": { "@types/react": "19.3.3", "react": "19.3.1", "typescript": "5.9.3" }
+}

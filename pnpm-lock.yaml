@@ -206,6 +206,18 @@ importers:
       '@oab/agent-core':
         specifier: workspace:*
         version: link:../../packages/agent-core
+      '@oab/plugin-sdk':
+        specifier: workspace:^
+        version: link:../../packages/plugin-sdk
+      '@oab/plugin-tab-groups':
+        specifier: workspace:^
+        version: link:../../packages/plugin-tab-groups
+      '@oab/plugin-top-tabs':
+        specifier: workspace:^
+        version: link:../../packages/plugin-top-tabs
+      '@oab/plugin-vertical-tabs':
+        specifier: workspace:^
+        version: link:../../packages/plugin-vertical-tabs
       quickjs-wasi:
         specifier: 3.6.2
         version: 3.6.2
@@ -267,6 +279,64 @@ importers:
       playwright:
         specifier: 1.65.1
         version: 1.65.1
+
+  packages/plugin-sdk:
+    dependencies:
+      '@types/react':
+        specifier: 19.3.3
+        version: 19.3.3
+    devDependencies:
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
+
+  packages/plugin-tab-groups:
+    dependencies:
+      '@oab/plugin-sdk':
+        specifier: workspace:^
+        version: link:../plugin-sdk
+    devDependencies:
+      '@types/react':
+        specifier: 19.3.3
+        version: 19.3.3
+      react:
+        specifier: 19.3.1
+        version: 19.3.1
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
+
+  packages/plugin-top-tabs:
+    dependencies:
+      '@oab/plugin-sdk':
+        specifier: workspace:^
+        version: link:../plugin-sdk
+    devDependencies:
+      '@types/react':
+        specifier: 19.3.3
+        version: 19.3.3
+      react:
+        specifier: 19.3.1
+        version: 19.3.1
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
+
+  packages/plugin-vertical-tabs:
+    dependencies:
+      '@oab/plugin-sdk':
+        specifier: workspace:^
+        version: link:../plugin-sdk
+    devDependencies:
+      '@types/react':
+        specifier: 19.3.3
+        version: 19.3.3
+      react:
+        specifier: 19.3.1
+        version: 19.3.1
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
 
 packages:
 

@@ -1,5 +1,5 @@
-import type { ProductUiPlugin } from "../../product-plugin-host/contracts";
-import { TabRail } from "./TabRail";
+import type { ProductUiPlugin } from "@oab/plugin-sdk";
+import { TabRail } from "./TabRail.js";
 
 export const verticalTabsPlugin = {
   id: "oab.vertical-tabs",

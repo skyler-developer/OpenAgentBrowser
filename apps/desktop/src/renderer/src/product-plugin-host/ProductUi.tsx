@@ -1,5 +1,5 @@
 import type { ComponentType, CSSProperties } from "react";
-import type { ProductUiPlugin, ProductUiRegions, Region } from "./contracts";
+import type { ProductUiPlugin, ProductUiRegions, Region } from "@oab/plugin-sdk";
 
 export type ProductUiRegistry = {
   readonly [K in Region]?: { pluginId: string; View: ComponentType<ProductUiRegions[K]> };

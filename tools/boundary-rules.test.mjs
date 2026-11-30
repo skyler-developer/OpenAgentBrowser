@@ -15,6 +15,18 @@ async function violations(code, filePath) {
 
 const cases = [
   {
+    name: "product plugin: private desktop types are rejected",
+    file: "packages/plugin-tab-groups/src/x.ts",
+    code: `import type { TabSummary } from "../../../apps/desktop/src/shared/ipc.js";\nexport type T = TabSummary;\n`,
+    expectError: /public SDK/,
+  },
+  {
+    name: "product plugin: SDK imports are allowed",
+    file: "packages/plugin-tab-groups/src/x.ts",
+    code: `import type { ProductTab } from "@oab/plugin-sdk";\nexport type T = ProductTab;\n`,
+    expectError: null,
+  },
+  {
     name: "agent-core: value import of electron is rejected",
     file: "packages/agent-core/src/x.ts",
     code: `import { app } from "electron";\nexport const x = app;\n`,

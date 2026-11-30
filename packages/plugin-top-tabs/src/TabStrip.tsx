@@ -1,6 +1,5 @@
 import { useState } from "react";
-import type { ProductTabs, ProductUiRegions } from "../../product-plugin-host/contracts";
-import "./tab-strip.css";
+import type { ProductTabs, ProductUiRegions } from "@oab/plugin-sdk";
 
 // The horizontal tab strip (Chrome's default placement, and what Tabbit shows): favicon or
 // loading spinner, title, audio indicator and close button per tab; pinned tabs collapse to
@@ -12,7 +11,7 @@ export function TopTabs({ tabs }: ProductUiRegions["window.topTabs"]) {
 
   const clearDrag = () => { setDragId(null); setDropTarget(null); };
   return (
-    <header className="tabstrip" role="tablist" aria-label="标签页" aria-orientation="horizontal">
+    <header className="tabstrip" data-oab-tab-view role="tablist" aria-label="标签页" aria-orientation="horizontal">
       {tabs.items.map((tab, index) => {
         const dropStyle = dropTarget === index && tab.id !== dragId ? "drop-before" : "";
         return <div

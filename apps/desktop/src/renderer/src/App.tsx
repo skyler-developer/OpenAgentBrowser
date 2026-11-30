@@ -14,7 +14,7 @@ import { SettingsPage } from "./SettingsPage";
 import type { RunPlugin } from "../../shared/plugins";
 import { usePluginView } from "./installed-plugin-ui/PluginUi";
 import { createProductUiRegistry, ProductUiSlot } from "./product-plugin-host/ProductUi";
-import type { ProductUiPlugin } from "./product-plugin-host/contracts";
+import type { ProductUiPlugin } from "@oab/plugin-sdk";
 import { bindProductTabs } from "./product-plugin-host/tabs";
 
 /** Page-area overlays hide the native page views while they are open. */

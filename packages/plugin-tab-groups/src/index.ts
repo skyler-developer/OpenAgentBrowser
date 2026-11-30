@@ -1,5 +1,5 @@
-import type { ProductUiPlugin } from "../../product-plugin-host/contracts";
-import { GroupedTabs } from "./GroupedTabs";
+import type { ProductUiPlugin } from "@oab/plugin-sdk";
+import { GroupedTabs } from "./GroupedTabs.js";
 
 export const tabGroupsPlugin = {
   id: "oab.tab-groups",

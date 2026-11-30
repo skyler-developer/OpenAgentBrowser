@@ -9,7 +9,7 @@
   "scripts": {
     "postinstall": "pnpm electron:install || echo \"warning: could not download the Electron binary; run 'pnpm electron:install' (needs network access to GitHub)\"",
     "build": "tsc -b && pnpm --filter @oab/desktop build",
-    "dev": "pnpm --filter @oab/desktop dev",
+    "dev": "tsc -b && pnpm --filter @oab/desktop dev",
     "typecheck": "tsc -b && pnpm --filter @oab/desktop typecheck",
     "lint": "eslint .",
     "test": "node --test \"tools/**/*.test.mjs\"",

@@ -1,6 +1,5 @@
 import { useState, type DragEvent, type KeyboardEvent } from "react";
-import type { ProductTabs, ProductUiRegions } from "../../product-plugin-host/contracts";
-import "./grouped-tabs.css";
+import type { ProductTabs, ProductUiRegions } from "@oab/plugin-sdk";
 
 type Props = ProductUiRegions["window.topTabs" | "window.verticalTabs"];
 type Tab = ProductTabs["items"][number];
@@ -136,7 +135,7 @@ export function GroupedTabs(props: Props) {
   }
 
   const showGroup = orientation === "horizontal" && opened;
-  return <section className="grouped-tabs" data-orientation={orientation} data-compact={slim || undefined} aria-label="标签页分组">
+  return <section className="grouped-tabs" data-oab-tab-view data-orientation={orientation} data-compact={slim || undefined} aria-label="标签页分组">
     <div className="grouped-list" role="tablist" aria-label="标签页" aria-orientation={orientation} onKeyDown={navigateTabs}>
       {showGroup ? <>
         <button type="button" onClick={() => { setOpenId(null); setEditing(false); }}>返回标签栏</button>

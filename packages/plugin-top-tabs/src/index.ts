@@ -1,5 +1,5 @@
-import type { ProductUiPlugin } from "../../product-plugin-host/contracts";
-import { TopTabs } from "./TabStrip";
+import type { ProductUiPlugin } from "@oab/plugin-sdk";
+import { TopTabs } from "./TabStrip.js";
 
 export const topTabsPlugin = {
   id: "oab.top-tabs",

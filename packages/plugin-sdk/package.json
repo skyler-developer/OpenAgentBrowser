@@ -1,0 +1,14 @@
+{
+  "name": "@oab/plugin-sdk",
+  "version": "0.1.0",
+  "type": "module",
+  "files": ["dist", "theme.css"],
+  "exports": {
+    ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" },
+    "./theme.css": "./theme.css"
+  },
+  "sideEffects": ["*.css"],
+  "scripts": { "build": "tsc -b", "prepack": "pnpm build" },
+  "dependencies": { "@types/react": "19.3.3" },
+  "devDependencies": { "typescript": "5.9.3" }
+}

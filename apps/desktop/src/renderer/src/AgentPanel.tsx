@@ -7,6 +7,7 @@ interface Entry {
   kind: "user" | "agent" | "tool" | "handoff" | "mode" | "file" | "result" | "blocked";
   text: string;
   running?: boolean;
+  incomplete?: boolean;
   error?: boolean;
   /** For file entries: the path to reveal. */
   path?: string;
@@ -23,6 +24,8 @@ interface Entry {
 export interface AgentPanelHandle {
   /** Enter a stored conversation and resume its session on the next prompt. */
   continueConversation(conversation: ConversationDetail): void;
+  /** Focus after the parent has dismissed any overlay. */
+  focusComposer(): void;
 }
 
 const MODE_LABEL: Record<AgentMode, string> = { chat: "对话", local: "本机" };
@@ -115,7 +118,7 @@ function entriesFor(event: AgentEvent, key: { current: number }, task: TaskCount
         {
           key: ++key.current,
           kind: "tool",
-          text: `${TOOL_LABEL[event.tool] ?? event.tool} · ${event.durationMs ?? 0} ms${event.isError ? " (error)" : ""}`,
+          text: `${TOOL_LABEL[event.tool] ?? event.tool} · ${event.durationMs ?? 0} ms${event.isError ? " · 失败" : ""}`,
           error: event.isError,
           tool: event.tool,
           output: event.output,
@@ -211,11 +214,20 @@ function fileBadge(name: string): string {
 // The sidebar follows the conversation tail only while the reader is at the bottom.
 export const AgentPanel = forwardRef<
   AgentPanelHandle,
-  { activeTab?: TabSummary; model: string; onOpenHistory: () => void; onPromptSent: () => void }
->(function AgentPanel({ activeTab, model, onOpenHistory, onPromptSent }, ref) {
+  { activeTab?: TabSummary; model: string; onOpenHistory: (trigger: HTMLButtonElement) => void; onPromptSent: () => void; inert?: boolean }
+>(function AgentPanel({ activeTab, model, onOpenHistory, onPromptSent, inert = false }, ref) {
   const [entries, setEntries] = useState<Entry[]>([]);
-  const [state, setState] = useState<AgentState>("stopped");
+  const [state, setState] = useState<AgentState | null>(null);
+  const [actionPending, setActionPending] = useState<"submit" | "reset" | "mode" | null>(null);
+  const [stopPending, setStopPending] = useState(false);
+  const [status, setStatus] = useState("");
+  const [actionError, setActionError] = useState("");
+  const [initialRetry, setInitialRetry] = useState(0);
+  const actionLock = useRef(false);
+  const stopLock = useRef(false);
+  const mounted = useRef(false);
   const [mode, setModeState] = useState<AgentMode>("chat");
+  const [modeReady, setModeReady] = useState(false);
   const [input, setInput] = useState("");
   const [usage, setUsage] = useState({ input: 0, output: 0 });
   const [expanded, setExpanded] = useState<ReadonlySet<number>>(new Set());
@@ -232,25 +244,38 @@ export const AgentPanel = forwardRef<
   /** The next prompt resumes the selected file, or starts fresh if it was never saved. */
   const resumeRef = useRef<string | null | undefined>(undefined);
   const composerRef = useRef<HTMLTextAreaElement>(null);
+  const searchTriggerRef = useRef<HTMLButtonElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const searchPosition = useRef({ top: 0, atBottom: true });
+  const restoreSearchPosition = useRef(false);
+  const wasSearchOpen = useRef(false);
+  const focusedSeq = useRef(0);
   // Replays ask for the composer in an effect: the drawer that triggered them unmounts in the same
   // commit and would otherwise take focus back as it goes away.
   const [focusSeq, setFocusSeq] = useState(0);
 
   useEffect(() => {
-    if (!focusSeq) return;
+    if (!focusSeq || inert || focusedSeq.current === focusSeq) return;
     // Next frame: the new-tab search box mounts in the same commit (its overlay closes with the
     // replay) and autofocuses, so a synchronous focus here would be stolen right after.
-    const frame = requestAnimationFrame(() => composerRef.current?.focus());
+    const frame = requestAnimationFrame(() => {
+      composerRef.current?.focus();
+      focusedSeq.current = focusSeq;
+    });
     return () => cancelAnimationFrame(frame);
-  }, [focusSeq]);
+  }, [focusSeq, inert]);
 
   useImperativeHandle(ref, () => ({
+    focusComposer() { setFocusSeq((seq) => seq + 1); },
     continueConversation(conversation) {
       resumeRef.current = conversation.sessionFile ?? null;
       const replayed = replayEntries(conversation);
       key.current = replayed.lastKey;
       pendingStarts.current.clear();
       setEntries(replayed.entries);
+      const outcome = conversation.turns.at(-1)?.outcome;
+      setStatus(outcome ? OUTCOME_LABEL[outcome] : "历史会话 · 未完成");
+      setActionError("");
       setUsage(replayed.usage);
       setExpanded(new Set());
       setGroupOverrides(new Map());
@@ -263,11 +288,45 @@ export const AgentPanel = forwardRef<
   }));
 
   useEffect(() => {
-    void window.oab.agent.state().then(setState);
-    void window.oab.agent.mode().then(setModeState);
-    const offState = window.oab.agent.onState(setState);
-    const offMode = window.oab.agent.onMode(setModeState);
+    mounted.current = true;
+    let cancelled = false;
+    let stateReceived = false;
+    let modeReceived = false;
+    const offState = window.oab.agent.onState((next) => {
+      stateReceived = true;
+      setState(next);
+      if (next !== "running") {
+        stopLock.current = false;
+        setStopPending(false);
+      } else setStatus("");
+    });
+    const offMode = window.oab.agent.onMode((next) => {
+      modeReceived = true;
+      setModeState(next);
+      setModeReady(true);
+    });
+    void window.oab.agent.state().then(
+      (next) => { if (!cancelled && !stateReceived) setState(next); },
+      () => { if (!cancelled) setActionError("无法读取 Agent 状态，请重试读取。"); },
+    );
+    void window.oab.agent.mode().then(
+      (next) => {
+        if (!cancelled && !modeReceived) {
+          setModeState(next);
+          setModeReady(true);
+        }
+      },
+      () => { if (!cancelled) setActionError("无法读取权限模式，请重试读取。"); },
+    );
     const offEvent = window.oab.agent.onEvent((event: AgentEvent) => {
+      if (event.kind === "handoff") setStatus("需要接管");
+      if (event.kind === "done" || event.kind === "cancelled" || event.kind === "error") {
+        setStatus(event.kind === "done" ? "完成" : event.kind === "cancelled" ? "已停止" : "失败");
+        stopLock.current = false;
+        setStopPending(false);
+        pendingStarts.current.clear();
+        setEntries((current) => current.map((entry) => entry.running ? { ...entry, running: false, incomplete: true, text: `${entry.text} · 未收到完成结果` } : entry));
+      }
       if (event.kind === "usage") {
         setUsage((current) => ({ input: current.input + event.input, output: current.output + event.output }));
         return;
@@ -291,11 +350,13 @@ export const AgentPanel = forwardRef<
       if (next.length) setEntries((current) => [...current, ...next]);
     });
     return () => {
+      cancelled = true;
+      mounted.current = false;
       offState();
       offMode();
       offEvent();
     };
-  }, []);
+  }, [initialRetry]);
 
   // Live elapsed time for running tool rows.
   useEffect(() => {
@@ -306,17 +367,17 @@ export const AgentPanel = forwardRef<
 
   // Follow the tail only while the reader is at the bottom; scrolling up never yanks the view.
   useEffect(() => {
-    if (!atBottomRef.current) return;
+    if (!atBottomRef.current || searchOpen) return;
     const frame = requestAnimationFrame(() => listRef.current?.scrollTo({ top: listRef.current.scrollHeight }));
     return () => cancelAnimationFrame(frame);
-  }, [entries]);
+  }, [entries, searchOpen]);
 
   useEffect(() => {
     const log = listRef.current;
     if (!log) return;
     // A growing draft changes the log viewport without adding any messages.
     const observer = new ResizeObserver(() => {
-      if (atBottomRef.current) log.scrollTop = log.scrollHeight;
+      if (atBottomRef.current && !searchInputRef.current) log.scrollTop = log.scrollHeight;
     });
     observer.observe(log);
     return () => observer.disconnect();
@@ -324,7 +385,7 @@ export const AgentPanel = forwardRef<
 
   const onScroll = () => {
     const element = listRef.current;
-    if (!element) return;
+    if (!element || searchOpen) return;
     const near = element.scrollHeight - element.scrollTop - element.clientHeight < 48;
     atBottomRef.current = near;
     setAtBottom(near);
@@ -333,35 +394,109 @@ export const AgentPanel = forwardRef<
   const jumpToBottom = () => {
     const element = listRef.current;
     if (!element) return;
-    element.scrollTo({ top: element.scrollHeight, behavior: "smooth" });
+    element.focus({ preventScroll: true });
+    element.scrollTo({ top: element.scrollHeight, behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
     atBottomRef.current = true;
     setAtBottom(true);
   };
 
+  const closeSearch = () => {
+    setQuery("");
+    restoreSearchPosition.current = true;
+    setSearchOpen(false);
+    atBottomRef.current = searchPosition.current.atBottom;
+    setAtBottom(searchPosition.current.atBottom);
+    searchTriggerRef.current?.focus();
+  };
+
+  useEffect(() => {
+    const justOpened = searchOpen && !wasSearchOpen.current;
+    wasSearchOpen.current = searchOpen;
+    if (inert) return;
+    if (searchOpen) {
+      if (justOpened) searchInputRef.current?.focus();
+      return;
+    }
+    if (restoreSearchPosition.current) {
+      restoreSearchPosition.current = false;
+      if (listRef.current) listRef.current.scrollTop = searchPosition.current.top;
+    }
+  }, [searchOpen, inert]);
+
   const running = state === "running";
+  const busy = running || actionPending !== null || state === null || !modeReady;
+  const statusText = stopPending ? "正在停止 · 等待确认" : actionPending === "submit" ? "正在提交" : actionPending === "reset" ? "正在新建对话" : actionPending === "mode" ? "正在切换模式" : running ? (status || "运行中") : status || (state === null || !modeReady ? (actionError ? "状态读取失败" : "正在读取状态与模式") : state === "stopped" ? "待命" : "就绪");
   const needle = query.trim().toLowerCase();
   const visible = useMemo(() => (needle ? entries.filter((entry) => entry.text.toLowerCase().includes(needle)) : entries), [entries, needle]);
 
   const switchMode = async (next: AgentMode) => {
-    if (next === mode || running) return;
-    await window.oab.agent.setMode(next);
+    if (next === mode || busy || actionLock.current) return;
+    actionLock.current = true;
+    setActionPending("mode");
+    setActionError("");
+    try { await window.oab.agent.setMode(next); }
+    catch { if (mounted.current) setActionError("切换模式失败，请重试。当前模式未变更。"); }
+    finally {
+      actionLock.current = false;
+      if (mounted.current) setActionPending(null);
+    }
   };
 
   const newConversation = async () => {
-    if (running) return;
-    await window.oab.agent.reset();
-    setEntries([]);
-    setUsage({ input: 0, output: 0 });
-    setExpanded(new Set());
-    setGroupOverrides(new Map());
-    resumeRef.current = undefined;
+    if (busy || actionLock.current) return;
+    actionLock.current = true;
+    setActionPending("reset");
+    setActionError("");
+    try {
+      await window.oab.agent.reset();
+      if (!mounted.current) return;
+      setEntries([]);
+      setUsage({ input: 0, output: 0 });
+      setExpanded(new Set());
+      setGroupOverrides(new Map());
+      resumeRef.current = undefined;
+      setStatus("");
+      setQuery("");
+      setSearchOpen(false);
+      atBottomRef.current = true;
+      setAtBottom(true);
+      setFocusSeq((seq) => seq + 1);
+    } catch { if (mounted.current) setActionError("新建对话失败，当前对话已保留，请重试。"); }
+    finally {
+      actionLock.current = false;
+      if (mounted.current) setActionPending(null);
+    }
+  };
+
+  const stop = async () => {
+    if (!running || stopLock.current) return;
+    stopLock.current = true;
+    setStopPending(true);
+    setActionError("");
+    try { await window.oab.agent.cancel(); }
+    catch {
+      stopLock.current = false;
+      if (mounted.current) {
+        setStopPending(false);
+        setActionError("停止请求发送失败，请再次点击停止。任务可能仍在运行。");
+      }
+    }
+    // Resolution is only an IPC acknowledgement. Terminal events/state clear pending.
   };
 
   const submit = () => {
     const text = input.trim();
-    if (!text || running) return;
+    if (!text || busy || actionLock.current) return;
+    actionLock.current = true;
+    setActionPending("submit");
+    setActionError("");
+    setStatus("");
+    setQuery("");
+    setSearchOpen(false);
     const resume = resumeRef.current;
     resumeRef.current = undefined;
+    const previousEntries = entries;
+    const previousUsage = usage;
     const userEntry: Entry = { key: ++key.current, kind: "user", text };
     setEntries((current) => resume === null ? [userEntry] : [...current, userEntry]);
     if (resume === null) setUsage({ input: 0, output: 0 });
@@ -371,7 +506,17 @@ export const AgentPanel = forwardRef<
     setAtBottom(true);
     // The history drawer covers the panel; it must not hide the running task or its Stop button.
     onPromptSent();
-    void window.oab.agent.prompt(text, resume);
+    void window.oab.agent.prompt(text, resume).catch(() => {
+      if (!mounted.current) return;
+      resumeRef.current = resume;
+      setEntries((current) => resume === null ? [...previousEntries, ...current.filter((entry) => entry.key !== userEntry.key)] : current.filter((entry) => entry.key !== userEntry.key));
+      if (resume === null) setUsage(previousUsage);
+      setInput((draft) => draft ? `${text}\n\n${draft}` : text);
+      setActionError("任务提交失败，输入已保留，请重试。");
+    }).finally(() => {
+      actionLock.current = false;
+      if (mounted.current) setActionPending(null);
+    });
   };
 
   const toggleExpanded = (entryKey: number) => {
@@ -398,7 +543,9 @@ export const AgentPanel = forwardRef<
       case "file":
         return (
           <div key={entry.key} className="entry file">
-            <button className="file-card" title={entry.path} aria-label={`在 Finder 中显示 ${entry.text}`} onClick={() => entry.path && void window.oab.agent.reveal(entry.path)}>
+            <button className="file-card" title={entry.path} aria-label={`在 Finder 中显示 ${entry.text}`} onClick={() => entry.path && void window.oab.agent.reveal(entry.path).catch(() => {
+              if (mounted.current) setActionError(`无法在 Finder 中显示 ${entry.text}，请检查文件是否仍存在。`);
+            })}>
               <span className="file-badge">{fileBadge(entry.text)}</span>
               <span className="file-name">{entry.text}</span>
               <span className="file-action">在 Finder 中显示</span>
@@ -438,54 +585,65 @@ export const AgentPanel = forwardRef<
   };
 
   return (
-    <div className={`agent-panel ${mode === "local" ? "local" : ""}`}>
+    <div className={`agent-panel ${mode === "local" ? "local" : ""}`} inert={inert}>
       <div className="agent-head">
-        <span className="agent-heading">Chat</span>
+        <span className="agent-heading">Agent</span>
         {mode === "local" ? <span className="badge-local">本机</span> : null}
-        <span className="agent-status" role="status">{running ? "执行中" : ""}</span>
         <span className="head-actions">
-          <button className="nav" title="新对话" aria-label="新对话" onClick={() => void newConversation()} disabled={running}>
+          <button className="nav" title="新对话" aria-label="新对话" onClick={() => void newConversation()} disabled={busy}>
             <PanelIcon name="new" />
           </button>
-          <button className="nav" title="历史会话" aria-label="历史会话" onClick={onOpenHistory} disabled={running}>
+          <button className="nav" title="历史会话" aria-label="历史会话" onClick={(event) => onOpenHistory(event.currentTarget)} disabled={busy}>
             <PanelIcon name="history" />
           </button>
-          <button className={`nav ${searchOpen ? "on" : ""}`} title="搜索对话" aria-label="搜索对话" aria-pressed={searchOpen} onClick={() => setSearchOpen((open) => !open)}>
+          <button ref={searchTriggerRef} className={`nav ${searchOpen ? "on" : ""}`} title="搜索对话" aria-label="搜索对话" aria-expanded={searchOpen} onClick={() => {
+            if (searchOpen) closeSearch();
+            else {
+              searchPosition.current = { top: listRef.current?.scrollTop ?? 0, atBottom: atBottomRef.current };
+              setSearchOpen(true);
+            }
+          }}>
             <PanelIcon name="search" />
           </button>
         </span>
       </div>
       {searchOpen ? (
-        <div className="agent-search">
+        <div className="agent-search" onKeyDown={(event) => {
+          if (event.key === "Escape" && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+            event.preventDefault();
+            event.stopPropagation();
+            closeSearch();
+          }
+        }}>
           <input
+            ref={searchInputRef}
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Escape") {
-                setQuery("");
-                setSearchOpen(false);
-              }
-            }}
             placeholder="搜索对话内容"
             aria-label="搜索对话内容"
             spellCheck={false}
-            autoFocus
           />
           <span className="hint" aria-live="polite">
-            {needle ? `${visible.length} 条` : ""}
+            {needle ? `${visible.length} 条匹配` : ""}
           </span>
         </div>
       ) : null}
       <div className="agent-thread">
-        <div className="agent-log" role="log" aria-live="polite" aria-relevant="additions" aria-busy={running} ref={listRef} onScroll={onScroll}>
-          {entries.length === 0 ? (
+        <div className="agent-log" role="region" aria-label="对话内容" tabIndex={0} ref={listRef} onScroll={onScroll}>
+          {needle && visible.length === 0 ? (
+            <div className="agent-no-match">
+              <p>没有匹配的对话内容</p>
+              <button className="chip" onClick={() => { setQuery(""); searchInputRef.current?.focus(); }}>清除搜索</button>
+            </div>
+          ) : null}
+          {entries.length === 0 && !needle ? (
             <div className="agent-empty">
               <p>{mode === "local" ? "描述一个任务，Agent 可以操作浏览器、文件和命令。" : "问点什么，或让它打开链接查一查。"}</p>
               <div className="agent-chips">
-                <button className="chip" onClick={() => setInput("总结当前页面，并列出关键结论。")}>
+                <button className="chip" onClick={() => { setInput("总结当前页面，并列出关键结论。"); composerRef.current?.focus(); }}>
                   总结当前页
                 </button>
-                <button className="chip" onClick={() => setInput("解释我在页面上选中的内容。")}>
+                <button className="chip" onClick={() => { setInput("解释我在页面上选中的内容。"); composerRef.current?.focus(); }}>
                   解释选中内容
                 </button>
               </div>
@@ -513,7 +671,7 @@ export const AgentPanel = forwardRef<
                   title="展开/收起执行步骤"
                 >
                   <span className={`dot ${groupRunning ? "spin" : "done"}`} aria-hidden />
-                  <span className="tool-group-title">执行步骤 · {block.entries.length} 步</span>
+                  <span className="tool-group-title">执行步骤 · {block.entries.length} 步{groupRunning ? " · 执行中" : block.entries.some((entry) => entry.error) ? " · 有失败" : block.entries.some((entry) => entry.incomplete) ? " · 结果未确认" : ""}</span>
                   <span className="tool-group-meta">{meta}</span>
                   <span className="caret" aria-hidden><PanelIcon name="down" /></span>
                 </button>
@@ -521,8 +679,8 @@ export const AgentPanel = forwardRef<
                   {block.entries.map((entry) => (
                     <div key={entry.key} className={`entry tool ${entry.error ? "error" : ""} ${entry.running ? "running" : ""} ${expanded.has(entry.key) ? "expanded" : ""}`}>
                       <button className="tool-block" onClick={() => toggleExpanded(entry.key)} aria-expanded={expanded.has(entry.key)} title="展开/收起参数与结果">
-                        <span className={`dot ${entry.running ? "spin" : entry.error ? "fail" : "done"}`} aria-hidden />
-                        <span className="tool-text">{entry.running ? `${entry.text} · ${((now - (entry.startedAt ?? now)) / 1000).toFixed(1)}s` : entry.text}</span>
+                        <span className={`dot ${entry.running ? "spin" : entry.error ? "fail" : entry.incomplete ? "unknown" : "done"}`} aria-hidden />
+                        <span className="tool-text">{entry.running ? `${entry.text} · 执行中 · ${((now - (entry.startedAt ?? now)) / 1000).toFixed(1)}s` : entry.text}</span>
                         <span className="tool-chip">{entry.tool}</span>
                         <span className="caret" aria-hidden><PanelIcon name="down" /></span>
                       </button>
@@ -538,13 +696,21 @@ export const AgentPanel = forwardRef<
           {/* Scrollable blank tail: reaching the true end is visually obvious. */}
           {entries.length > 0 ? <div className="agent-tail" aria-hidden /> : null}
         </div>
-        {!atBottom && entries.length > 0 ? (
+        {!searchOpen && !atBottom && entries.length > 0 ? (
           <button className="jump-bottom" aria-label="回到底部" onClick={jumpToBottom}>
             回到底部
           </button>
         ) : null}
       </div>
       <div className="agent-composer">
+        <div className="agent-status-row">
+          <span className="agent-status" role="status" aria-atomic="true">{statusText}</span>
+          <span className="agent-mode-note">{!modeReady ? "正在读取权限模式" : running ? `本次：${MODE_LABEL[mode]} · 结束后可切换` : `下次任务：${MODE_LABEL[mode]}`}</span>
+        </div>
+        {actionError ? <p className="agent-action-error" role="alert">{actionError}</p> : null}
+        {actionError && (state === null || !modeReady) ? (
+          <button className="chip" onClick={() => { setActionError(""); setInitialRetry((seq) => seq + 1); }}>重试读取状态</button>
+        ) : null}
         {page && pageTitle ? (
           <div className="agent-page" title={page.title && page.title !== page.url ? `${pageTitle}\n${page.url}` : page.url}>
             <PanelIcon name="page" />
@@ -571,7 +737,7 @@ export const AgentPanel = forwardRef<
           <div className="agent-bar">
             <label className="mode-switch">
               <PanelIcon name={mode} />
-              <select value={mode} disabled={running} aria-label="权限模式" title={running ? "任务运行中不能切换模式" : "模式在下发任务时生效"} onChange={(event) => void switchMode(event.target.value === "local" ? "local" : "chat")}>
+              <select value={mode} disabled={busy} aria-label="权限模式" title={running ? "任务运行中不能切换模式" : "模式在下发任务时生效"} onChange={(event) => void switchMode(event.target.value === "local" ? "local" : "chat")}>
                 {Object.entries(MODE_LABEL).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
               </select>
               <PanelIcon name="down" />
@@ -587,11 +753,12 @@ export const AgentPanel = forwardRef<
               ) : null}
             </div>
             {running ? (
-              <button className="stop" title="停止当前任务" aria-label="停止当前任务" onClick={() => void window.oab.agent.cancel()}>
+              <button className="stop" title={stopPending ? "等待 Agent 确认停止" : "停止当前任务"} aria-label={stopPending ? "正在停止，等待确认" : "停止当前任务"} aria-disabled={stopPending} onClick={() => void stop()}>
                 <PanelIcon name="stop" />
+                <span>{stopPending ? "正在停止" : "停止"}</span>
               </button>
             ) : (
-              <button className="send" title="发送（Enter）" aria-label="发送" onClick={submit} disabled={!input.trim()}>
+              <button className="send" title="发送（Enter）" aria-label="发送" onClick={submit} disabled={!input.trim() || busy}>
                 <PanelIcon name="send" />
               </button>
             )}

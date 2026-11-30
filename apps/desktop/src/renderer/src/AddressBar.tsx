@@ -1,67 +1,108 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { OmniboxSuggestion, TabSummary } from "../../shared/ipc";
 
 // Address bar (matrix D2–D9): URL/search input with a suggestions dropdown (history + engine
 // suggestions), inline completion of the top suggestion, site-info popup, zoom indicator, and
 // Chrome's reload variants. Enter navigates via the main process; editing always shows the full URL.
-export function AddressBar({
-  active,
-  showFullUrls,
-  bookmarked,
-  onToggleBookmark,
-}: {
+type AddressBarProps = {
   active?: TabSummary;
   showFullUrls: boolean;
   bookmarked: boolean;
   onToggleBookmark(): void;
-}) {
-  const [draft, setDraft] = useState<string | null>(null);
+};
+
+export function AddressBar({ active, showFullUrls, bookmarked, onToggleBookmark }: AddressBarProps) {
+  const context = `${active?.id ?? ""}:${active?.url ?? ""}`;
+  const [edit, setEdit] = useState<{ context: string; text: string } | null>(null);
+  const draft = edit?.context === context ? edit.text : null;
   const [suggestions, setSuggestions] = useState<OmniboxSuggestion[]>([]);
   const [selected, setSelected] = useState(-1);
-  const [siteOpen, setSiteOpen] = useState(false);
-  const [zoomOpen, setZoomOpen] = useState(false);
+  const [dismissed, setDismissed] = useState(false);
+  const [composing, setComposing] = useState(false);
+  const composition = useRef(false);
+  const [inlineAllowed, setInlineAllowed] = useState(false);
+  const [zoomFocused, setZoomFocused] = useState(false);
+  const [popover, setPopover] = useState<{ kind: "site" | "zoom"; context: string } | null>(null);
+  const siteOpen = popover?.context === context && popover.kind === "site";
+  const zoomOpen = popover?.context === context && popover.kind === "zoom";
+  const siteTrigger = useRef<HTMLButtonElement>(null);
+  const zoomTrigger = useRef<HTMLButtonElement>(null);
+  const sitePanel = useRef<HTMLDivElement>(null);
+  const zoomPanel = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
+  const ids = useId();
   const requestSeq = useRef(0);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+
+  const setDraft = (text: string | null) => {
+    ++requestSeq.current;
+    setEdit(text === null ? null : { context, text });
+    setSuggestions([]);
+    setSelected(-1);
+    setDismissed(false);
+  };
   /** Set on focus; the layout effect selects all once the full-URL value has committed. Selecting
    * inside the focus handler is too early: React re-renders with the full URL afterwards and moves
    * the caret to the end, so typing would append instead of replace. */
   const selectPending = useRef(false);
   const longPress = useRef<number | null>(null);
   const compact = displayUrl(active?.url ?? "", showFullUrls);
-  const open = draft !== null && suggestions.length > 0;
+  const open = draft !== null && !composing && !dismissed && suggestions.length > 0;
 
   // Inline completion (D4): the top search suggestion appears selected after what was typed.
   const top = open ? suggestions[0] : undefined;
-  const inline = top && top.kind === "suggest" && draft !== null && top.text.toLowerCase().startsWith(draft.toLowerCase()) && top.text.length > draft.length ? top.text : null;
-  const value = draft !== null ? (inline ?? draft) : compact;
+  const inline = inlineAllowed && selected < 0 && top && top.kind === "suggest" && draft && top.text.toLowerCase().startsWith(draft.toLowerCase()) && top.text.length > draft.length ? top.text : null;
+  const selectedRow = open && selected >= 0 ? suggestions[selected] : undefined;
+  const value = selectedRow ? (selectedRow.kind === "history" ? selectedRow.url ?? selectedRow.text : selectedRow.text) : draft !== null ? (inline ?? draft) : compact;
 
   useEffect(() => {
-    // Clearing on blur is enough; the dropdown is only rendered while `draft` is set.
-    if (draft === null) return;
-    const seq = ++requestSeq.current;
-    // History rows come without network so the dropdown opens immediately; engine suggestions merge in.
+    if (draft === null || composing || dismissed) return;
+    const requests = requestSeq;
+    const seq = ++requests.current;
+    let live = true;
+    let history: OmniboxSuggestion[] = [];
+    let engine: OmniboxSuggestion[] = [];
+    const publish = () => {
+      if (!live || seq !== requestSeq.current) return;
+      setSuggestions([...history, ...engine].slice(0, 8));
+    };
+    // Keep both sources even when the network response wins the race.
     void window.oab.omnibox.suggest(draft).then((rows) => {
-      if (seq !== requestSeq.current) return;
-      setSuggestions(rows);
-      setSelected(-1);
-    });
+      history = rows;
+      publish();
+    }).catch(() => undefined);
     const timer = window.setTimeout(() => {
       void window.oab.omnibox.searchSuggest(draft).then((rows) => {
-        if (seq !== requestSeq.current) return;
-        setSuggestions((current) => [...current.filter((row) => row.kind === "history"), ...rows].slice(0, 8));
-      });
+        engine = rows;
+        publish();
+      }).catch(() => undefined);
     }, 180);
-    return () => window.clearTimeout(timer);
-  }, [draft]);
+    return () => { live = false; ++requests.current; window.clearTimeout(timer); };
+  }, [draft, context, composing, dismissed]);
 
   useEffect(() => {
-    if (!inline || !input.current || draft === null) return;
+    if (composition.current || !inline || !input.current || draft === null) return;
     input.current.setSelectionRange(draft.length, inline.length);
   }, [inline, draft]);
 
   useEffect(() => {
-    return window.oab.shell.onFocusAddressBar(() => input.current?.focus());
+    return window.oab.shell.onFocusAddressBar(() => {
+      if (input.current === document.activeElement) input.current?.select();
+      else input.current?.focus();
+    });
   }, []);
+
+  const previousContext = useRef(context);
+  useLayoutEffect(() => {
+    if (previousContext.current !== context) {
+      previousContext.current = context;
+      if (document.activeElement === input.current && !composition.current) input.current?.select();
+    }
+  }, [context]);
 
   useLayoutEffect(() => {
     if (!selectPending.current || !input.current || draft === null) return;
@@ -72,22 +113,26 @@ export function AddressBar({
   const choose = (row: OmniboxSuggestion) => {
     const target = row.kind === "history" ? row.url ?? row.text : row.text;
     setDraft(null);
-    setSuggestions([]);
-    setSelected(-1);
     input.current?.blur();
     if (target.trim()) void window.oab.tabs.navigate(target);
   };
 
   const removeRow = async (row: OmniboxSuggestion) => {
     if (row.kind !== "history" || row.id === undefined) return;
-    await window.oab.omnibox.removeHistory(row.id);
-    const rows = await window.oab.omnibox.suggest(draft ?? "");
-    setSuggestions((current) => [...rows, ...current.filter((existing) => existing.kind === "suggest")]);
-    setSelected(-1);
+    const seq = ++requestSeq.current;
+    try {
+      await window.oab.omnibox.removeHistory(row.id);
+      if (!mounted.current || seq !== requestSeq.current) return;
+      setSuggestions((current) => current.filter((existing) => existing.kind !== "history" || existing.id !== row.id));
+      setSelected(-1);
+    } catch { /* Leave the row available to retry if removal fails. */ }
   };
 
   const onKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (composition.current || event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
     if (event.key === "Enter") {
+      event.preventDefault();
       const row = open && selected >= 0 ? suggestions[selected] : null;
       if (row) choose(row);
       else {
@@ -100,18 +145,28 @@ export function AddressBar({
       return;
     }
     if (event.key === "Escape") {
-      setDraft(null);
-      setSuggestions([]);
-      input.current?.blur();
+      event.preventDefault();
+      event.stopPropagation();
+      if (open) {
+        ++requestSeq.current;
+        setDismissed(true);
+        setSelected(-1);
+        setInlineAllowed(false);
+      } else {
+        setDraft(null);
+        input.current?.blur();
+      }
       return;
     }
     if (event.key === "ArrowDown" && open) {
       event.preventDefault();
+      ++requestSeq.current; // Freeze row identities while the user is choosing.
       setSelected((current) => Math.min(suggestions.length - 1, current + 1));
       return;
     }
     if (event.key === "ArrowUp" && open) {
       event.preventDefault();
+      ++requestSeq.current;
       setSelected((current) => Math.max(-1, current - 1));
       return;
     }
@@ -123,6 +178,48 @@ export function AddressBar({
       }
     }
   };
+
+  useEffect(() => {
+    if (!siteOpen && !zoomOpen) return;
+    const trigger = siteOpen ? siteTrigger.current : zoomTrigger.current;
+    const panel = siteOpen ? sitePanel.current : zoomPanel.current;
+    // Nonmodal: no focus trap. Tab leaves naturally; outside clicks never steal focus back.
+    if (siteOpen) panel?.focus();
+    else panel?.querySelector<HTMLButtonElement>("button")?.focus();
+    const outside = (event: Event) => {
+      if (event.target instanceof Node && !panel?.contains(event.target) && !trigger?.contains(event.target)) setPopover(null);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.isComposing || event.keyCode === 229) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setPopover(null);
+      trigger?.focus();
+    };
+    const blur = () => setPopover(null);
+    // Native page focus may leave the renderer without a DOM pointer/focusin event.
+    const focusOut = (event: FocusEvent) => { if (!event.relatedTarget) setPopover(null); };
+    document.addEventListener("pointerdown", outside, true);
+    document.addEventListener("focusin", outside);
+    document.addEventListener("focusout", focusOut);
+    document.addEventListener("keydown", escape, true);
+    window.addEventListener("blur", blur);
+    return () => {
+      document.removeEventListener("pointerdown", outside, true);
+      document.removeEventListener("focusin", outside);
+      document.removeEventListener("focusout", focusOut);
+      document.removeEventListener("keydown", escape, true);
+      window.removeEventListener("blur", blur);
+    };
+  }, [siteOpen, zoomOpen]);
+
+  useEffect(() => () => {
+    if (longPress.current !== null) window.clearTimeout(longPress.current);
+  }, []);
+
+  useEffect(() => {
+    if (open && selected >= 0) document.getElementById(`${ids}-option-${selected}`)?.scrollIntoView({ block: "nearest" });
+  }, [open, selected, ids]);
 
   const host = hostOf(active?.url ?? "");
   const secure = (active?.url ?? "").startsWith("https:");
@@ -145,7 +242,8 @@ export function AddressBar({
           event.preventDefault();
           void window.oab.shell.popupReloadMenu();
         }}
-        onMouseDown={() => {
+        onMouseDown={(event) => {
+          if (event.button !== 0) return;
           longPress.current = window.setTimeout(() => void window.oab.shell.popupReloadMenu(), 550);
         }}
         onMouseUp={() => {
@@ -155,35 +253,61 @@ export function AddressBar({
           if (longPress.current !== null) window.clearTimeout(longPress.current);
         }}
       >
-        ⟳
+        <Icon name="reload" />
       </button>
       <button
         className={`nav ${siteOpen ? "on" : ""}`}
         title={secure ? "连接安全" : host ? "连接不安全" : "站点信息"}
-        onClick={() => {
-          setSiteOpen((current) => !current);
-          setZoomOpen(false);
-        }}
+        ref={siteTrigger}
+        onClick={() => setPopover(siteOpen ? null : { kind: "site", context })}
         aria-label="Site information"
+        aria-haspopup="dialog"
+        aria-expanded={siteOpen}
+        aria-controls={siteOpen ? `${ids}-site` : undefined}
       >
         {/* Chrome replaced the padlock with this tune icon in Chrome 117; insecure pages keep a warning. */}
-        {host && !secure ? "⚠" : <TuneIcon />}
+        {host && !secure ? <Icon name="warning" /> : <TuneIcon />}
       </button>
       <div className="omnibox">
         <input
           ref={input}
           className="input"
           value={value}
-          onChange={(event) => setDraft(event.target.value)}
+          role="combobox"
+          aria-label="搜索或输入网址"
+          aria-autocomplete="both"
+          aria-expanded={open}
+          aria-controls={open ? `${ids}-suggestions` : undefined}
+          aria-activedescendant={selectedRow ? `${ids}-option-${selected}` : undefined}
+          autoComplete="off"
+          onChange={(event) => {
+            const native = event.nativeEvent as InputEvent;
+            setInlineAllowed(!composition.current && native.inputType === "insertText" && event.target.selectionStart === event.target.value.length);
+            setDraft(event.target.value);
+          }}
+          onCompositionStart={(event) => {
+            composition.current = true;
+            setComposing(true);
+            setInlineAllowed(false);
+            setDraft(event.currentTarget.value);
+          }}
+          onCompositionEnd={(event) => {
+            composition.current = false;
+            setComposing(false);
+            setInlineAllowed(false);
+            setDraft(event.currentTarget.value);
+          }}
           onKeyDown={onKeyDown}
           onFocus={() => {
             selectPending.current = true;
-            setDraft(active?.url ?? "");
+            setInlineAllowed(false);
+            setPopover(null);
+            setDraft(active?.url === "about:blank" ? "" : active?.url ?? "");
           }}
           onBlur={() => {
+            composition.current = false;
+            setComposing(false);
             setDraft(null);
-            setSuggestions([]);
-            setSelected(-1);
           }}
           onContextMenu={(event) => {
             event.preventDefault();
@@ -193,30 +317,33 @@ export function AddressBar({
           spellCheck={false}
         />
         {open ? (
-          <div className="suggestions" role="listbox">
+          <div className="suggestions" role="listbox" id={`${ids}-suggestions`} aria-label="地址与搜索建议">
             {suggestions.map((row, index) => (
               <div
                 key={`${row.kind}-${row.id ?? row.text}-${index}`}
                 className={`suggest-row ${index === selected ? "on" : ""}`}
                 role="option"
+                id={`${ids}-option-${index}`}
                 aria-selected={index === selected}
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => choose(row)}
-                onMouseEnter={() => setSelected(index)}
+                onMouseEnter={() => { ++requestSeq.current; setSelected(index); }}
               >
-                <span className="suggest-icon">{row.kind === "history" ? "🕘" : "🔍"}</span>
+                <span className="suggest-icon"><Icon name={row.kind === "history" ? "history" : "search"} /></span>
                 <span className="suggest-text">{highlight(row.text, draft ?? "")}</span>
                 {row.kind === "history" ? (
                   <button
                     className="suggest-remove"
                     aria-label="Remove from history"
+                    title="从历史记录移除（Shift+Backspace）"
+                    tabIndex={-1}
                     onMouseDown={(event) => event.preventDefault()}
                     onClick={(event) => {
                       event.stopPropagation();
                       void removeRow(row);
                     }}
                   >
-                    ×
+                    <Icon name="close" />
                   </button>
                 ) : null}
               </div>
@@ -227,19 +354,21 @@ export function AddressBar({
           className={`nav star ${bookmarked ? "on" : ""}`}
           title={bookmarked ? "取消收藏（⌘D）" : "收藏此页（⌘D）"}
           aria-label="Bookmark this page"
+          aria-pressed={bookmarked}
           disabled={(active?.url ?? "").startsWith("about:") || !active?.url}
           onClick={onToggleBookmark}
         >
-          {bookmarked ? "★" : "☆"}
+          <Icon name="star" filled={bookmarked} />
         </button>
       </div>
-      {zoom !== 100 ? (
-        <button className={`nav zoom-chip ${zoomOpen ? "on" : ""}`} onClick={() => setZoomOpen((current) => !current)} title="缩放">
+      {zoom !== 100 || zoomOpen || zoomFocused ? (
+        <button ref={zoomTrigger} onFocus={() => setZoomFocused(true)} onBlur={() => setZoomFocused(false)} className={`nav zoom-chip ${zoomOpen ? "on" : ""}`} onClick={() => setPopover(zoomOpen ? null : { kind: "zoom", context })} title="缩放"
+          aria-label={`缩放：${zoom}%`} aria-haspopup="dialog" aria-expanded={zoomOpen} aria-controls={zoomOpen ? `${ids}-zoom` : undefined}>
           {zoom}%
         </button>
       ) : null}
       {siteOpen ? (
-        <div className="site-panel" role="dialog">
+        <div className="site-panel" role="dialog" aria-modal="false" aria-label="站点信息" id={`${ids}-site`} ref={sitePanel} tabIndex={-1}>
           <strong>{host || "此页面"}</strong>
           <p className={secure ? "ok" : "warn"}>{secure ? "连接安全" : host ? "此页面不安全（不是 HTTPS）" : "尚未加载页面"}</p>
           <hr />
@@ -248,10 +377,10 @@ export function AddressBar({
         </div>
       ) : null}
       {zoomOpen ? (
-        <div className="zoom-panel" role="dialog">
-          <button onClick={() => void window.oab.tabs.zoomOut()} aria-label="Zoom out">−</button>
-          <button onClick={() => void window.oab.tabs.zoomReset()}>{zoom}%</button>
-          <button onClick={() => void window.oab.tabs.zoomIn()} aria-label="Zoom in">＋</button>
+        <div className="zoom-panel" role="dialog" aria-modal="false" aria-label="页面缩放" id={`${ids}-zoom`} ref={zoomPanel}>
+          <button onClick={() => void window.oab.tabs.zoomOut()} aria-label="Zoom out"><Icon name="minus" /></button>
+          <button onClick={() => void window.oab.tabs.zoomReset()} aria-label={`重置缩放（当前 ${zoom}%）`}>{zoom}%</button>
+          <button onClick={() => void window.oab.tabs.zoomIn()} aria-label="Zoom in"><Icon name="plus" /></button>
         </div>
       ) : null}
     </div>
@@ -289,6 +418,22 @@ function highlight(text: string, needle: string) {
       {text.slice(index + query.length)}
     </>
   );
+}
+
+type IconName = "reload" | "warning" | "history" | "search" | "close" | "star" | "minus" | "plus";
+
+function Icon({ name, filled = false }: { name: IconName; filled?: boolean }) {
+  const paths: Record<IconName, React.ReactNode> = {
+    reload: <><path d="M13 6a5.2 5.2 0 1 0 .1 4M13 2.5V6H9.5" /></>,
+    warning: <><path d="m8 2 6 11H2Z" /><path d="M8 6v3m0 2v.1" /></>,
+    history: <><circle cx="8" cy="8" r="5.5" /><path d="M8 4.5V8l2.5 1.5" /></>,
+    search: <><circle cx="7" cy="7" r="4.5" /><path d="m10.5 10.5 3 3" /></>,
+    close: <path d="m4 4 8 8M12 4l-8 8" />,
+    star: <path d="m8 1.8 1.9 3.9 4.3.6-3.1 3 .7 4.3L8 11.6l-3.8 2 .7-4.3-3.1-3 4.3-.6Z" fill={filled ? "currentColor" : "none"} />,
+    minus: <path d="M3 8h10" />,
+    plus: <path d="M3 8h10M8 3v10" />,
+  };
+  return <svg width={name === "close" ? undefined : 16} height={name === "close" ? undefined : 16} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">{paths[name]}</svg>;
 }
 
 /** Chrome's toolbar chevrons, drawn as paths so they stay crisp at any DPI. */

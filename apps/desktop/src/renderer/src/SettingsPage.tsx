@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { AgentMode, AppSettingsView, SearchEngine, TabLayout } from "../../shared/ipc";
 
 type Section = "ai" | "appearance" | "privacy" | "shortcuts";
@@ -46,8 +46,15 @@ export function SettingsPage({ railWidth, onClose }: { railWidth: number; onClos
   const [key, setKey] = useState("");
   const [status, setStatus] = useState("");
 
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const [loadError, setLoadError] = useState("");
+  const [busy, setBusy] = useState("");
+  const actionPending = useRef(false);
+
   useEffect(() => {
+    let active = true;
     void window.oab.settings.get().then((v) => {
+      if (!active) return;
       setView(v);
       setProviderId(v.provider.id === "deepseek" ? "deepseek" : "custom");
       setBaseUrl(v.provider.baseUrl ?? "");
@@ -59,10 +66,28 @@ export function SettingsPage({ railWidth, onClose }: { railWidth: number; onClos
       setSearchEngine(v.searchEngine);
       setFullUrls(v.alwaysShowFullUrls);
       setTabLayout(v.tabLayout);
+    }).catch(() => {
+      if (active) setLoadError("设置加载失败，请重试。快捷键仍可查看。");
     });
-  }, []);
+    return () => { active = false; };
+  }, [loadAttempt]);
 
-  const save = async () => {
+  const runAction = async (label: string, action: () => Promise<void>) => {
+    if (actionPending.current) return;
+    actionPending.current = true;
+    setBusy(label);
+    setStatus("");
+    try {
+      await action();
+    } catch {
+      setStatus(`${label}失败，请重试。输入已保留。`);
+    } finally {
+      actionPending.current = false;
+      setBusy("");
+    }
+  };
+
+  const save = () => runAction("保存设置", async () => {
     await window.oab.settings.save({
       provider: providerId === "deepseek" ? { id: "deepseek", name: "DeepSeek", model } : { id: "custom", name: "Custom (OpenAI compatible)", baseUrl, api: "openai-completions", model },
       defaultMode,
@@ -73,88 +98,101 @@ export function SettingsPage({ railWidth, onClose }: { railWidth: number; onClos
       alwaysShowFullUrls: fullUrls,
       tabLayout,
     });
-    setStatus("已保存");
-    window.setTimeout(() => setStatus(""), 1500);
-  };
+    setStatus("设置已保存");
+  });
 
-  const saveKey = async () => {
-    try {
-      const result = await window.oab.settings.setApiKey(key.trim());
-      setKey("");
-      setStatus(result.stored ? "Key 已加密保存" : "系统钥匙串不可用，Key 未保存（将继续使用环境变量）");
-      setView((v) => (v ? { ...v, hasApiKey: result.stored } : v));
-    } catch (error) {
-      setStatus(error instanceof Error ? error.message : String(error));
-    }
-  };
+  const saveKey = () => runAction("保存 Key", async () => {
+    const submittedKey = key;
+    const result = await window.oab.settings.setApiKey(submittedKey.trim());
+    if (result.stored) setKey((current) => current === submittedKey ? "" : current);
+    setStatus(result.stored ? "Key 已加密保存" : "系统钥匙串不可用，Key 未保存（将继续使用环境变量）");
+    setView((v) => (v ? { ...v, hasApiKey: result.stored } : v));
+  });
+
+  const pickDirectory = () => runAction("选择交付目录", async () => {
+    const originalDir = workspaceDir;
+    const dir = await window.oab.settings.pickDirectory();
+    if (dir) setWorkspaceDir((current) => current === originalDir ? dir : current);
+  });
+
+  const clearBrowsingData = () => runAction("清除浏览数据", async () => {
+    await window.oab.settings.clearBrowsingData();
+    setStatus("已清除浏览数据");
+  });
 
   return (
-    <div className="settings" style={{ left: railWidth }}>
+    <div className="settings" style={{ left: railWidth }} role="dialog" aria-label="设置" tabIndex={-1}>
       <div className="settings-head">
         <h2>设置</h2>
-        <button className="nav" onClick={onClose} aria-label="Close settings">✕</button>
+        <button className="nav" onClick={onClose} aria-label="Close settings" title="关闭设置（Esc）"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg></button>
       </div>
       <div className="settings-layout">
         <nav className="settings-nav" aria-label="设置分组">
           {SECTIONS.map((item) => (
-            <button key={item.id} className={section === item.id ? "on" : ""} onClick={() => setSection(item.id)}>
+            <button key={item.id} className={section === item.id ? "on" : ""} aria-current={section === item.id ? "page" : undefined} onClick={() => setSection(item.id)}>
               {item.label}
             </button>
           ))}
         </nav>
         <div className="settings-body">
-          {section === "ai" ? (
+          {!view && section !== "shortcuts" ? (
+            <div className="surface-state" role={loadError ? "alert" : "status"} aria-busy={!loadError}>
+              <p className="surface-state-title">{loadError ? "设置加载失败" : "正在加载设置…"}</p>
+              {loadError ? <><p>{loadError}</p><button className="surface-state-action" onClick={() => { setLoadError(""); setLoadAttempt((attempt) => attempt + 1); }}>重新加载设置</button></> : null}
+            </div>
+          ) : null}
+          {view && section === "ai" ? (
             <>
               <section>
                 <h3>模型</h3>
-                <label>提供商</label>
-                <select value={providerId} onChange={(e) => setProviderId(e.target.value)}>
+                <label htmlFor="settings-provider">提供商</label>
+                <select id="settings-provider" value={providerId} onChange={(e) => setProviderId(e.target.value)}>
                   <option value="deepseek">DeepSeek</option>
                   <option value="custom">OpenAI 兼容（自定义）</option>
                 </select>
                 {providerId === "custom" ? (
                   <>
-                    <label>Base URL</label>
-                    <input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="https://api.example.com/v1" />
+                    <label htmlFor="settings-base-url">Base URL</label>
+                    <input id="settings-base-url" spellCheck={false} value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="https://api.example.com/v1" />
                   </>
                 ) : null}
-                <label>模型 ID</label>
-                <input value={model} onChange={(e) => setModel(e.target.value)} placeholder={providerId === "deepseek" ? "deepseek-flash" : "model-name"} />
-                <label>
+                <label htmlFor="settings-model">模型 ID</label>
+                <input id="settings-model" spellCheck={false} value={model} onChange={(e) => setModel(e.target.value)} placeholder={providerId === "deepseek" ? "deepseek-flash" : "model-name"} />
+                <label htmlFor="settings-api-key">
                   API Key {view?.hasApiKey ? <span className="ok">已保存</span> : <span className="warn">未设置</span>}
                 </label>
                 <div className="row">
-                  <input type="password" value={key} onChange={(e) => setKey(e.target.value)} placeholder={view?.hasApiKey ? "••••••••（输入新 Key 以替换）" : "sk-…"} />
-                  <button onClick={() => void saveKey()} disabled={!key.trim()}>保存 Key</button>
+                  <input id="settings-api-key" type="password" autoComplete="off" aria-describedby="settings-key-hint" value={key} onChange={(e) => setKey(e.target.value)} placeholder={view?.hasApiKey ? "••••••••（输入新 Key 以替换）" : "sk-…"} />
+                  <button onClick={() => void saveKey()} disabled={!key.trim() || !!busy}>{busy === "保存 Key" ? "正在保存 Key…" : "保存 Key"}</button>
                 </div>
-                {!view?.keyStorageAvailable ? <p className="hint">系统钥匙串不可用：Key 无法加密保存，将回退到环境变量。</p> : null}
+                <p id="settings-key-hint" className="hint">{!view.keyStorageAvailable ? "系统钥匙串不可用：Key 无法加密保存，将回退到环境变量。" : "输入 Key 后可保存；留空不会替换已有 Key。"}</p>
               </section>
               <section>
                 <h3>Agent</h3>
-                <label>默认模式</label>
-                <select value={defaultMode} onChange={(e) => setDefaultMode(e.target.value as AgentMode)}>
+                <label htmlFor="settings-default-mode">默认模式</label>
+                <select id="settings-default-mode" value={defaultMode} onChange={(e) => setDefaultMode(e.target.value as AgentMode)}>
                   <option value="chat">对话（只读）</option>
                   <option value="local">本机（无约束）</option>
                 </select>
-                <label>交付目录</label>
+                <label htmlFor="settings-workspace">交付目录</label>
                 <div className="row">
-                  <input value={workspaceDir} onChange={(e) => setWorkspaceDir(e.target.value)} />
-                  <button onClick={() => void window.oab.settings.pickDirectory().then((dir) => dir && setWorkspaceDir(dir))}>选择…</button>
+                  <input id="settings-workspace" value={workspaceDir} onChange={(e) => setWorkspaceDir(e.target.value)} />
+                  <button onClick={() => void pickDirectory()} disabled={!!busy}>{busy === "选择交付目录" ? "正在选择…" : "选择目录…"}</button>
                 </div>
               </section>
             </>
           ) : null}
 
-          {section === "appearance" ? (
+          {view && section === "appearance" ? (
             <section>
               <h3>外观与行为</h3>
-              <label>标签页布局</label>
-              <select value={tabLayout} onChange={(e) => setTabLayout(e.target.value as TabLayout)}>
+              <label htmlFor="settings-tab-layout">标签页布局</label>
+              <select id="settings-tab-layout" value={tabLayout} onChange={(e) => setTabLayout(e.target.value as TabLayout)}>
                 <option value="horizontal">水平（Chrome / Tabbit 形态，默认）</option>
                 <option value="vertical">垂直（左侧图标栏，⌘⇧L 折叠）</option>
               </select>
-              <label>默认搜索引擎</label>
-              <select value={searchEngine} onChange={(e) => setSearchEngine(e.target.value as SearchEngine)}>
+              <label htmlFor="settings-search-engine">默认搜索引擎</label>
+              <select id="settings-search-engine" value={searchEngine} onChange={(e) => setSearchEngine(e.target.value as SearchEngine)}>
                 <option value="google">Google</option>
                 <option value="duckduckgo">DuckDuckGo</option>
                 <option value="bing">Bing</option>
@@ -171,17 +209,17 @@ export function SettingsPage({ railWidth, onClose }: { railWidth: number; onClos
             </section>
           ) : null}
 
-          {section === "privacy" ? (
+          {view && section === "privacy" ? (
             <>
               <section>
                 <h3>AI 不可访问的网站</h3>
-                <p className="hint">每行一个域名（含子域名）。名单里的网站在对话和本机模式下都不会被 Agent 打开或读取。</p>
-                <textarea value={blocked} onChange={(e) => setBlocked(e.target.value)} rows={5} placeholder={"bank.example.com\ninternal.example.com"} />
+                <p id="settings-blocked-hint" className="hint">每行一个域名（含子域名）。名单里的网站在对话和本机模式下都不会被 Agent 打开或读取。</p>
+                <textarea aria-label="AI 不可访问的网站" aria-describedby="settings-blocked-hint" value={blocked} onChange={(e) => setBlocked(e.target.value)} rows={5} placeholder={"bank.example.com\ninternal.example.com"} />
               </section>
               <section>
                 <h3>浏览数据</h3>
                 <p className="hint">主会话会像普通浏览器一样保留登录状态。清除后所有网站退出登录，任务历史与浏览历史记录保留。</p>
-                <button onClick={() => void window.oab.settings.clearBrowsingData().then(() => setStatus("已清除浏览数据"))}>清除浏览数据</button>
+                <button onClick={() => void clearBrowsingData()} disabled={!!busy}>{busy === "清除浏览数据" ? "正在清除…" : "清除浏览数据"}</button>
               </section>
             </>
           ) : null}
@@ -189,7 +227,7 @@ export function SettingsPage({ railWidth, onClose }: { railWidth: number; onClos
           {section === "shortcuts" ? (
             <section>
               <h3>快捷键</h3>
-              <table className="shortcut-table">
+              <table className="shortcut-table" aria-label="浏览器快捷键参考">
                 <tbody>
                   {SHORTCUTS.map(([keys, description]) => (
                     <tr key={keys}>
@@ -204,8 +242,8 @@ export function SettingsPage({ railWidth, onClose }: { railWidth: number; onClos
         </div>
       </div>
       <div className="settings-foot">
-        <span className="status-text">{status}</span>
-        <button className="send" onClick={() => void save()}>保存</button>
+        <span className="status-text" role="status" aria-live="polite">{busy ? `${busy}…` : status}</span>
+        <button className="send" onClick={() => void save()} disabled={!view || !!busy}>{busy === "保存设置" ? "正在保存…" : "保存"}</button>
       </div>
     </div>
   );

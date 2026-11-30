@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { LAYOUT } from "../../shared/ipc";
 import type { BookmarkEntry, LayoutState, TabLayout, TabSummary } from "../../shared/ipc";
 import { AddressBar } from "./AddressBar";
 import { AgentPanel, type AgentPanelHandle } from "./AgentPanel";
 import { BookmarksBar } from "./BookmarksBar";
-import { DownloadsBubble, DownloadsPage } from "./Downloads";
+import { DownloadsIndicator, DownloadsPage } from "./Downloads";
 import { FindBar } from "./FindBar";
 import { HistoryDrawer } from "./HistoryDrawer";
 import { HistoryPage } from "./HistoryPage";
@@ -17,6 +17,17 @@ import { TabStrip } from "./TabStrip";
 /** Page-area overlays hide the native page views while they are open. */
 type Overlay = "none" | "taskHistory" | "settings" | "browserHistory" | "downloads";
 const PAGE_OVERLAYS: Overlay[] = ["settings", "browserHistory", "downloads"];
+const clampPanelWidth = (width: number) => Math.max(280, Math.min(560, Math.round(width)));
+
+function ToolbarIcon({ kind }: { kind: "window" | "settings" | "chat" }) {
+  return (
+    <svg className="toolbar-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+      {kind === "window" ? <><rect x="8" y="8" width="12" height="12" rx="2" /><path d="M16 5V4H4v12h1" /></> : null}
+      {kind === "settings" ? <><path d="m9 3-.7 2.4-2 .9L4 5.8l-2 3.4 1.7 1.8v2L2 14.8l2 3.4 2.3-.5 2 .9L9 21h6l.7-2.4 2-.9 2.3.5 2-3.4-1.7-1.8v-2L22 9.2l-2-3.4-2.3.5-2-.9L15 3Z" /><circle cx="12" cy="12" r="3" /></> : null}
+      {kind === "chat" ? <><rect x="3" y="4" width="18" height="16" rx="3" /><path d="M15 4v16M7 9l3 3-3 3" /></> : null}
+    </svg>
+  );
+}
 
 // The shell's UI: a left vertical tab rail, a top bar (address bar), and a right sidebar (agent panel).
 // Page views are native WebContentsViews laid out by the main process in the remaining area;
@@ -33,7 +44,37 @@ export function App() {
   const [bookmarks, setBookmarks] = useState<BookmarkEntry[]>([]);
   const [model, setModel] = useState("");
   const [findOpen, setFindOpen] = useState(false);
+  const findTrigger = useRef<HTMLElement | null>(null);
   const panel = useRef<AgentPanelHandle>(null);
+  const settingsTrigger = useRef<HTMLButtonElement>(null);
+  const chatTrigger = useRef<HTMLButtonElement>(null);
+  const overlayRef = useRef<Overlay>("none");
+  const returnFocus = useRef<HTMLElement | null>(null);
+  const restoreFocus = useRef(false);
+  const visibilityRequest = useRef(0);
+  const pageVisibility = useRef<Promise<void>>(Promise.resolve());
+  const drag = useRef<{ startX: number; startWidth: number; width: number; lastSent: number } | null>(null);
+  const panelVisibleRef = useRef(panelVisible);
+  const openOverlay = useCallback((next: Exclude<Overlay, "none">, trigger?: HTMLElement | null) => {
+    if (overlayRef.current === next) return;
+    const focused = trigger ?? document.activeElement;
+    // Capture at the action, before the child has focused itself.
+    if (focused instanceof HTMLElement && focused !== document.body && !focused.closest('.settings, .page-overlay, .history')) {
+      returnFocus.current = focused;
+    } else if (overlayRef.current === "none") {
+      returnFocus.current = null;
+    }
+    restoreFocus.current = false;
+    overlayRef.current = next;
+    setOverlay(next);
+  }, []);
+
+  const closeOverlay = useCallback((restore = true) => {
+    if (overlayRef.current === "none") return;
+    restoreFocus.current = restore;
+    overlayRef.current = "none";
+    setOverlay("none");
+  }, []);
   const active = tabs.find((t) => t.active);
   // Horizontal Chrome-like strip by default; the vertical rail stays available from the View menu.
   const vertical = tabLayout === "vertical";
@@ -51,8 +92,11 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    void window.oab.settings.get().then((view) => setModel(view.provider.model));
-  }, []);
+    if (overlay === "settings") return;
+    let active = true;
+    void window.oab.settings.get().then((view) => { if (active) setModel(view.provider.model); }).catch(() => undefined);
+    return () => { active = false; };
+  }, [overlay]);
 
   useEffect(() => {
     void window.oab.bookmarks.list().then(setBookmarks);
@@ -66,6 +110,7 @@ export function App() {
       setShowFullUrls(state.showFullUrls);
       setShowBookmarksBar(state.showBookmarksBar);
       setPanelWidth(state.panelWidth);
+      panelVisibleRef.current = state.panelVisible;
       setPanelVisible(state.panelVisible);
     });
     return window.oab.shell.onLayoutChanged((state) => {
@@ -73,10 +118,15 @@ export function App() {
       setRailCollapsed(state.railCollapsed);
       setShowFullUrls(state.showFullUrls);
       setShowBookmarksBar(state.showBookmarksBar);
-      setPanelWidth(state.panelWidth);
+      if (!drag.current) setPanelWidth(state.panelWidth);
+      if (!state.panelVisible && panelVisibleRef.current) {
+        if (overlayRef.current === "taskHistory") closeOverlay(false);
+        if (document.activeElement?.closest(".sidebar, .panel-resizer")) chatTrigger.current?.focus({ preventScroll: true });
+      }
+      panelVisibleRef.current = state.panelVisible;
       setPanelVisible(state.panelVisible);
     });
-  }, []);
+  }, [closeOverlay]);
 
   // Every overlay and the top bar end where the sidebar begins; one CSS variable keeps them in sync
   // with the main process's contentBounds math (A1). The header variables carry the tab layout.
@@ -92,26 +142,74 @@ export function App() {
     // With the vertical rail the panel hugs the omnibox row and the bookmarks bar stays beside it;
     // with horizontal tabs both run the full width, so the panel starts below the whole header.
     style.setProperty("--panel-top", `${vertical ? pageTop : pageTop + band}px`);
-    // Horizontal tabs let the omnibox row and the bookmarks bar run the full window width;
-    // the vertical rail keeps them ending at the sidebar.
+    // The toolbar is always above the sidebar. Only the bookmark band shares the sidebar's
+    // horizontal space in the vertical layout.
     style.setProperty("--topbar-right", vertical ? `${panelVisible ? panelWidth : 0}px` : "0px");
   }, [panelVisible, panelWidth, railWidth, stripTop, pageTop, band, vertical]);
 
+  const pageHidden = PAGE_OVERLAYS.includes(overlay);
   useEffect(() => {
-    void window.oab.shell.setPageHidden(PAGE_OVERLAYS.includes(overlay));
+    // Switching shell pages must not send an intermediate show/hide.
+    visibilityRequest.current++;
+    pageVisibility.current = window.oab.shell.setPageHidden(pageHidden);
+  }, [pageHidden]);
+
+  useEffect(() => {
+    let cancelled = false;
+    let frame = 0;
+    const generation = visibilityRequest.current;
+    const focusSurface = () => {
+      frame = requestAnimationFrame(() => {
+        if (cancelled || generation !== visibilityRequest.current || overlayRef.current !== overlay || document.querySelector(".permission-pop")) return;
+        if (PAGE_OVERLAYS.includes(overlay)) {
+          const surface = document.querySelector<HTMLElement>(overlay === "settings" ? ".settings" : ".page-overlay");
+          const target = overlay === "browserHistory"
+            ? surface?.querySelector<HTMLElement>(".page-overlay-search")
+            : surface?.querySelector<HTMLElement>(overlay === "settings" ? ".settings-head button" : ".page-overlay-head button");
+          (target ?? surface)?.focus({ preventScroll: true });
+        } else if (overlay === "none" && restoreFocus.current) {
+          restoreFocus.current = false;
+          const target = returnFocus.current;
+          if (target?.isConnected && !target.closest("[inert]") && !target.matches(":disabled")) target.focus({ preventScroll: true });
+          else if (panelVisibleRef.current) panel.current?.focusComposer();
+          else (settingsTrigger.current ?? chatTrigger.current)?.focus({ preventScroll: true });
+        }
+      });
+    };
+    void pageVisibility.current.then(focusSurface, () => { /* Never focus a page still covered by a native view. */ });
+    return () => { cancelled = true; cancelAnimationFrame(frame); };
   }, [overlay]);
+
+  useEffect(() => {
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.keyCode === 229 || document.querySelector(".permission-pop")) return;
+      // Child popovers and HistoryDrawer get first refusal through normal bubbling.
+      if (PAGE_OVERLAYS.includes(overlayRef.current)) {
+        event.preventDefault();
+        closeOverlay();
+      }
+    };
+    window.addEventListener("keydown", onEscape);
+    return () => window.removeEventListener("keydown", onEscape);
+  }, [closeOverlay]);
 
   // Menu-driven actions (⌘D / ⌘F / ⌘Y / ⌘⇧J and the Bookmarks bar toggle).
   useEffect(() => {
-    const offHistory = window.oab.shell.onOpenHistory(() => setOverlay("browserHistory"));
-    const offDownloads = window.oab.shell.onOpenDownloads(() => setOverlay("downloads"));
-    const offFind = window.oab.shell.onOpenFind(() => setFindOpen(true));
+    const offHistory = window.oab.shell.onOpenHistory(() => openOverlay("browserHistory"));
+    const offDownloads = window.oab.shell.onOpenDownloads(() => openOverlay("downloads"));
+    const offFind = window.oab.shell.onOpenFind(() => {
+      const existing = document.querySelector<HTMLInputElement>(".findbar input");
+      if (existing) { existing.focus(); existing.select(); return; }
+      if (overlayRef.current !== "none") return;
+      findTrigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      setFindOpen(true);
+    });
     return () => {
       offHistory();
       offDownloads();
       offFind();
     };
-  }, []);
+  }, [openOverlay]);
 
   // ⌘D: toggle a bookmark for the current page. The star button does the same.
   const toggleBookmark = () => {
@@ -130,6 +228,7 @@ export function App() {
   // keys that reach the page views, so the shell covers the same keys while it has the focus.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
       if (event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && event.key === "\\") {
         // Cmd-\ also arrives through the View menu; this is the fallback when the shell has focus.
         event.preventDefault();
@@ -168,86 +267,122 @@ export function App() {
       <div className="topbar" style={{ left: railWidth, top: stripTop }}>
         <AddressBar active={active} showFullUrls={showFullUrls} bookmarked={Boolean(currentBookmark)} onToggleBookmark={toggleBookmark} />
         <span className="strip-actions">
-          <button className="nav" title="新临时窗口（关闭后不保留登录状态）" onClick={() => void window.oab.shell.newTemporaryWindow()}>
-            ⧉
+          <button type="button" className="nav" title="新临时窗口（关闭后不保留登录状态）" aria-label="新建临时窗口，关闭后不保留登录状态" onClick={() => void window.oab.shell.newTemporaryWindow()}>
+            <ToolbarIcon kind="window" />
           </button>
-          <button className={`nav ${overlay === "settings" ? "on" : ""}`} title="设置" onClick={() => setOverlay(overlay === "settings" ? "none" : "settings")}>
-            ⚙
+          <DownloadsIndicator open={overlay === "downloads"} onToggle={(trigger) => overlay === "downloads" ? closeOverlay() : openOverlay("downloads", trigger)} />
+          <button ref={settingsTrigger} type="button" className={`nav ${overlay === "settings" ? "on" : ""}`} title="设置" aria-label="设置" aria-expanded={overlay === "settings"} onClick={(event) => overlay === "settings" ? closeOverlay() : openOverlay("settings", event.currentTarget)}>
+            <ToolbarIcon kind="settings" />
           </button>
           <button
+            ref={chatTrigger}
+            type="button"
             className={`chat-toggle ${panelVisible ? "on" : ""}`}
-            title="显示 / 隐藏 Agent 面板（⌘\\）"
+            title="显示 / 隐藏 AI 助手（⌘\\）"
+            aria-label="Chat：显示或隐藏 AI 助手"
+            aria-controls="agent-sidebar"
             aria-pressed={panelVisible}
             onClick={() => void window.oab.shell.togglePanel()}
           >
-            »&nbsp;Chat
+            <ToolbarIcon kind="chat" /><span>Chat</span>
           </button>
         </span>
       </div>
       {showBookmarksBar ? <BookmarksBar bookmarks={bookmarks} railWidth={railWidth} top={stripTop + LAYOUT.stripHeight} /> : null}
       {panelVisible ? (
-        <>
           <div
             className="panel-resizer"
             role="separator"
-            aria-label="调整面板宽度"
-            style={{ right: panelWidth - 6 }}
-            onMouseDown={(event) => {
+            tabIndex={0}
+            aria-label="调整 AI 助手宽度"
+            aria-orientation="vertical"
+            aria-controls="agent-sidebar"
+            aria-valuemin={280}
+            aria-valuemax={560}
+            aria-valuenow={panelWidth}
+            aria-valuetext={`${panelWidth} 像素`}
+            title="调整 AI 助手宽度：左右方向键，Home 最窄，End 最宽"
+            style={{ right: panelWidth - 6, touchAction: "none" }}
+            onKeyDown={(event) => {
+              if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return;
+              const step = event.shiftKey ? 40 : 10;
+              const width = event.key === "Home" ? 280 : event.key === "End" ? 560
+                : event.key === "ArrowLeft" ? clampPanelWidth(panelWidth + step)
+                : event.key === "ArrowRight" ? clampPanelWidth(panelWidth - step) : null;
+              if (width === null) return;
               event.preventDefault();
-              const startX = event.clientX;
-              const startWidth = panelWidth;
-              // The handle lives inside the sidebar, so the mousedown lands in the renderer; Chromium
-              // keeps sending the drag to the view that received the press, so the page view can stay
-              // visible and resize live (no curtain, no black frame).
-              let lastSent = 0;
-              const onMove = (move: MouseEvent) => {
-                const width = Math.max(280, Math.min(560, startWidth + (startX - move.clientX)));
-                setPanelWidth(width);
-                const now = performance.now();
-                if (now - lastSent > 40) {
-                  lastSent = now;
-                  void window.oab.shell.setPanelWidth(width);
-                }
-              };
-              const onUp = (up: MouseEvent) => {
-                window.removeEventListener("mousemove", onMove);
-                window.removeEventListener("mouseup", onUp);
-                void window.oab.shell.setPanelWidth(Math.max(280, Math.min(560, startWidth + (startX - up.clientX))));
-              };
-              window.addEventListener("mousemove", onMove);
-              window.addEventListener("mouseup", onUp);
+              setPanelWidth(width);
+              void window.oab.shell.setPanelWidth(width);
+            }}
+            onPointerDown={(event) => {
+              if (event.button !== 0 || !event.isPrimary) return;
+              event.preventDefault();
+              event.currentTarget.focus({ preventScroll: true });
+              event.currentTarget.setPointerCapture(event.pointerId);
+              // Capture keeps the drag in the shell even across the native page boundary.
+              drag.current = { startX: event.clientX, startWidth: panelWidth, width: panelWidth, lastSent: 0 };
+            }}
+            onPointerMove={(event) => {
+              const current = drag.current;
+              if (!current || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
+              current.width = clampPanelWidth(current.startWidth + current.startX - event.clientX);
+              setPanelWidth(current.width);
+              const now = performance.now();
+              if (now - current.lastSent > 40) {
+                current.lastSent = now;
+                void window.oab.shell.setPanelWidth(current.width);
+              }
+            }}
+            onPointerUp={(event) => {
+              const current = drag.current;
+              if (!current || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
+              const width = clampPanelWidth(current.startWidth + current.startX - event.clientX);
+              drag.current = null;
+              setPanelWidth(width);
+              void window.oab.shell.setPanelWidth(width);
+              event.currentTarget.releasePointerCapture(event.pointerId);
+            }}
+            onPointerCancel={() => {
+              if (drag.current) void window.oab.shell.setPanelWidth(drag.current.width);
+              drag.current = null;
+            }}
+            onLostPointerCapture={() => {
+              if (drag.current) void window.oab.shell.setPanelWidth(drag.current.width);
+              drag.current = null;
             }}
           />
-          <aside className="sidebar" style={{ width: panelWidth }}>
-            <AgentPanel ref={panel} model={model} activeTab={active} onOpenHistory={() => setOverlay("taskHistory")} onPromptSent={() => setOverlay((current) => (current === "taskHistory" ? "none" : current))} />
-            {overlay === "taskHistory" ? (
-              <HistoryDrawer
-                onClose={() => setOverlay("none")}
-                onOpenConversation={(conversation) => {
-                  panel.current?.continueConversation(conversation);
-                  setOverlay("none");
-                }}
-              />
-            ) : null}
-          </aside>
-        </>
       ) : null}
+      {/* Keep the task subscription alive even when the user collapses the panel. */}
+      <aside id="agent-sidebar" className="sidebar" hidden={!panelVisible} aria-label="AI 助手" style={{ width: panelWidth }}>
+        <AgentPanel ref={panel} inert={!panelVisible || overlay === "taskHistory"} model={model} activeTab={active} onOpenHistory={(trigger) => openOverlay("taskHistory", trigger)} onPromptSent={() => { if (overlayRef.current === "taskHistory") closeOverlay(false); }} />
+        {panelVisible && overlay === "taskHistory" ? (
+          <HistoryDrawer
+            onClose={() => closeOverlay()}
+            onOpenConversation={(conversation) => {
+              panel.current?.continueConversation(conversation);
+              closeOverlay(false);
+            }}
+          />
+        ) : null}
+      </aside>
       {findOpen && overlay === "none" ? (
         <FindBar
-          railWidth={railWidth}
-          top={pageTop + band}
+          top={stripTop + 3}
           onClose={() => {
             setFindOpen(false);
-            void window.oab.tabs.stopFind();
+            const target = findTrigger.current;
+            const fallback = document.querySelector<HTMLInputElement>(".omnibox .input");
+            (target?.isConnected && target !== document.body && !target.matches(":disabled") ? target : fallback)?.focus({ preventScroll: true });
           }}
         />
       ) : null}
-      {isNewTab && overlay === "none" ? <NewTabPage model={model} railWidth={railWidth} top={pageTop + band} /> : null}
-      {overlay === "settings" ? <SettingsPage railWidth={railWidth} onClose={() => setOverlay("none")} /> : null}
-      {overlay === "browserHistory" ? <HistoryPage railWidth={railWidth} onClose={() => setOverlay("none")} /> : null}
-      {overlay === "downloads" ? <DownloadsPage railWidth={railWidth} onClose={() => setOverlay("none")} /> : null}
-      <DownloadsBubble railWidth={railWidth} onOpenAll={() => setOverlay("downloads")} />
-      <PermissionPrompt railWidth={railWidth} />
+      {isNewTab && overlay === "none" ? <NewTabPage model={model} railWidth={railWidth} top={pageTop + band} onTaskSent={() => {
+        if (!panelVisibleRef.current) void window.oab.shell.togglePanel().catch(() => { /* The task has already been submitted. */ });
+      }} /> : null}
+      {overlay === "settings" ? <SettingsPage railWidth={railWidth} onClose={() => closeOverlay()} /> : null}
+      {overlay === "browserHistory" ? <HistoryPage railWidth={railWidth} onClose={() => closeOverlay()} /> : null}
+      {overlay === "downloads" ? <DownloadsPage railWidth={railWidth} onClose={() => closeOverlay()} /> : null}
+      <PermissionPrompt railWidth={railWidth} top={stripTop} />
     </>
   );
 }

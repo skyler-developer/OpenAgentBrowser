@@ -17,6 +17,7 @@
     "verify:pi": "node packages/agent-core/verify/pi-integration.mjs",
     "verify:cdp": "pnpm --filter @oab/desktop verify:cdp",
     "verify:agent": "pnpm build && pnpm --filter @oab/desktop verify:agent",
+    "verify:ui": "pnpm build && pnpm --filter @oab/desktop verify:ui",
     "verify:bench": "node packages/agent-core/verify/bench.mjs"
   },
   "devDependencies": {

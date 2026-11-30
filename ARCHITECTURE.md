@@ -62,6 +62,8 @@ The main process is the only place that touches `WebContents`. The agent process
 
 ## Shell UI (Chrome-aligned, Tabbit-shaped agent panel)
 
+Every feature that adds or changes desktop UI must use the [UI and interaction guidelines](docs/reference/ui-interaction-guidelines.md) for design, implementation, and review. Apply the checklist to the affected surfaces; this does not require a rewrite of untouched screens.
+
 The renderer draws the Chrome/Tabbit header in three rows: a horizontal tab strip (default) ending
 in `+`, an omnibox row (back/forward/reload, site info, address pill with the bookmark star, zoom
 chip, window actions, `» Chat` panel toggle), and an optional bookmarks bar. Below it the page area

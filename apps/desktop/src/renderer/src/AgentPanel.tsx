@@ -422,7 +422,7 @@ export const AgentPanel = forwardRef<
   };
 
   return (
-    <div className={`agent ${mode === "local" ? "local" : ""}`}>
+    <div className={`agent-panel ${mode === "local" ? "local" : ""}`}>
       <div className="agent-head">
         <span className={`status ${state}`} title={statusText}>
           {statusText}

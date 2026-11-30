@@ -15,7 +15,9 @@
 }
 
 /* ---- frame ---- */
-.agent {
+/* The shell class must not be `.agent`: assistant rows are `.entry.agent`, and inheriting the
+   shell's height: 100% / min-height: 0 collapsed every message to zero height. */
+.agent-panel {
   --pad-x: 12px;
   display: flex;
   flex-direction: column;
@@ -648,7 +650,7 @@
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
 }
 
-.agent.local .mode-switch button.on {
+.agent-panel.local .mode-switch button.on {
   color: var(--warn-fg);
 }
 
@@ -749,7 +751,7 @@
 }
 
 @container panel (min-width: 440px) {
-  .agent {
+  .agent-panel {
     --pad-x: 16px;
   }
 

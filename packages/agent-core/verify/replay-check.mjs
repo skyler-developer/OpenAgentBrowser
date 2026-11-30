@@ -67,6 +67,9 @@ const counts = await ui.evaluate(() => {
     result: q(".entry.result"),
     groups: q(".tool-group"),
     files: q(".file-card"),
+    // Rows squeezed below their content would paint over the next row (see the .agent class
+    // collision that collapsed every assistant message to zero height).
+    squeezed: [...document.querySelectorAll(".agent-log .entry")].filter((e) => e.scrollHeight - e.clientHeight > 4).length,
     modeTexts: [...document.querySelectorAll(".agent-log .entry.mode")].map((e) => e.textContent.trim()),
     userText: document.querySelector(".agent-log .entry.user")?.textContent.trim() ?? "",
     horizontalOverflow: log.scrollWidth > log.clientWidth + 1,
@@ -108,6 +111,7 @@ const ok =
   counts.result === 0 &&
   !counts.modeTexts.some((text) => text.includes("已进入该会话")) &&
   counts.userText === detail.text &&
+  counts.squeezed === 0 &&
   !counts.horizontalOverflow &&
   counts.drawerClosed &&
   counts.composerFocused &&

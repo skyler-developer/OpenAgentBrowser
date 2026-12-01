@@ -130,6 +130,40 @@ async function verifyBundledTopTabs(js) {
   assert(await js((slot) => document.activeElement.matches(`${slot} .strip-tab:first-child`), slot), "plugin supports keyboard focus navigation");
   await key("Enter");
   await until("top tabs plugin activates the focused tab", async () => (await activeTab()) === original && await js((slot) => Boolean(document.querySelector(`${slot} .strip-tab:first-child[aria-selected=true]`)), slot));
+  const dragTab = async (sourceId, targetId, after) => {
+    await js((slot, sourceId) => {
+      const source = document.querySelector(`${slot} .strip-tab[data-tab-id="${sourceId}"]`);
+      window.testShellTabDrag = new DataTransfer();
+      source.dispatchEvent(new DragEvent("dragstart", { bubbles: true, dataTransfer: window.testShellTabDrag }));
+    }, slot, sourceId);
+    const accepted = await js((slot, targetId, after) => {
+      const target = document.querySelector(`${slot} .strip-tab[data-tab-id="${targetId}"]`);
+      const rect = target.getBoundingClientRect();
+      return !target.dispatchEvent(new DragEvent("dragover", {
+        bubbles: true, cancelable: true, dataTransfer: window.testShellTabDrag, clientX: after ? rect.right - 1 : rect.left + 1,
+      }));
+    }, slot, targetId, after);
+    await js((slot, targetId, after) => {
+      const target = document.querySelector(`${slot} .strip-tab[data-tab-id="${targetId}"]`);
+      const rect = target.getBoundingClientRect();
+      target.dispatchEvent(new DragEvent("drop", {
+        bubbles: true, cancelable: true, dataTransfer: window.testShellTabDrag, clientX: after ? rect.right - 1 : rect.left + 1,
+      }));
+      delete window.testShellTabDrag;
+    }, slot, targetId, after);
+    return accepted;
+  };
+  const second = await js(async () => (await window.oab.tabs.list()).find((tab) => !tab.active)?.id);
+  assert(await dragTab(second, original, false), "top tab drag sets an insertion target");
+  await until("top tabs reorder before an adjacent tab", () => js(async (first, second) => {
+    const ids = (await window.oab.tabs.list()).map(({ id }) => id);
+    return ids[0] === second && ids[1] === first;
+  }, original, second));
+  assert(await dragTab(second, original, true), "top tab drag supports the trailing insertion target");
+  await until("top tabs restore their original order", () => js(async (first, second) => {
+    const ids = (await window.oab.tabs.list()).map(({ id }) => id);
+    return ids[0] === first && ids[1] === second;
+  }, original, second));
   await js((slot) => document.querySelector(`${slot} .strip-tab:last-of-type .close`).click(), slot);
   await until("top tabs plugin closes the selected target", async () => await count(1) && (await activeTab()) === original);
   await clickNew();
@@ -195,6 +229,11 @@ async function verifyShellUi(window, js) {
   await until("Agent search focus", () => focused(".agent-search input"));
   await key("Escape");
   await until("Agent search returns focus", () => focused(search));
+  await click('.agent-head button[aria-label="展开为宽视图"]');
+  await until("Agent wide view expands the existing sidebar geometry", () => js(() => document.querySelector(".sidebar").getBoundingClientRect().width === 560 &&
+    document.querySelector('.agent-head button[aria-label="收起宽视图"]').getAttribute("aria-pressed") === "true"));
+  await click('.agent-head button[aria-label="收起宽视图"]');
+  await until("Agent wide view restores the previous width", () => js(() => document.querySelector(".sidebar").getBoundingClientRect().width === 360));
   const history = '.agent-head button[aria-label="历史会话"]';
   await until("history trigger ready", () => js((selector) => Boolean(document.querySelector(`${selector}:enabled`)), history));
   await click(history);
@@ -297,6 +336,7 @@ async function verifyShellUi(window, js) {
     protocol.unhandle("https");
     await page.webContents.loadFile(join(__dirname, "pages", "tab-a.html"));
   }
+  await verifyNavigationError(page, js);
   const settings = 'button[title="设置"]';
   const verticalTabs = () => appItems("View").find((item) => item.label === "Show Vertical Tabs");
   const bookmarksBar = () => appItems("Bookmarks").find((item) => item.label === "Show Bookmarks Bar");
@@ -369,6 +409,53 @@ async function verifyShellUi(window, js) {
     await verifyAgentScrolling(window, js);
   } finally { window.webContents.debugger.detach(); }
   console.log("PASS: omnibox site button and native popup stacking, shell focus, keyboard tab switch and resize, light/dark, both tab layouts, bookmarks bar, sidebar 280/360/560, native view alignment and visibility, downloads, Find IME guard, reduced motion and Agent Markdown/tool detail scrolling");
+}
+
+async function verifyNavigationError(page, js) {
+  const protocol = page.webContents.session.protocol;
+  const url = "https://unavailable.example/docs?q=one";
+  let attempts = 0;
+  let available = false;
+  protocol.handle("https", (request) => {
+    if (request.url === url) {
+      attempts++;
+      if (!available) return Response.error();
+    }
+    return new Response("<!doctype html><title>Recovered</title><p>Page loaded</p>", { headers: { "Content-Type": "text/html" } });
+  });
+  const active = () => js(async () => (await window.oab.tabs.list()).find((tab) => tab.active));
+  const errorVisible = () => js((url) => {
+    const error = document.querySelector(".navigation-error");
+    const address = document.querySelector(".omnibox input");
+    return error?.querySelector("code")?.textContent.startsWith("ERR_") && error.querySelector("button:enabled") &&
+      address.value === url && !document.querySelector(".site-trigger");
+  }, url);
+  try {
+    await js((url) => window.oab.tabs.navigate(url), url);
+    await until("failed navigation keeps the target URL and renders a retry action", async () => !page.getVisible() && await errorVisible());
+    assert.equal((await active()).url, url);
+    assert(!(await js(() => window.oab.browserHistory.list())).some((entry) => entry.url === url), "failed requests are not saved as visits");
+    await js(() => window.oab.tabs.back());
+    await until("Back restores the previous page and clears the error", async () => page.getVisible() && !page.webContents.isLoading() &&
+      (await active()).url.startsWith("file:") && !(await active()).navigationError);
+    await js(() => window.oab.tabs.forward());
+    await until("Forward returns directly to the failure without a synthetic history entry", async () => !page.getVisible() && await errorVisible());
+
+    const beforeReload = attempts;
+    await js(() => document.querySelector('button[aria-label="Reload"]').click());
+    await until("toolbar Reload retries the failed URL", async () => attempts > beforeReload && await errorVisible());
+    available = true;
+    await js(() => document.querySelector(".navigation-error button").click());
+    await until("retry recovers at the same URL", async () => page.getVisible() && !page.webContents.isLoading() &&
+      page.webContents.getURL() === url && !(await active()).navigationError);
+    await js(() => window.oab.tabs.back());
+    await until("retry did not add any extra Back step", async () => page.getVisible() && !page.webContents.isLoading() &&
+      (await active()).url.startsWith("file:"));
+  } finally {
+    protocol.unhandle("https");
+    await page.webContents.loadFile(join(__dirname, "pages", "tab-a.html"));
+  }
+  console.log("PASS: failed navigation address, retry, and native Back/Forward history");
 }
 
 async function verifyAgentScrolling(window, js) {

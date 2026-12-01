@@ -1,6 +1,6 @@
-import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import type { AgentEvent, AgentMode, AgentState, ConversationDetail, TabSummary } from "../../shared/ipc";
-import { Markdown } from "./Markdown";
+import { copyText, Markdown } from "./Markdown";
 
 interface Entry {
   key: number;
@@ -31,9 +31,14 @@ export interface AgentPanelHandle {
 const MODE_LABEL: Record<AgentMode, string> = { chat: "对话", local: "本机" };
 
 const ICON_PATH = {
-  new: "M12 5v14M5 12h14",
+  new: "M4 5h16v14H4zM12 8v8M8 12h8",
   history: "M3 12a9 9 0 1 0 2.6-6.4L3 8m0-4v4h4m5 0v4l3 2",
   search: "M16 16l4 4M18 11a7 7 0 1 1-14 0 7 7 0 0 1 14 0Z",
+  expand: "M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5",
+  collapse: "M9 4v5H4M20 9h-5V4M15 20v-5h5M4 15h5v5",
+  copy: "M8 8h12v12H8zM4 16V4h12",
+  check: "m5 12 4 4L19 6",
+  link: "M9 15l6-6M7 17H5a4 4 0 0 1 0-8h4M17 7h2a4 4 0 0 1 0 8h-4",
   page: "M4 5h16v14H4zM4 9h16",
   chat: "M6 5h12a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-7l-5 4v-4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Z",
   local: "M3 5h18v12H3zM8 21h8m-4-4v4",
@@ -214,8 +219,8 @@ function fileBadge(name: string): string {
 // The sidebar follows the conversation tail only while the reader is at the bottom.
 export const AgentPanel = forwardRef<
   AgentPanelHandle,
-  { activeTab?: TabSummary; model: string; onOpenHistory: (trigger: HTMLButtonElement) => void; onPromptSent: () => void; inert?: boolean }
->(function AgentPanel({ activeTab, model, onOpenHistory, onPromptSent, inert = false }, ref) {
+  { activeTab?: TabSummary; model: string; panelWidth: number; onPanelWidthChange: (width: number) => void; onOpenHistory: (trigger: HTMLButtonElement) => void; onPromptSent: () => void; inert?: boolean }
+>(function AgentPanel({ activeTab, model, panelWidth, onPanelWidthChange, onOpenHistory, onPromptSent, inert = false }, ref) {
   const [entries, setEntries] = useState<Entry[]>([]);
   const [state, setState] = useState<AgentState | null>(null);
   const [actionPending, setActionPending] = useState<"submit" | "reset" | "mode" | null>(null);
@@ -236,6 +241,8 @@ export const AgentPanel = forwardRef<
   const [now, setNow] = useState(() => Date.now());
   const [groupOverrides, setGroupOverrides] = useState<ReadonlyMap<number, boolean>>(new Map());
   const [atBottom, setAtBottom] = useState(true);
+  const [modeOpen, setModeOpen] = useState(false);
+  const [copiedKey, setCopiedKey] = useState<number | null>(null);
   const key = useRef(0);
   const pendingStarts = useRef(new Map<string, number>());
   const listRef = useRef<HTMLDivElement>(null);
@@ -246,6 +253,9 @@ export const AgentPanel = forwardRef<
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const searchTriggerRef = useRef<HTMLButtonElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const modeSwitchRef = useRef<HTMLDivElement>(null);
+  const modeTriggerRef = useRef<HTMLButtonElement>(null);
+  const modeMenuRef = useRef<HTMLDivElement>(null);
   const searchPosition = useRef({ top: 0, atBottom: true });
   const restoreSearchPosition = useRef(false);
   const wasSearchOpen = useRef(false);
@@ -425,9 +435,40 @@ export const AgentPanel = forwardRef<
 
   const running = state === "running";
   const busy = running || actionPending !== null || state === null || !modeReady;
-  const statusText = stopPending ? "正在停止 · 等待确认" : actionPending === "submit" ? "正在提交" : actionPending === "reset" ? "正在新建对话" : actionPending === "mode" ? "正在切换模式" : running ? (status || "运行中") : status || (state === null || !modeReady ? (actionError ? "状态读取失败" : "正在读取状态与模式") : state === "stopped" ? "待命" : "就绪");
+  const statusText = stopPending ? "正在停止 · 等待确认" : actionPending === "submit" ? "正在提交" : actionPending === "reset" ? "正在新建对话" : actionPending === "mode" ? "正在切换模式" : running ? (status || "任务执行中") : state === null || !modeReady ? (actionError ? "状态读取失败" : "正在读取状态与模式") : status;
+  const showStatus = stopPending || actionPending !== null || running || state === null || !modeReady;
   const needle = query.trim().toLowerCase();
   const visible = useMemo(() => (needle ? entries.filter((entry) => entry.text.toLowerCase().includes(needle)) : entries), [entries, needle]);
+
+  useEffect(() => {
+    if (!modeOpen || busy) return;
+    const frame = requestAnimationFrame(() => modeMenuRef.current?.querySelector<HTMLButtonElement>('[aria-checked="true"]')?.focus());
+    const outside = (event: PointerEvent) => {
+      if (!modeSwitchRef.current?.contains(event.target as Node)) setModeOpen(false);
+    };
+    document.addEventListener("pointerdown", outside);
+    return () => {
+      cancelAnimationFrame(frame);
+      document.removeEventListener("pointerdown", outside);
+    };
+  }, [modeOpen, busy]);
+
+  const modeKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      setModeOpen(false);
+      modeTriggerRef.current?.focus();
+      return;
+    }
+    if (!modeOpen || !["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+    event.preventDefault();
+    const items = Array.from(modeMenuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]') ?? []);
+    if (!items.length) return;
+    const current = items.indexOf(document.activeElement as HTMLButtonElement);
+    const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : event.key === "ArrowDown" ? (current + 1 + items.length) % items.length : (current - 1 + items.length) % items.length;
+    items[next]?.focus();
+  };
 
   const switchMode = async (next: AgentMode) => {
     if (next === mode || busy || actionLock.current) return;
@@ -440,6 +481,12 @@ export const AgentPanel = forwardRef<
       actionLock.current = false;
       if (mounted.current) setActionPending(null);
     }
+  };
+
+  const chooseMode = (next: AgentMode) => {
+    setModeOpen(false);
+    modeTriggerRef.current?.focus();
+    void switchMode(next);
   };
 
   const newConversation = async () => {
@@ -531,6 +578,19 @@ export const AgentPanel = forwardRef<
   const page = activeTab?.url && activeTab.url !== "about:blank" ? activeTab : undefined;
   const pageTitle = page?.title || page?.url;
 
+  const copyAnswer = async (entry: Entry) => {
+    try {
+      if (!await copyText(entry.text)) throw new Error("Clipboard copy was rejected");
+      if (!mounted.current) return;
+      setCopiedKey(entry.key);
+      window.setTimeout(() => {
+        if (mounted.current) setCopiedKey((current) => current === entry.key ? null : current);
+      }, 1200);
+    } catch {
+      if (mounted.current) setActionError("复制回答失败，请允许剪贴板访问后重试。");
+    }
+  };
+
   const renderEntry = (entry: Entry) => {
     switch (entry.kind) {
       case "user":
@@ -538,6 +598,14 @@ export const AgentPanel = forwardRef<
         return (
           <div key={entry.key} className={`entry ${entry.kind} ${entry.error ? "error" : ""}`}>
             <Markdown text={entry.text} />
+            {entry.kind === "agent" && !entry.error ? (
+              <div className="message-footer">
+                <button className="message-action" title={copiedKey === entry.key ? "已复制" : "复制回答"} aria-label={copiedKey === entry.key ? "已复制" : "复制回答"} onClick={() => void copyAnswer(entry)}>
+                  <PanelIcon name={copiedKey === entry.key ? "check" : "copy"} />
+                </button>
+                <span className="message-model">由 {model || "未配置模型"} AI 生成</span>
+              </div>
+            ) : null}
           </div>
         );
       case "file":
@@ -587,7 +655,6 @@ export const AgentPanel = forwardRef<
   return (
     <div className={`agent-panel ${mode === "local" ? "local" : ""}`} inert={inert}>
       <div className="agent-head">
-        <span className="agent-heading">Agent</span>
         {mode === "local" ? <span className="badge-local">本机</span> : null}
         <span className="head-actions">
           <button className="nav" title="新对话" aria-label="新对话" onClick={() => void newConversation()} disabled={busy}>
@@ -604,6 +671,9 @@ export const AgentPanel = forwardRef<
             }
           }}>
             <PanelIcon name="search" />
+          </button>
+          <button className={`nav ${panelWidth >= 520 ? "on" : ""}`} title={panelWidth >= 520 ? "收起宽视图" : "展开为宽视图"} aria-label={panelWidth >= 520 ? "收起宽视图" : "展开为宽视图"} aria-pressed={panelWidth >= 520} onClick={() => onPanelWidthChange(panelWidth >= 520 ? 360 : 560)}>
+            <PanelIcon name={panelWidth >= 520 ? "collapse" : "expand"} />
           </button>
         </span>
       </div>
@@ -641,9 +711,11 @@ export const AgentPanel = forwardRef<
               <p>{mode === "local" ? "描述一个任务，Agent 可以操作浏览器、文件和命令。" : "问点什么，或让它打开链接查一查。"}</p>
               <div className="agent-chips">
                 <button className="chip" onClick={() => { setInput("总结当前页面，并列出关键结论。"); composerRef.current?.focus(); }}>
+                  <PanelIcon name="page" />
                   总结当前页
                 </button>
                 <button className="chip" onClick={() => { setInput("解释我在页面上选中的内容。"); composerRef.current?.focus(); }}>
+                  <PanelIcon name="chat" />
                   解释选中内容
                 </button>
               </div>
@@ -671,8 +743,8 @@ export const AgentPanel = forwardRef<
                   title="展开/收起执行步骤"
                 >
                   <span className={`dot ${groupRunning ? "spin" : "done"}`} aria-hidden />
-                  <span className="tool-group-title">执行步骤 · {block.entries.length} 步{groupRunning ? " · 执行中" : block.entries.some((entry) => entry.error) ? " · 有失败" : block.entries.some((entry) => entry.incomplete) ? " · 结果未确认" : ""}</span>
-                  <span className="tool-group-meta">{meta}</span>
+                  <span className="tool-group-title">执行步骤{groupRunning ? " · 执行中" : block.entries.some((entry) => entry.error) ? " · 有失败" : block.entries.some((entry) => entry.incomplete) ? " · 结果未确认" : ""}</span>
+                  <span className="tool-group-meta">{block.entries.length} 步{meta ? ` · ${meta}` : ""}</span>
                   <span className="caret" aria-hidden><PanelIcon name="down" /></span>
                 </button>
                 <div className="tool-group-body">
@@ -698,15 +770,12 @@ export const AgentPanel = forwardRef<
         </div>
         {!searchOpen && !atBottom && entries.length > 0 ? (
           <button className="jump-bottom" aria-label="回到底部" onClick={jumpToBottom}>
-            回到底部
+            <PanelIcon name="down" />
           </button>
         ) : null}
       </div>
       <div className="agent-composer">
-        <div className="agent-status-row">
-          <span className="agent-status" role="status" aria-atomic="true">{statusText}</span>
-          <span className="agent-mode-note">{!modeReady ? "正在读取权限模式" : running ? `本次：${MODE_LABEL[mode]} · 结束后可切换` : `下次任务：${MODE_LABEL[mode]}`}</span>
-        </div>
+        {showStatus ? <div className="agent-status-row"><span className="agent-status" role="status" aria-atomic="true">{statusText}</span></div> : null}
         {actionError ? <p className="agent-action-error" role="alert">{actionError}</p> : null}
         {actionError && (state === null || !modeReady) ? (
           <button className="chip" onClick={() => { setActionError(""); setInitialRetry((seq) => seq + 1); }}>重试读取状态</button>
@@ -717,6 +786,7 @@ export const AgentPanel = forwardRef<
             <span className="agent-page-label">当前页</span>
             <span className="agent-page-title">{pageTitle}</span>
             {page.url !== pageTitle ? <span className="agent-page-url">{page.url}</span> : null}
+            <span className="agent-page-link"><PanelIcon name="link" /></span>
           </div>
         ) : null}
         <div className="agent-input">
@@ -735,13 +805,38 @@ export const AgentPanel = forwardRef<
             spellCheck={false}
           />
           <div className="agent-bar">
-            <label className="mode-switch">
-              <PanelIcon name={mode} />
-              <select value={mode} disabled={busy} aria-label="权限模式" title={running ? "任务运行中不能切换模式" : "模式在下发任务时生效"} onChange={(event) => void switchMode(event.target.value === "local" ? "local" : "chat")}>
-                {Object.entries(MODE_LABEL).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-              </select>
-              <PanelIcon name="down" />
-            </label>
+            <div className={`mode-switch ${modeOpen && !busy ? "open" : ""}`} ref={modeSwitchRef} onKeyDown={modeKeyDown}>
+              <button
+                ref={modeTriggerRef}
+                type="button"
+                className="mode-trigger"
+                aria-label="权限模式"
+                aria-haspopup="menu"
+                aria-expanded={modeOpen && !busy}
+                data-mode={mode}
+                disabled={busy}
+                title={running ? "任务运行中不能切换模式" : "模式在下发任务时生效"}
+                onClick={() => setModeOpen((open) => !open)}
+              >
+                <PanelIcon name={mode} />
+                <span>{MODE_LABEL[mode]}</span>
+                <PanelIcon name="down" />
+              </button>
+              {modeOpen && !busy ? (
+                <div className="mode-menu" role="menu" aria-label="选择权限模式" ref={modeMenuRef}>
+                  {(["chat", "local"] as const).map((value) => (
+                    <button type="button" role="menuitemradio" aria-checked={mode === value} className="mode-option" key={value} onClick={() => chooseMode(value)}>
+                      <PanelIcon name={value} />
+                      <span className="mode-option-copy">
+                        <strong>{MODE_LABEL[value]}</strong>
+                        <small>{value === "chat" ? "问答搜索，快速浏览或跳转网页" : "本机执行，处理文件、代码并操作浏览器"}</small>
+                      </span>
+                      {mode === value ? <span className="mode-check"><PanelIcon name="check" /></span> : null}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+            </div>
             <div className="agent-foot">
               <span className="agent-model" title={model ? `${model}（设置页可改）` : "未配置模型"}>
                 {model || "未配置模型"}
@@ -755,7 +850,6 @@ export const AgentPanel = forwardRef<
             {running ? (
               <button className="stop" title={stopPending ? "等待 Agent 确认停止" : "停止当前任务"} aria-label={stopPending ? "正在停止，等待确认" : "停止当前任务"} aria-disabled={stopPending} onClick={() => void stop()}>
                 <PanelIcon name="stop" />
-                <span>{stopPending ? "正在停止" : "停止"}</span>
               </button>
             ) : (
               <button className="send" title="发送（Enter）" aria-label="发送" onClick={submit} disabled={!input.trim() || busy}>

@@ -2,8 +2,15 @@
 // Agent event shapes come from the agent package as types only.
 
 import type { AgentEvent, AgentMode, AgentSettings, ModelProviderSettings } from "@oab/agent-core";
+import type { ProductMenuItem, ProductMenuRequest } from "@oab/plugin-sdk";
 
 export type { AgentEvent, AgentMode, ModelProviderSettings };
+
+export interface NavigationError {
+  url: string;
+  detail: string;
+  code: string;
+}
 
 export interface TabSummary {
   id: string;
@@ -14,6 +21,8 @@ export interface TabSummary {
   canGoForward: boolean;
   /** True from navigation commit until the page finishes loading (matches Chrome's spinner). */
   loading: boolean;
+  /** The failed navigation displayed in the shell instead of the native page. */
+  navigationError?: NavigationError;
   /** Last favicon the page announced, if any. */
   favicon: string | null;
   /** The tab is currently playing audio (Chrome shows the speaker indicator). */
@@ -290,8 +299,10 @@ export interface ShellApi {
   /** Hides or shows the page views (the settings page covers the page area). */
   setPageHidden(hidden: boolean): Promise<void>;
   newTemporaryWindow(): Promise<void>;
-  /** Opens the native tab context menu for the given tab, at the mouse cursor. */
-  popupTabMenu(id: string): Promise<void>;
+  /** Opens the native tab context menu, optionally including bounded product-provider items. */
+  popupTabMenu(id: string, items?: readonly ProductMenuItem[]): Promise<string | null>;
+  /** A bounded native menu for trusted product UI providers; no plugin-specific interpretation. */
+  popupProductMenu(request: ProductMenuRequest): Promise<string | null>;
   layout(): Promise<LayoutState>;
   setRailCollapsed(collapsed: boolean): Promise<void>;
   onLayoutChanged(listener: (state: LayoutState) => void): () => void;
@@ -369,6 +380,7 @@ export const IPC = {
   SHELL_SET_PAGE_HIDDEN: "shell:set-page-hidden",
   SHELL_NEW_TEMP_WINDOW: "shell:new-temp-window",
   SHELL_POPUP_TAB_MENU: "shell:popup-tab-menu",
+  SHELL_POPUP_PRODUCT_MENU: "shell:popup-product-menu",
   SHELL_GET_LAYOUT: "shell:get-layout",
   SHELL_SET_RAIL_COLLAPSED: "shell:set-rail-collapsed",
   SHELL_LAYOUT_CHANGED: "shell:layout-changed",

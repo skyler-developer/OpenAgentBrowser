@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ProductTabs, ProductUiRegions } from "@oab/plugin-sdk";
 
 // The vertical tab rail (matrix C1): favicon (spinner while loading), audio indicator,
@@ -7,15 +7,50 @@ import type { ProductTabs, ProductUiRegions } from "@oab/plugin-sdk";
 export function TabRail({ tabs, collapsed }: ProductUiRegions["window.verticalTabs"]) {
   const [dragId, setDragId] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<number | null>(null);
+  const scroll = useRef<HTMLDivElement>(null);
   const clearDrag = () => { setDragId(null); setDropTarget(null); };
+  const activeId = tabs.items.find((tab) => tab.active)?.id;
+  useEffect(() => {
+    scroll.current?.querySelector(".rail-tab.active")?.scrollIntoView({ block: "nearest" });
+  }, [activeId]);
 
   return (
     <nav className="rail" data-oab-tab-view data-collapsed={collapsed || undefined} aria-label="标签页侧栏">
-      <div className="rail-scroll" role="tablist" aria-label="标签页" aria-orientation="vertical">
+      <div
+        className="rail-scroll"
+        ref={scroll}
+        role="tablist"
+        aria-label="标签页"
+        aria-orientation="vertical"
+        onDragOver={(event) => {
+          if (!dragId) return;
+          const target = verticalDropIndex(event.currentTarget, event.clientY, tabs.items);
+          if (target === null) return;
+          event.preventDefault();
+          event.dataTransfer.dropEffect = "move";
+          setDropTarget(target);
+        }}
+        onDragLeave={(event) => {
+          if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
+          setDropTarget(null);
+        }}
+        onDrop={(event) => {
+          if (!dragId) return;
+          const boundary = verticalDropIndex(event.currentTarget, event.clientY, tabs.items);
+          if (boundary !== null) {
+            event.preventDefault();
+            const from = tabs.items.findIndex(({ id }) => id === dragId);
+            const to = boundary - (from < boundary ? 1 : 0);
+            if (from >= 0 && to !== from) void tabs.move(dragId, to);
+          }
+          clearDrag();
+        }}
+      >
         {tabs.items.map((tab, index) => {
           return <div
             key={tab.id}
-            className={`rail-tab ${tab.active ? "active" : ""} ${tab.pinned ? "pinned" : ""} ${dropTarget === index && dragId !== tab.id ? "drop-before" : ""}`}
+            data-tab-id={tab.id}
+            className={`rail-tab ${tab.active ? "active" : ""} ${tab.pinned ? "pinned" : ""} ${dragId === tab.id ? "dragging" : ""} ${dropTarget === index && dragId !== tab.id ? "drop-before" : ""} ${dropTarget === tabs.items.length && index === tabs.items.length - 1 && dragId !== tab.id ? "drop-after" : ""}`}
             title={tab.title || tab.url}
             role="tab"
             tabIndex={0}
@@ -41,7 +76,10 @@ export function TabRail({ tabs, collapsed }: ProductUiRegions["window.verticalTa
                 visible[next]?.focus();
               }
             }}
-            onClick={() => void tabs.activate(tab.id)}
+            onClick={(event) => { if (event.detail === 0) void tabs.activate(tab.id); }}
+            onMouseDown={(event) => {
+              if (event.button === 0 && !tab.active && !(event.target as HTMLElement).closest("button")) void tabs.activate(tab.id);
+            }}
             onAuxClick={(event) => {
               // Middle click closes the tab, as in Chrome.
               if (event.button === 1) {
@@ -60,25 +98,7 @@ export function TabRail({ tabs, collapsed }: ProductUiRegions["window.verticalTa
               event.dataTransfer.effectAllowed = "move";
               event.dataTransfer.setData("text/plain", tab.id);
             }}
-            onDragOver={(event) => {
-              if (dragId && dragId !== tab.id && !tab.pinned) {
-                event.preventDefault();
-                event.dataTransfer.dropEffect = "move";
-                setDropTarget(index);
-              }
-            }}
-            onDragLeave={(event) => {
-              if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
-              setDropTarget(null);
-            }}
             onDragEnd={clearDrag}
-            onDrop={(event) => {
-              if (dragId && dragId !== tab.id && !tab.pinned) {
-                event.preventDefault();
-                void tabs.move(dragId, index);
-              }
-              clearDrag();
-            }}
           >
             {tab.loading ? (
               <span className="spinner" aria-label="Loading" />
@@ -111,11 +131,22 @@ export function TabRail({ tabs, collapsed }: ProductUiRegions["window.verticalTa
           </div>;
         })}
       </div>
-      <button className={collapsed ? "new icon-only" : "new"} aria-label="New tab" onClick={() => void tabs.create()}>
+      <button className={collapsed ? "new icon-only" : "new"} aria-label="New tab" title="新标签页（⌘T）" onClick={() => void tabs.create()}>
         <TabIcon name="plus" />
+        {!collapsed && <span className="new-label">新标签页</span>}
       </button>
     </nav>
   );
+}
+
+function verticalDropIndex(root: HTMLElement, clientY: number, items: ProductTabs["items"]): number | null {
+  const regular = Array.from(root.querySelectorAll<HTMLElement>(".rail-tab:not(.pinned)"));
+  if (!regular.length) return null;
+  for (const element of regular) {
+    const rect = element.getBoundingClientRect();
+    if (clientY < rect.top + rect.height / 2) return items.findIndex(({ id }) => id === element.dataset.tabId);
+  }
+  return items.length;
 }
 
 function TabIcon({ name }: { name: "page" | "audio" | "muted" | "close" | "plus" }) {

@@ -137,20 +137,24 @@ function MdCode({ code }: { code: string }) {
 
 /** Clipboard without IPC: the async API needs a secure context, so fall back to the legacy path
  * that also works when the shell is loaded from file://. */
-async function copyText(text: string): Promise<boolean> {
+export async function copyText(text: string): Promise<boolean> {
   try {
     await navigator.clipboard.writeText(text);
     return true;
   } catch {
+    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const area = document.createElement("textarea");
     area.value = text;
     area.style.position = "fixed";
     area.style.opacity = "0";
     document.body.appendChild(area);
     area.select();
-    const ok = document.execCommand("copy");
-    area.remove();
-    return ok;
+    try {
+      return document.execCommand("copy");
+    } finally {
+      area.remove();
+      previousFocus?.focus({ preventScroll: true });
+    }
   }
 }
 

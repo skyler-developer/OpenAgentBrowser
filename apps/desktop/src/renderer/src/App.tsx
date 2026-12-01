@@ -396,7 +396,7 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
       ) : null}
       {/* Keep the task subscription alive even when the user collapses the panel. */}
       <aside id="agent-sidebar" className="sidebar" hidden={!panelVisible} aria-label="AI 助手" style={{ width: panelWidth }}>
-        <AgentPanel ref={panel} inert={!panelVisible || overlay === "taskHistory"} model={model} activeTab={active} onOpenHistory={(trigger) => openOverlay("taskHistory", trigger)} onPromptSent={() => { if (overlayRef.current === "taskHistory") closeOverlay(false); }} />
+        <AgentPanel ref={panel} inert={!panelVisible || overlay === "taskHistory"} model={model} activeTab={active} panelWidth={panelWidth} onPanelWidthChange={(width) => { setPanelWidth(width); void window.oab.shell.setPanelWidth(width); }} onOpenHistory={(trigger) => openOverlay("taskHistory", trigger)} onPromptSent={() => { if (overlayRef.current === "taskHistory") closeOverlay(false); }} />
         {panelVisible && overlay === "taskHistory" ? (
           <HistoryDrawer
             onClose={() => closeOverlay()}
@@ -417,6 +417,21 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
             (target?.isConnected && target !== document.body && !target.matches(":disabled") ? target : fallback)?.focus({ preventScroll: true });
           }}
         />
+      ) : null}
+      {active?.navigationError && !pageHidden ? (
+        <main className="navigation-error" aria-labelledby="navigation-error-title" aria-busy={active.loading}>
+          <div className="navigation-error-content">
+            <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M5 3h9l5 5v13H5zM14 3v5h5M9 16a4 4 0 0 1 6 0M9 11h.01M15 11h.01" />
+            </svg>
+            <h1 id="navigation-error-title">无法访问此网站</h1>
+            <p>{active.navigationError.detail}</p>
+            <p><code>{active.navigationError.code}</code></p>
+            <button type="button" className="surface-state-action" disabled={active.loading} onClick={() => void window.oab.tabs.reload()}>
+              {active.loading ? "正在重新加载…" : "重新加载"}
+            </button>
+          </div>
+        </main>
       ) : null}
       {isNewTab && overlay === "none" ? <NewTabPage model={model} railWidth={railWidth} top={pageTop + band} onTaskSent={() => {
         if (!panelVisibleRef.current) void window.oab.shell.togglePanel().catch(() => { /* The task has already been submitted. */ });

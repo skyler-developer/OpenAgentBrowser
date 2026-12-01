@@ -7,6 +7,9 @@
 !/docs/reference/ui-interaction-guidelines.md
 !/ARCHITECTURE.md
 
+# ---- 外部参考仓库（克隆的第三方项目，仅本地参考）----
+/references/
+
 # ---- 依赖与构建产物 ----
 node_modules/
 dist/

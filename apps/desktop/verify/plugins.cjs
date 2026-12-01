@@ -23,6 +23,7 @@ async function main() {
   const originalDialog = dialog.showOpenDialog;
   const originalPopup = Menu.prototype.popup;
   let popup;
+  let popupOptions;
   let selected = demo;
   try {
     app.setPath("userData", profile);
@@ -36,7 +37,7 @@ async function main() {
       source: "() => { throw new Error('obsolete plugin must not be loaded'); }", enabled: true,
     }]));
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [selected] });
-    Menu.prototype.popup = function () { popup = this; };
+    Menu.prototype.popup = function (options) { popup = this; popupOptions = options; };
     await import("../out/main/index.js");
     await until("browser shell", () => BrowserWindow.getAllWindows().length === 1);
     const window = BrowserWindow.getAllWindows()[0];
@@ -47,6 +48,20 @@ async function main() {
       button?.click();
       return Boolean(button);
     }, selector, text);
+    const chooseNativeMenu = async (label) => {
+      const find = (items) => {
+        for (const item of items) {
+          if (item.label === label) return item;
+          const nested = item.submenu ? find(item.submenu.items) : undefined;
+          if (nested) return nested;
+        }
+      };
+      await until(`native menu item ${label}`, () => Boolean(popup && find(popup.items)));
+      const item = find(popup.items);
+      item.click(item);
+      popupOptions?.callback?.();
+      popup = undefined;
+    };
     const exists = (selector) => js((selector) => Boolean(document.querySelector(selector)), selector);
     const appItems = (label) => Menu.getApplicationMenu().items.find((item) => item.label === label)?.submenu?.items ?? [];
     const openSettings = async () => {
@@ -56,6 +71,7 @@ async function main() {
     const closeSettings = async () => {
       assert(await click('button[aria-label="Close settings"]'));
       await until("plugin settings close", async () => !await exists(".settings"));
+      await until("settings trigger focus restoration", () => js(() => document.activeElement?.matches('button[title="设置"]')));
     };
     await until("default tabs ready", () => exists(".strip-tab.active").catch(() => false));
     assert.equal((await view()).installed[0]?.status, "failed");
@@ -72,17 +88,52 @@ async function main() {
     const readTabs = () => js(() => window.oab.tabs.list());
     const grouped = '[data-product-plugin="oab.tab-groups"]';
     const groupHeading = `${grouped} .grouped-heading`;
+    const tabLink = (id) => `${grouped} .grouped-tab[data-tab-id="${id}"] .grouped-tab-link`;
     const groupCount = (count) => js((selector, count) => document.querySelectorAll(selector).length === count, `${grouped} .grouped-tab`, count);
+    const openTabMenu = async (id) => {
+      await js((selector) => document.querySelector(selector).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 120, clientY: 20 })), tabLink(id));
+      await until("native tab context menu", () => Boolean(popup));
+    };
+    const chooseGroupAction = async (label) => {
+      await js((selector) => document.querySelector(selector).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 120, clientY: 20 })), groupHeading);
+      await chooseNativeMenu(label);
+    };
     const toggle = '.settings-body input[type="checkbox"]';
     await openSettings();
     assert(await click(toggle));
     await closeSettings();
     await until("optional plugin replaces horizontal provider", () => exists(`${grouped}[data-product-region="window.topTabs"]`));
-    assert(await click('button[aria-label="为当前标签新建分组"]'));
-    await until("active group member is hidden from the main list", async () => await groupCount(2) && await exists(`${groupHeading}[data-active][aria-expanded=false]`));
+    assert(!await exists('button[aria-label="为当前标签新建分组"]'), "reference-style grouping has no separate create button");
+    await openTabMenu(ids[0]);
+    assert(popup.items.some(({ label }) => label === "Add to a New Group"), "tab context menu owns group creation");
+    await chooseNativeMenu("Add to a New Group");
+    await until("new unnamed group opens inline with its member", async () => await groupCount(3) && await exists(`${groupHeading}[data-active][aria-expanded=true]`) &&
+      await js((grouped) => document.querySelectorAll(`${grouped} .grouped-members .grouped-tab`).length === 1, grouped));
+    assert(await click(groupHeading));
+    await until("group heading opens the name and color editor", () => exists(".grouped-edit input"));
+    await js(() => {
+      const input = document.querySelector(".grouped-edit input");
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, "研究");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await until("name edits apply immediately", () => js((selector) => document.querySelector(selector)?.getAttribute("aria-label") === "研究", `${grouped} .grouped-section`));
+    assert(await click('.grouped-color[aria-label="绿色"]'));
+    await until("color edits apply immediately", () => exists(`${grouped} .grouped-section[data-color="green"]`));
+    assert(await click('.grouped-edit button[aria-label="完成分组编辑"]'));
+    await until("editor returns keyboard focus to the group", () => js((selector) => document.activeElement?.matches(selector), groupHeading));
+
+    await openTabMenu(ids[2]);
+    await chooseNativeMenu("研究");
+    await until("adding to an existing group moves the tab next to its members", async () => {
+      const order = (await readTabs()).map(({ id }) => id);
+      return order[0] === ids[0] && order[1] === ids[2] && order[2] === ids[1] &&
+        await js((grouped) => document.querySelectorAll(`${grouped} .grouped-members .grouped-tab`).length === 2, grouped);
+    });
+    await chooseGroupAction("Collapse Group");
+    await until("group collapses without hiding unrelated tabs", async () => await groupCount(1) && await exists(`${groupHeading}[data-active][aria-expanded=false]`));
 
     const dragIntoGroup = () => js((grouped) => {
-      const from = document.querySelector(`${grouped} .grouped-tab-link`);
+      const from = document.querySelector(`${grouped} .grouped-tab:not([data-grouped]) .grouped-tab-link`);
       const target = document.querySelector(`${grouped} .grouped-heading`);
       const dt = new DataTransfer();
       from.dispatchEvent(new DragEvent("dragstart", { bubbles: true, dataTransfer: dt }));
@@ -97,34 +148,56 @@ async function main() {
     }, type, groupHeading);
     assert(await dragIntoGroup());
     assert(await sendDrag("dragover"));
-    await until("group drop preview", () => exists(`${groupHeading}[data-drop]`));
+    await until("group drop preview", () => exists(`${groupHeading}[data-group-drop]`));
     assert(await sendDrag("drop"));
-    await until("drop updates only the group view", () => groupCount(1));
-    assert.deepEqual((await readTabs()).map(({ id }) => id), ids);
-    assert(await click(groupHeading));
-    await until("horizontal group opens its members", async () => await groupCount(2) && await exists(`${grouped} .grouped-members`));
-    assert(await click(".grouped-members button", "改名"));
-    await js(() => {
-      const input = document.querySelector('.grouped-edit input');
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, "研究");
-      input.dispatchEvent(new Event("input", { bubbles: true }));
+    await until("drop into a collapsed group hides the moved member", () => groupCount(0));
+    assert.deepEqual((await readTabs()).map(({ id }) => id), [ids[0], ids[2], ids[1]]);
+    await chooseGroupAction("Expand Group");
+    await until("horizontal group expands all members inline", async () => await groupCount(3) &&
+      await js((grouped) => document.querySelectorAll(`${grouped} .grouped-members .grouped-tab`).length === 3, grouped));
+    await openTabMenu(ids[2]);
+    await chooseNativeMenu("Remove from Group");
+    await until("removing a middle member moves it outside the contiguous group", async () => {
+      const order = (await readTabs()).map(({ id }) => id);
+      return order[0] === ids[0] && order[1] === ids[1] && order[2] === ids[2] &&
+        await js((grouped) => document.querySelectorAll(`${grouped} .grouped-members .grouped-tab`).length === 2, grouped);
     });
-    assert(await click(".grouped-edit button", "保存"));
-    assert(await click(`${grouped} button`, "返回标签栏"));
-    await until("group renamed", () => exists(`${groupHeading}[aria-label="研究"]`));
     appItems("View").find((item) => item.label === "Show Vertical Tabs").click();
-    await until("same group in vertical region", () => exists(`${grouped}[data-product-region="window.verticalTabs"] .grouped-heading[aria-label="研究"]`));
-    assert(await click(groupHeading));
-    await until("vertical group expands inline", () => groupCount(3));
+    await until("same group and color in vertical region", () => exists(`${grouped}[data-product-region="window.verticalTabs"] .grouped-section[data-color="green"] .grouped-heading`));
+    await chooseGroupAction("Collapse Group");
+    await until("vertical group collapses inline", () => groupCount(1));
+    await chooseGroupAction("Expand Group");
+    await until("vertical group expands inline again", () => groupCount(3));
+    await openTabMenu(ids[0]);
+    await chooseNativeMenu("Remove from Group");
+    await until("context menu removes exactly the requested tab", async () => await groupCount(3) &&
+      (await readTabs()).map(({ id }) => id).join(",") === [ids[1], ids[0], ids[2]].join(",") &&
+      await js((grouped) => document.querySelectorAll(`${grouped} .grouped-members .grouped-tab`).length === 1, grouped));
     await js((id) => window.oab.tabs.togglePin(id), ids[1]);
-    await until("pinned tab removed from group", () => js(() => document.querySelectorAll(".grouped-members .grouped-tab").length === 1));
+    await until("pinning the last member removes the empty group", async () => !await exists(groupHeading) && await groupCount(3));
+    await openTabMenu(ids[2]);
+    await chooseNativeMenu("Add to a New Group");
+    await until("a non-active context target becomes the new group's only member", async () => {
+      const snapshot = await readTabs();
+      return snapshot.find(({ id }) => id === ids[0])?.active &&
+        await js((grouped, id) => {
+          const members = document.querySelectorAll(`${grouped} .grouped-members .grouped-tab`);
+          return members.length === 1 && members[0]?.getAttribute("data-tab-id") === id;
+        }, grouped, ids[2]);
+    });
+    await chooseGroupAction("Ungroup");
+    await until("ungroup keeps every tab and removes the group header", async () => !await exists(groupHeading) && await groupCount(3));
     const before = await readTabs();
     await openSettings();
     assert(await click(toggle));
     await closeSettings();
     await until("disable restores the plain vertical plugin", () => exists('[data-product-plugin="oab.vertical-tabs"] .rail-tab.active'));
     assert.deepEqual((await readTabs()).map(({ id, active, pinned }) => ({ id, active, pinned })), before.map(({ id, active, pinned }) => ({ id, active, pinned })));
-    console.log("PASS: optional tab groups, drag, rename, horizontal member view, vertical tree, pin cleanup and lossless fallback");
+    const invalidMenuError = await js(() => window.oab.shell.popupProductMenu({ x: 0, y: 0, items: [{ id: "bad", label: "x".repeat(201) }] }).then(() => "", (error) => error.message));
+    assert.match(invalidMenuError, /Invalid product menu item/);
+    const invalidContributionError = await js((id) => window.oab.shell.popupTabMenu(id, [{ id: "bad", label: "x".repeat(201) }]).then(() => "", (error) => error.message), ids[0]);
+    assert.match(invalidContributionError, /Invalid product menu item/);
+    console.log("PASS: reference-style tab context grouping, live name/color editing, contiguous join/remove/drag, inline collapse, vertical continuity, bounded menus and lossless fallback");
 
     await openSettings();
     await until("install command plugin", () => click(".settings-body button", "安装本地插件…"));

@@ -3,9 +3,9 @@
 
 import { dialog, WebContentsView, type Rectangle, type View, type WebContents } from "electron";
 import type { TabInfo } from "@oab/agent-core";
-import type { FindResult, SearchEngine, TabSummary } from "../shared/ipc";
+import type { FindResult, NavigationError, SearchEngine, TabSummary } from "../shared/ipc";
 import { resolveInput } from "./address";
-import { buildErrorPage } from "./error-page";
+import { describeNavigationError } from "./error-page";
 import type { NetworkLog, TabNetworkLog } from "./network-log";
 
 interface Tab {
@@ -16,6 +16,7 @@ interface Tab {
   log: TabNetworkLog;
   /** True from navigation commit until the page finishes loading. */
   loading: boolean;
+  navigationError?: NavigationError;
   favicon: string | null;
   /** The tab is currently playing audio (drives the speaker indicator). */
   audible: boolean;
@@ -93,7 +94,6 @@ export class TabManager {
     const log = this.options.networkLog.attach(view.webContents, id);
     log.start();
     const tab: Tab = { id, view, targetId, log, loading: true, favicon: null, audible: false, pinned: false };
-    void view.webContents.loadURL(url);
     // Mute Site applies to tabs opened later on the same site, not just the ones open now.
     if (this.mutedSites.has(hostOf(url))) view.webContents.setAudioMuted(true);
     this.tabs.set(id, tab);
@@ -119,6 +119,7 @@ export class TabManager {
       this.notify();
     });
     view.webContents.on("did-navigate", () => {
+      tab.navigationError = undefined;
       this.applyStoredZoom(tab);
       this.applyVisibility();
       this.notify();
@@ -170,10 +171,14 @@ export class TabManager {
     view.webContents.on("found-in-page", (_e, result) => {
       this.options.onFindResult({ matches: result.matches, activeMatch: result.activeMatchOrdinal });
     });
-    // E6: main-frame failures get an error page; -3 is an abort (link click, redirect), not an error.
+    // E6: leave Chromium's failed navigation in place for Back, Forward and Reload.
+    // Only the shell draws the error UI; no synthetic URL is added to navigation history.
     view.webContents.on("did-fail-load", (_e, code, description, failedUrl, isMainFrame) => {
-      if (!isMainFrame || code === -3 || failedUrl.startsWith("data:")) return;
-      void view.webContents.loadURL(buildErrorPage(code, description, failedUrl));
+      if (!isMainFrame || code === -3 || !failedUrl) return;
+      tab.navigationError = describeNavigationError(code, description, failedUrl);
+      tab.favicon = null;
+      this.applyVisibility();
+      this.notify();
     });
     // E7: preventDefault on 'will-prevent-unload' means "allow leaving" - the reverse of the DOM event.
     // The dialog is blocking so the answer is known synchronously.
@@ -188,6 +193,7 @@ export class TabManager {
       });
       if (choice === 0) event.preventDefault();
     });
+    this.loadUrl(tab, url);
     if (options?.activate !== false) this.activate(id);
     else this.notify();
     return this.summary(tab);
@@ -220,7 +226,7 @@ export class TabManager {
   close(id: string): void {
     const tab = this.tabs.get(id);
     if (!tab) return;
-    const url = tab.view.webContents.getURL();
+    const url = this.displayUrl(tab);
     if (url && url !== HOME_URL) this.closed.push({ url, title: tab.view.webContents.getTitle() });
     if (this.closed.length > MAX_CLOSED_TABS) this.closed.shift();
     tab.view.webContents.close();
@@ -278,7 +284,7 @@ export class TabManager {
     const tab = this.tabs.get(id);
     if (!tab) return;
     const index = this.order.indexOf(id);
-    await this.create(tab.view.webContents.getURL(), { atIndex: index + 1 });
+    await this.create(this.displayUrl(tab), { atIndex: index + 1 });
   }
 
   /** Moves a tab within the rail. */
@@ -306,11 +312,11 @@ export class TabManager {
   toggleMuteSite(id: string): void {
     const tab = this.tabs.get(id);
     if (!tab) return;
-    const host = hostOf(tab.view.webContents.getURL());
+    const host = hostOf(this.displayUrl(tab));
     if (this.mutedSites.has(host)) this.mutedSites.delete(host);
     else this.mutedSites.add(host);
     for (const other of this.tabs.values()) {
-      if (hostOf(other.view.webContents.getURL()) === host) other.view.webContents.setAudioMuted(this.mutedSites.has(host));
+      if (hostOf(this.displayUrl(other)) === host) other.view.webContents.setAudioMuted(this.mutedSites.has(host));
     }
     this.notify();
   }
@@ -322,11 +328,15 @@ export class TabManager {
   /** Navigation actions on the active tab. */
   navigate(input: string): void {
     const { url } = resolveInput(input, this.options.engine());
-    void this.activeTab()?.view.webContents.loadURL(url);
+    this.navigateUrl(url);
   }
   /** Navigates the active tab to an already-resolved URL (search fallback, paste-and-go). */
   navigateUrl(url: string): void {
-    void this.activeTab()?.view.webContents.loadURL(url);
+    const tab = this.activeTab();
+    if (tab) this.loadUrl(tab, url);
+  }
+  private loadUrl(tab: Tab, url: string): void {
+    void tab.view.webContents.loadURL(url).catch(() => { /* Navigation errors are handled by did-fail-load. */ });
   }
   back(): void {
     this.activeTab()?.view.webContents.navigationHistory.goBack();
@@ -420,9 +430,9 @@ export class TabManager {
 
   /** Tabs as the agent process sees them (with CDP target ids). */
   listForAgent(): TabInfo[] {
-    return [...this.order].map((id) => {
-      const { webContents } = this.tabs.get(id)!.view;
-      return { id, targetId: this.tabs.get(id)!.targetId, url: webContents.getURL(), title: webContents.getTitle() };
+    return this.order.map((id) => {
+      const tab = this.tabs.get(id)!;
+      return { id, targetId: tab.targetId, url: this.displayUrl(tab), title: this.summary(tab).title };
     });
   }
 
@@ -455,14 +465,14 @@ export class TabManager {
    * renderer (its page view stays hidden so React can own the area, matrix N1). */
   private applyVisibility(): void {
     for (const [tabId, tab] of this.tabs) {
-      const visible = !this.hidden && tabId === this.activeId && !isNewTabPage(tab.view.webContents.getURL());
+      const visible = !this.hidden && tabId === this.activeId && !tab.navigationError && !isNewTabPage(tab.view.webContents.getURL());
       tab.view.setVisible(visible);
     }
   }
 
   private onVisitIfLoaded(tab: Tab): void {
     const { webContents } = tab.view;
-    if (webContents.isLoading()) return;
+    if (tab.navigationError || webContents.isLoading()) return;
     this.options.onVisit(webContents.getURL(), webContents.getTitle());
   }
 
@@ -471,18 +481,28 @@ export class TabManager {
     return () => this.listeners.delete(listener);
   }
 
+  urlForTab(id: string): string {
+    const tab = this.tabs.get(id);
+    return tab ? this.displayUrl(tab) : "";
+  }
+
+  private displayUrl(tab: Tab): string {
+    return tab.navigationError?.url ?? tab.view.webContents.getURL();
+  }
+
   private summary(tab: Tab): TabSummary {
     const { webContents } = tab.view;
     const history = webContents.navigationHistory;
-    const host = hostOf(webContents.getURL());
+    const host = hostOf(this.displayUrl(tab));
     return {
       id: tab.id,
-      url: webContents.getURL(),
-      title: webContents.getTitle(),
+      url: this.displayUrl(tab),
+      title: tab.navigationError ? hostOf(tab.navigationError.url) || "无法访问此网站" : webContents.getTitle(),
       active: tab.id === this.activeId,
       canGoBack: history.canGoBack(),
       canGoForward: history.canGoForward(),
       loading: tab.loading,
+      navigationError: tab.navigationError,
       favicon: tab.favicon,
       audible: tab.audible,
       muted: this.mutedSites.has(host),

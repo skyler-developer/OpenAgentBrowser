@@ -18,7 +18,7 @@ apps/desktop/            Electron shell
     bookmarks.ts         flat bookmark store (Cmd-D, bookmarks bar)
     downloads.ts         will-download tracking for the bubble and the Cmd-Shift-J page
     zoom-store.ts        per-site zoom memory persisted to userData
-    error-page.ts        self-contained error page for failed main-frame loads
+    error-page.ts        failed-navigation copy and metadata for the shell-rendered error surface
     agent.ts             AgentProcess: forks the agent utility process and relays MessagePort events
     settings.ts          settings.json / secrets.json (safeStorage) and the dev .env loader
     task-store.ts        task records (task.json + task.jsonl, newest 500)
@@ -27,6 +27,8 @@ apps/desktop/            Electron shell
                          bookmarks,downloads,permissions,settings,shell,plugins}
   src/renderer/src/      React shell and UI composition
     main.tsx, App.tsx     app assembly, window snapshot, slot geometry and capability injection
+    AgentPanel.tsx       conversation, task events, mode menu and composer; Markdown.tsx renders safe Markdown
+    agent-panel.css      Tabbit-aligned panel tokens and layouts; loaded after app.css
     product-plugin-host/ bundled provider selection, slot mounting and desktop-to-SDK capability adapter
     product-plugins/     static registration list; imports plugin packages and their CSS by package name
     installed-plugin-ui/ settings UI and subscriptions for sandboxed third-party plugins
@@ -76,7 +78,8 @@ OAB product plugins are not pi extensions. Installed third-party plugins run in 
 **宿主提供浏览器基础能力、原子 API 与扩展点；其余 UI、交互和功能优先由插件实现。** 宿主保留真实标签与导航、窗口与原生网页视图、登录态、权限与凭据、Agent 核心循环以及插件生命周期。UI 随应用默认交付，不代表必须写进宿主；宿主可新增可复用、按需授权的能力或区域，但不应新增某个插件专用的状态、命令目标、样式或渲染分支。详见 [ADR 0010](docs/adr/0010-plugin-first-product-ui.md)。
 
 - `main.tsx` 装配 `product-plugins/index.ts` 的内置清单；清单通过包名引入插件与样式，`App.tsx` 提供窗口几何和 `ProductUiSlot`。`@oab/plugin-sdk` 定义区域、标签快照和原子 API；`product-plugin-host/tabs.ts` 将私有 `TabSummary` 映射成公开快照，并注入新建、激活、关闭、移动和打开原生菜单等操作。插件不引用桌面 IPC，也不直接调用 `window.oab`。
-- `@oab/plugin-top-tabs` 和 `@oab/plugin-vertical-tabs` 分别提供默认横栏和竖栏。`@oab/plugin-tab-groups` 是可选内置包，启用后替换两个区域，拥有自己的分组状态、UI 和样式。停用后恢复默认标签栏，不改真实标签或激活状态。分组和开关仅保留在当前窗口，不跨重启保存。
+- 标签上下文菜单由宿主提供 Chrome 标签动作。产品插件可通过 `openContextMenu(id, items?)` 追加通用有界展示项，并只收到自己所贡献项的选择 ID；宿主动作仍由宿主执行。独立坐标菜单 `openMenu` 也只接收有界展示数据并返回所选 ID。主进程校验菜单项数量、层级、ID/标签长度和坐标，不理解分组等插件业务，也不暴露任意 Electron 菜单动作。
+- `@oab/plugin-top-tabs` 和 `@oab/plugin-vertical-tabs` 分别提供默认横栏和竖栏。`@oab/plugin-tab-groups` 是可选内置包，启用后替换两个区域，拥有自己的分组状态、UI 和样式；标签右键负责建组/加入/移出，点击原位组头编辑名称与颜色，组头右键折叠/展开或解散，并支持拖入/拖出和连续成员排序，横竖切换保留组状态。停用后恢复默认标签栏，不改真实标签或激活状态。分组和开关仅保留在当前窗口，不跨重启保存。
 - **依赖方向**：`desktop` 依赖独立插件包和 SDK，插件依赖公开 SDK 与 React，不反向引用桌面源码。各插件通过 `styles.css` 入口交付样式，使用 SDK 的默认主题与 `--oab-tab-*` 覆盖变量，不依赖宿主的 `app.css`。
 - `pnpm pack` 可分别交付 SDK 和插件的 JS、类型声明及 CSS；仓外消费需要可解析的 SDK、React 和支持包内 CSS 导入的构建工具。OAB 目前只在构建时注册这些可信包，已安装的 OAB 不能通过「安装本地插件」导入它们。见 [ADR 0011](docs/adr/0011-product-plugin-packages.md)。
 - 新功能优先验证「只改插件能否改变展示或规则」「撤下插件能否恢复默认且不损伤核心状态」。现有 UI 按需迁移；第三方自写 UI 不在当前能力范围内。
@@ -97,6 +100,14 @@ and the main process's `contentBounds` uses the same numbers plus the live `pane
 `--panel-w`, `--rail-w`, `--strip-top`, `--header-h`, `--page-top` (page area, below the bookmarks
 band) and `--panel-top` (sidebar top: vertical layout keeps it beside the bookmarks bar).
 
+The Agent panel follows Tabbit 1.23.15's measured interaction and visual structure (ADR 0012): four
+header actions, a local conversation stream with lightweight execution-step disclosure, page context,
+a rounded composer and an upward mode menu. The mode menu supports arrow/Home/End keys, Escape focus
+restoration and outside-click dismissal. The fourth header action switches between the existing 360
+and 560px widths through the same `panelWidth` state and main-process bounds contract as dragging;
+it does not introduce another docking layout. Cloud tasks, sharing and other unavailable actions are
+not rendered as decorative buttons.
+
 Consequences worth remembering:
 
 - A React element cannot sit above a page view. Anything that must cover the page either hides the
@@ -104,6 +115,9 @@ Consequences worth remembering:
   (the new-tab composer hides the view of an `about:blank` tab).
 - Handles that belong next to the page edge (the panel resizer) live inside the sidebar, not in the
   page rectangle, and the drag resizes the views live so nothing flashes.
+- Failed main-frame navigations keep the failed URL and Chromium's native Back/Forward history. The
+  renderer draws `navigation-error` over the hidden page view with a retry action; no synthetic
+  `data:` error page is added to history.
 - The shell mirrors main-process state rather than owning it: tab layout, rail collapse, panel
   width/visibility, full-URL display and the bookmarks bar all round-trip through main and come back
   as `layout`.
@@ -132,7 +146,7 @@ Run from the repository root with Node 24 (`.nvmrc`) and the pnpm version pinned
 | `pnpm lint` | ESLint over the whole repo, including boundary rules |
 | `pnpm test` | Boundary-rule tests (`node --test`) |
 | `pnpm verify:pi` | Phase 1 check: pi embedded with defaults off, against a real model (needs `DEEPSEEK_API_KEY` in `.env`) |
-| `pnpm verify:plugins` | Production Electron checks for bundled tab groups, default-view fallback and sandboxed command plugins |
+| `pnpm verify:plugins` | Production Electron checks for Chrome-style bundled tab groups, native menu validation, default-view fallback and sandboxed command plugins |
 | `pnpm verify:cdp` | Phase 2 check: Playwright over CDP from a utility process (opens a window briefly) |
 | `pnpm verify:agent` | Phase 4 check: a real model driving tabs from a utility process — observe-act, a codemode script filling 20 rows, and the permission gate (needs `DEEPSEEK_API_KEY` in `.env`) |
 | `pnpm verify:bench [--repeat N] [--only a,b] [--json file]` | Capability benchmark against the running shell (`pnpm dev` first): 3 M0 tasks, 9 complex-page tasks (nested iframes, virtualised list, canvas terminal), a 400-row table export, cross-origin iframes (read + the terminal-action gate) and the Stop fallback. Reads the shell's debug port from its user-data directory |

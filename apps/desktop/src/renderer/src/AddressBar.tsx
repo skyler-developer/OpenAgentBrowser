@@ -14,7 +14,7 @@ type AddressBarProps = {
 export function AddressBar({ active, showFullUrls, bookmarked, onToggleBookmark }: AddressBarProps) {
   const url = active?.url ?? "";
   const context = `${active?.id ?? ""}:${url}`;
-  const host = webHostOf(url);
+  const host = active?.navigationError ? "" : webHostOf(url);
   const secure = /^https:/i.test(url);
   const [edit, setEdit] = useState<{ context: string; text: string } | null>(null);
   const draft = edit?.context === context ? edit.text : null;
@@ -52,7 +52,7 @@ export function AddressBar({ active, showFullUrls, bookmarked, onToggleBookmark 
    * the caret to the end, so typing would append instead of replace. */
   const selectPending = useRef(false);
   const longPress = useRef<number | null>(null);
-  const compact = displayUrl(active?.url ?? "", showFullUrls);
+  const compact = displayUrl(url, showFullUrls || Boolean(active?.navigationError));
   const open = draft !== null && !composing && !dismissed && suggestions.length > 0;
 
   // Inline completion (D4): the top search suggestion appears selected after what was typed.

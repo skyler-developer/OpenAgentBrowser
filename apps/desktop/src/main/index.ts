@@ -6,6 +6,7 @@ import http from "node:http";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import type { AgentMode, AgentSettings } from "@oab/agent-core";
+import type { ProductMenuItem, ProductMenuRequest } from "@oab/plugin-sdk";
 import {
   IPC,
   LAYOUT,
@@ -319,7 +320,7 @@ export class ShellApp {
       if (win.isDestroyed()) return;
       const list = tabs.list() satisfies TabSummary[];
       const active = list.find((tab) => tab.active);
-      if (shellRecord.siteInfo && shellRecord.siteInfo.context !== `${active?.id}:${active?.url}`) shellRecord.siteInfo.close();
+      if (shellRecord.siteInfo && (active?.navigationError || shellRecord.siteInfo.context !== `${active?.id}:${active?.url}`)) shellRecord.siteInfo.close();
       win.webContents.send(IPC.TABS_CHANGED, list);
       const membership = JSON.stringify(list.map(({ id, pinned }) => [id, pinned]));
       if (membership !== previousMembership) win.webContents.send(IPC.PLUGINS_CHANGED, this.pluginView(shellRecord));
@@ -338,8 +339,9 @@ export class ShellApp {
     const { win, tabs } = owner;
     if (typeof tabId !== "string" || typeof url !== "string" || typeof x !== "number" || typeof y !== "number" ||
       !Number.isFinite(x) || !Number.isFinite(y) || tabs.activeTabId() !== tabId) return;
-    const page = tabs.tab(tabId)?.view.webContents;
-    if (!page || page.getURL() !== url || !/^https?:\/\//i.test(url)) return;
+    const tab = tabs.tab(tabId);
+    const page = tab?.view.webContents;
+    if (tab?.navigationError || !page || page.getURL() !== url || !/^https?:\/\//i.test(url)) return;
     if (owner.siteInfo) {
       owner.siteInfo.close("trigger");
       return;
@@ -450,17 +452,23 @@ export class ShellApp {
     return items.length ? [{ type: "separator" }, ...items] : [];
   }
 
-  /** The native tab context menu (C3), at the mouse position, acting on one tab. */
-  private popupTabMenu(shell: Shell, id: string): void {
+  /** The native tab context menu (C3), at the mouse position, acting on one tab. Trusted product
+   * providers can contribute bounded presentation items; only their opaque selection id returns. */
+  private popupTabMenu(shell: Shell, id: string, contributed?: unknown): Promise<string | null> {
     const tab = shell.tabs.tab(id);
-    if (!tab) return;
-    const url = shell.tabs.tab(id)!.view.webContents.getURL();
+    if (!tab) return Promise.resolve(null);
+    const contributedItems = contributed === undefined ? [] : parseProductMenuItems(contributed);
+    let selected: string | null = null;
+    const url = shell.tabs.urlForTab(id);
     const host = hostOf(url);
     const muted = shell.tabs.isSiteMuted(host);
     const index = shell.tabs.indexOf(id);
     const last = index === shell.tabs.count() - 1;
-    const menu = Menu.buildFromTemplate([
+    const additions = this.productMenuTemplate(contributedItems, (itemId) => { selected = itemId; });
+    const template: Electron.MenuItemConstructorOptions[] = [
       { label: "New Tab to the Right", accelerator: "CmdOrCtrl+T", click: () => void shell.tabs.create(HOME_URL, { atIndex: index + 1 }) },
+      ...additions,
+      ...(additions.length ? [{ type: "separator" } as Electron.MenuItemConstructorOptions] : []),
       { label: "Reload", accelerator: "CmdOrCtrl+R", click: () => shell.tabs.reloadTab(id) },
       { type: "separator" },
       { label: "Duplicate", click: () => void shell.tabs.duplicate(id) },
@@ -474,15 +482,18 @@ export class ShellApp {
       { label: "Close Other Tabs", enabled: shell.tabs.count() > 1, click: () => shell.tabs.closeOthers(id) },
       { label: this.settings.tabLayout === "vertical" ? "Close Tabs Below" : "Close Tabs to the Right", enabled: !last, click: () => shell.tabs.closeTabsBelow(id) },
       ...this.pluginTabMenu(shell, id),
-    ]);
-    menu.popup({ window: shell.win });
+    ];
+    const menu = Menu.buildFromTemplate(template);
+    return new Promise((resolve) => {
+      menu.popup({ window: shell.win, callback: () => resolve(selected) });
+    });
   }
 
   /** Drag-out-to-new-window (C6, rail part): move one tab into a fresh window. */
   private async moveTabToNewWindow(shell: Shell, id: string): Promise<void> {
     const tab = shell.tabs.tab(id);
     if (!tab) return;
-    const url = tab.view.webContents.getURL();
+    const url = shell.tabs.urlForTab(id);
     shell.tabs.detach(id);
     const target = await this.openWindow({ partition: MAIN_PARTITION });
     // The new window starts with a home tab; replace it with the moved tab's URL.
@@ -633,6 +644,38 @@ export class ShellApp {
     menu.popup({ window: shell.win });
   }
 
+  /** Generic native menus let trusted product plugins stay inside the shell without React overlays
+   * crossing the native page view. The host validates presentation data but knows nothing about
+   * the plugin's business model or the meaning of the returned selection. */
+  private popupProductMenu(shell: Shell, value: unknown): Promise<string | null> {
+    const request = parseProductMenu(value);
+    let selected: string | null = null;
+    const menu = Menu.buildFromTemplate(this.productMenuTemplate(request.items, (itemId) => { selected = itemId; }));
+    return new Promise((resolve) => {
+      menu.popup({
+        window: shell.win,
+        x: request.x,
+        y: request.y,
+        callback: () => resolve(selected),
+      });
+    });
+  }
+
+  private productMenuTemplate(items: readonly ProductMenuItem[], select: (id: string) => void): Electron.MenuItemConstructorOptions[] {
+    const template = (entries: readonly ProductMenuItem[]): Electron.MenuItemConstructorOptions[] => entries.map((item) => {
+      if ("type" in item) return { type: "separator" };
+      return {
+        label: item.label,
+        enabled: item.enabled !== false,
+        type: item.checked === undefined ? "normal" : item.kind ?? "checkbox",
+        checked: item.checked,
+        submenu: item.submenu ? template(item.submenu) : undefined,
+        click: () => select(item.id),
+      };
+    });
+    return template(items);
+  }
+
   private registerIpc(): void {
     // Per-window handlers resolve the window from the sender.
     const perWindow = <T>(fn: (shell: Shell, ...args: unknown[]) => T | Promise<T>) =>
@@ -706,7 +749,8 @@ export class ShellApp {
       s.tabs.setHidden(Boolean(hidden));
     }));
 
-    ipcMain.handle(IPC.SHELL_POPUP_TAB_MENU, perWindow((s, id) => this.popupTabMenu(s, String(id))));
+    ipcMain.handle(IPC.SHELL_POPUP_TAB_MENU, perWindow((s, id, items) => this.popupTabMenu(s, String(id), items)));
+    ipcMain.handle(IPC.SHELL_POPUP_PRODUCT_MENU, perWindow((s, request) => this.popupProductMenu(s, request)));
     ipcMain.handle(IPC.SHELL_GET_LAYOUT, perWindow((s) => this.layoutState(s)));
     ipcMain.handle(IPC.SHELL_SET_RAIL_COLLAPSED, perWindow((s, collapsed) => {
       s.railCollapsed = Boolean(collapsed);
@@ -929,6 +973,46 @@ function originOf(url: string): string {
 function truncate(text: string, max = 32): string {
   const single = text.replace(/\s+/g, " ").trim();
   return single.length > max ? `${single.slice(0, max)}…` : single;
+}
+
+function parseProductMenu(value: unknown): ProductMenuRequest {
+  if (!value || typeof value !== "object") throw new Error("Invalid product menu");
+  const { x, y, items } = value as { x?: unknown; y?: unknown; items?: unknown };
+  if (typeof x !== "number" || !Number.isFinite(x) || typeof y !== "number" || !Number.isFinite(y)) {
+    throw new Error("Invalid product menu position");
+  }
+  return {
+    x: Math.max(-10_000, Math.min(10_000, Math.round(x))),
+    y: Math.max(-10_000, Math.min(10_000, Math.round(y))),
+    items: parseProductMenuItems(items),
+  };
+}
+
+function parseProductMenuItems(input: unknown): ProductMenuItem[] {
+  const parseItems = (entries: unknown, depth: number): ProductMenuItem[] => {
+    if (!Array.isArray(entries) || entries.length > 64 || depth > 4) throw new Error("Invalid product menu items");
+    return entries.map((raw): ProductMenuItem => {
+      if (!raw || typeof raw !== "object") throw new Error("Invalid product menu item");
+      const item = raw as Record<string, unknown>;
+      if (item.type === "separator") return { type: "separator" };
+      if (typeof item.id !== "string" || !item.id || item.id.length > 100 ||
+        typeof item.label !== "string" || !item.label.trim() || item.label.length > 200 ||
+        (item.enabled !== undefined && typeof item.enabled !== "boolean") ||
+        (item.checked !== undefined && typeof item.checked !== "boolean") ||
+        (item.kind !== undefined && item.kind !== "checkbox" && item.kind !== "radio")) {
+        throw new Error("Invalid product menu item");
+      }
+      return {
+        id: item.id,
+        label: item.label,
+        enabled: item.enabled as boolean | undefined,
+        checked: item.checked as boolean | undefined,
+        kind: item.kind as "checkbox" | "radio" | undefined,
+        submenu: item.submenu === undefined ? undefined : parseItems(item.submenu, depth + 1),
+      };
+    });
+  };
+  return parseItems(input, 0);
 }
 
 async function main(): Promise<void> {

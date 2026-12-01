@@ -13,6 +13,7 @@ export function bindProductTabs(items: readonly TabSummary[]): ProductTabs {
     activate: (id) => window.oab.tabs.activate(id),
     close: (id) => window.oab.tabs.close(id),
     move: (id, toIndex) => window.oab.tabs.moveTab(id, toIndex),
-    openContextMenu: (id) => window.oab.shell.popupTabMenu(id),
+    openContextMenu: (id, items) => window.oab.shell.popupTabMenu(id, items),
+    openMenu: (request) => window.oab.shell.popupProductMenu(request),
   };
 }

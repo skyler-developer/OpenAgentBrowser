@@ -88,7 +88,7 @@ async function ask(text, timeoutMs = 600_000) {
   const r0 = (await results()).length;
   const t0 = (await tools()).length;
   const start = Date.now();
-  await ui.getByRole("textbox", { name: "输入任务" }).fill(text);
+  await ui.getByRole("textbox", { name: "输入任务", exact: true }).fill(text);
   await ui.keyboard.press("Enter");
   await ui.waitForFunction((n) => document.querySelectorAll(".entry.result").length > n, r0, { timeout: timeoutMs });
   return { line: (await results()).at(-1), tools: (await tools()).slice(t0), reply: await reply(), seconds: (Date.now() - start) / 1000 };
@@ -194,7 +194,7 @@ const TASKS = {
   async stopkill() {
     // A busy loop inside the sandbox cannot observe the abort signal, so only killing the process stops it.
     const r0 = (await results()).length;
-    await ui.getByRole("textbox", { name: "输入任务" }).fill("Use codemode to run exactly this script and nothing else: let s = Date.now(); while (Date.now() - s < 120000) {} ; return 'finished'. Reply DONE afterwards.");
+    await ui.getByRole("textbox", { name: "输入任务", exact: true }).fill("Use codemode to run exactly this script and nothing else: let s = Date.now(); while (Date.now() - s < 120000) {} ; return 'finished'. Reply DONE afterwards.");
     await ui.keyboard.press("Enter");
     await ui.waitForSelector(".entry.tool.running", { timeout: 60_000 });
     const start = Date.now();
@@ -208,9 +208,10 @@ const TASKS = {
   },
 };
 
-const mode = ui.getByRole("combobox", { name: "权限模式" });
-if ((await mode.inputValue()) !== "local") {
-  await mode.selectOption("local");
+const mode = ui.getByRole("button", { name: "权限模式", exact: true });
+if ((await mode.getAttribute("data-mode")) !== "local") {
+  await mode.click();
+  await ui.getByRole("menuitemradio", { name: /本机/ }).click();
   await ui.locator(".badge-local").waitFor();
 }
 

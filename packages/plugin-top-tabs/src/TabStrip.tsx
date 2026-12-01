@@ -11,12 +11,47 @@ export function TopTabs({ tabs }: ProductUiRegions["window.topTabs"]) {
 
   const clearDrag = () => { setDragId(null); setDropTarget(null); };
   return (
-    <header className="tabstrip" data-oab-tab-view role="tablist" aria-label="标签页" aria-orientation="horizontal">
+    <header
+      className="tabstrip"
+      data-oab-tab-view
+      role="tablist"
+      aria-label="标签页"
+      aria-orientation="horizontal"
+      onDoubleClick={(event) => {
+        if (event.target === event.currentTarget) void tabs.create();
+      }}
+      onDragOver={(event) => {
+        if (!dragId) return;
+        const target = horizontalDropIndex(event.currentTarget, event.clientX, tabs.items);
+        if (target === null) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "move";
+        setDropTarget(target);
+      }}
+      onDragLeave={(event) => {
+        if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
+        setDropTarget(null);
+      }}
+      onDrop={(event) => {
+        if (!dragId) return;
+        const boundary = horizontalDropIndex(event.currentTarget, event.clientX, tabs.items);
+        if (boundary !== null) {
+          event.preventDefault();
+          const from = tabs.items.findIndex(({ id }) => id === dragId);
+          const to = boundary - (from < boundary ? 1 : 0);
+          if (from >= 0 && to !== from) void tabs.move(dragId, to);
+        }
+        clearDrag();
+      }}
+    >
       {tabs.items.map((tab, index) => {
-        const dropStyle = dropTarget === index && tab.id !== dragId ? "drop-before" : "";
+        const dropStyle = tab.id !== dragId
+          ? dropTarget === index ? "drop-before" : dropTarget === tabs.items.length && index === tabs.items.length - 1 ? "drop-after" : ""
+          : "";
         return <div
           key={tab.id}
-          className={`strip-tab ${tab.active ? "active" : ""} ${tab.pinned ? "pinned" : ""} ${dropStyle}`}
+          data-tab-id={tab.id}
+          className={`strip-tab ${tab.active ? "active" : ""} ${tab.pinned ? "pinned" : ""} ${dragId === tab.id ? "dragging" : ""} ${dropStyle}`}
           title={tab.title || tab.url}
           role="tab"
           tabIndex={0}
@@ -42,7 +77,10 @@ export function TopTabs({ tabs }: ProductUiRegions["window.topTabs"]) {
               visible[next]?.focus();
             }
           }}
-          onClick={() => void tabs.activate(tab.id)}
+          onClick={(event) => { if (event.detail === 0) void tabs.activate(tab.id); }}
+          onMouseDown={(event) => {
+            if (event.button === 0 && !tab.active && !(event.target as HTMLElement).closest("button")) void tabs.activate(tab.id);
+          }}
           onAuxClick={(event) => {
             // Middle click closes the tab, as in Chrome.
             if (event.button === 1) {
@@ -60,29 +98,7 @@ export function TopTabs({ tabs }: ProductUiRegions["window.topTabs"]) {
             event.dataTransfer.effectAllowed = "move";
             event.dataTransfer.setData("text/plain", tab.id);
           }}
-          onDragOver={(event) => {
-            if (dragId && dragId !== tab.id && !tab.pinned) {
-              event.preventDefault();
-              event.dataTransfer.dropEffect = "move";
-              const rect = event.currentTarget.getBoundingClientRect();
-              setDropTarget(event.clientX > rect.left + rect.width / 2 ? index + 1 : index);
-            }
-          }}
-          onDragLeave={(event) => {
-            if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
-            setDropTarget(null);
-          }}
           onDragEnd={clearDrag}
-          onDrop={(event) => {
-            if (dragId && dragId !== tab.id && !tab.pinned) {
-              event.preventDefault();
-              const rect = event.currentTarget.getBoundingClientRect();
-              const boundary = index + (event.clientX > rect.left + rect.width / 2 ? 1 : 0);
-              const from = tabs.items.findIndex(({ id }) => id === dragId);
-              if (from >= 0) void tabs.move(dragId, boundary - (from < boundary ? 1 : 0));
-            }
-            clearDrag();
-          }}
         >
           {tab.loading ? (
             <span className="spinner" aria-label="Loading" />
@@ -119,6 +135,17 @@ export function TopTabs({ tabs }: ProductUiRegions["window.topTabs"]) {
       </button>
     </header>
   );
+}
+
+/** Return an insertion boundary in canonical tab order; pinned tabs stay outside the drag range. */
+function horizontalDropIndex(root: HTMLElement, clientX: number, items: ProductTabs["items"]): number | null {
+  const regular = Array.from(root.querySelectorAll<HTMLElement>(".strip-tab:not(.pinned)"));
+  if (!regular.length) return null;
+  for (const element of regular) {
+    const rect = element.getBoundingClientRect();
+    if (clientX < rect.left + rect.width / 2) return items.findIndex(({ id }) => id === element.dataset.tabId);
+  }
+  return items.length;
 }
 
 function TabIcon({ name }: { name: "page" | "audio" | "muted" | "close" | "plus" }) {

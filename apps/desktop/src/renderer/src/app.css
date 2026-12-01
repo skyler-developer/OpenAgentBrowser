@@ -11,7 +11,8 @@
   --line: light-dark(#e4e4e7, #414145);
   --control-line: light-dark(#80808a, #82828d);
   --surface-inset: light-dark(#eeeef1, #323234);
-  --chrome: light-dark(#e9eaee, #252529);
+  --chrome: light-dark(#dee1e6, #202124);
+  --toolbar: light-dark(#ffffff, #303134);
   --hover: color-mix(in srgb, var(--fg) 7%, var(--panel));
   --pressed: color-mix(in srgb, var(--fg) 13%, var(--panel));
   --accent-soft: color-mix(in srgb, var(--accent) 12%, var(--panel));
@@ -59,8 +60,8 @@ button {
 
 /* Bridge the shell theme to the SDK's public tab-view tokens. */
 [data-product-region] {
-  --oab-tab-background: var(--bg);
-  --oab-tab-panel: var(--panel);
+  --oab-tab-background: var(--toolbar);
+  --oab-tab-panel: var(--toolbar);
   --oab-tab-foreground: var(--fg);
   --oab-tab-muted: var(--muted);
   --oab-tab-chrome: var(--chrome);
@@ -110,7 +111,7 @@ button {
   gap: 8px;
   padding: 0 12px;
   -webkit-app-region: drag;
-  background: var(--bg);
+  background: var(--toolbar);
   box-shadow: inset 0 -1px var(--line);
 }
 
@@ -127,6 +128,14 @@ button {
   gap: 2px;
   position: relative;
 }
+
+.address > .nav {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+}
+.address > .nav:not(:disabled):hover { background: var(--hover); }
+.address > .nav:not(:disabled):active { background: var(--pressed); }
 
 /* ---- omnibox suggestions (D4) ---- */
 .omnibox {
@@ -289,6 +298,24 @@ button {
   font-size: 12px;
 }
 
+.navigation-error {
+  position: absolute;
+  inset: var(--page-top, 44px) var(--panel-w, 360px) 0 var(--rail-w, 0px);
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: clamp(24px, 15vh, 120px) clamp(16px, 4vw, 48px) 24px;
+  overflow: auto;
+  background: var(--panel);
+}
+
+.navigation-error-content { width: min(100%, 560px); overflow-wrap: anywhere; }
+.navigation-error-content svg, .navigation-error-content p { color: var(--muted); }
+.navigation-error-content h1 { margin: 16px 0 12px; font-size: 24px; font-weight: 600; }
+.navigation-error-content p { margin: 0 0 8px; line-height: 21px; }
+.navigation-error-content code { font-size: 12px; }
+.navigation-error-content .surface-state-action { margin-top: 16px; }
+
 /* ---- new tab page: the Agent composer (N1–N4) ---- */
 .ntp {
   position: absolute;
@@ -414,6 +441,14 @@ button {
   outline: none;
 }
 
+.omnibox .input {
+  height: 32px;
+  border-color: transparent;
+  background: light-dark(#f1f3f4, #202124);
+}
+.omnibox .input:hover { background: light-dark(#e9ecef, #28292c); }
+.omnibox .input:focus-visible { background: var(--panel); }
+
 /* ---- right sidebar: agent panel ---- */
 .sidebar {
   position: absolute;
@@ -457,9 +492,9 @@ button {
 }
 
 .chat-toggle.on {
-  background: var(--accent-soft);
-  color: var(--accent-ink);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 28%, transparent);
+  background: var(--hover);
+  color: var(--fg);
+  box-shadow: inset 0 0 0 1px var(--line);
 }
 
 /* ---- settings page: covers the page area ---- */
@@ -601,7 +636,7 @@ button {
   padding: 0 12px;
   overflow: hidden;
   border-bottom: 1px solid var(--line);
-  background: light-dark(#fafafa, #26262a);
+  background: var(--toolbar);
 }
 
 .bookmark {
@@ -646,8 +681,9 @@ button {
 }
 
 .bookmark:hover {
-  background: var(--panel);
+  background: var(--hover);
 }
+.bookmark:active { background: var(--pressed); }
 
 /* ---- find bar (E2) ---- */
 .findbar {
@@ -855,8 +891,9 @@ button {
 .omnibox .site-trigger {
   left: 4px;
   border-radius: 50%;
-  background: var(--surface-inset);
+  background: transparent;
 }
+.omnibox .site-trigger:hover { background: var(--tab-control-hover, light-dark(#dadce0, #5f6368)); }
 
 .omnibox .site-trigger:focus-visible { outline-offset: -2px; }
 
@@ -992,6 +1029,8 @@ button {
 .nav:not(:disabled):not([aria-disabled="true"]):active, .chat-toggle:active,
 .bookmark:active, .ntp-search:not(:disabled):active { background: var(--pressed); }
 .nav.on, .nav.star.on, .suggest-row.on { color: var(--accent-ink); background: var(--accent-soft); }
+.strip-actions .nav.on { color: var(--fg); background: var(--hover); }
+.suggest-row.on { color: var(--fg); background: var(--hover); }
 .strip-actions { flex: none; align-items: center; }
 .input:focus-visible { border-color: var(--accent-ink); outline: 2px solid var(--accent-ink); outline-offset: -2px; }
 .suggest-icon { flex: none; opacity: 1; color: var(--muted); }

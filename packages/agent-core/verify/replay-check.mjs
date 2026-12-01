@@ -108,8 +108,18 @@ async function verify() {
     const browser = await chromium.connectOverCDP({ endpointURL });
     const context = browser.contexts()[0];
     const ui = context.pages()[0] ?? await context.waitForEvent("page");
-    const composer = ui.getByRole("textbox", { name: "输入任务" });
-    const mode = ui.getByRole("combobox", { name: "权限模式" });
+    const screenshotDir = process.env.OAB_PANEL_SCREENSHOT_DIR;
+    if (screenshotDir) mkdirSync(screenshotDir, { recursive: true });
+    const capture = async (name) => {
+      if (screenshotDir) await ui.locator(".sidebar").screenshot({ path: join(screenshotDir, `${name}.png`), animations: "disabled" });
+    };
+    const composer = ui.getByRole("textbox", { name: "输入任务", exact: true });
+    const mode = ui.getByRole("button", { name: "权限模式", exact: true });
+    const selectMode = async (value) => {
+      await mode.click();
+      await ui.getByRole("menuitemradio", { name: value === "local" ? /本机/ : /对话/ }).click();
+      await ui.waitForFunction((value) => document.querySelector(".mode-trigger")?.dataset.mode === value, value);
+    };
     const sendButton = ui.getByRole("button", { name: "发送", exact: true });
     const historyButton = ui.getByRole("button", { name: "历史会话", exact: true });
     const historyRows = ui.locator(".history-item");
@@ -128,6 +138,11 @@ async function verify() {
     }
 
     await composer.waitFor();
+    await ui.emulateMedia({ colorScheme: "light" });
+    await capture("01-empty-light-360");
+    await ui.emulateMedia({ colorScheme: "dark" });
+    await capture("02-empty-dark-360");
+    await ui.emulateMedia({ colorScheme: null });
     assert.equal(await sendButton.isDisabled(), true);
     assert.equal(await ui.locator(".agent-page").count(), 0, "no page row on the blank new tab");
     const fixtureUrl = `http://127.0.0.1:${server.address().port}/sidebar?detail=${"x".repeat(240)}`;
@@ -141,16 +156,44 @@ async function verify() {
     await ui.evaluate((id) => window.oab.tabs.activate(id), fixtureTab.id);
     await pageTitle.waitFor();
 
-    assert.equal(await mode.inputValue(), "chat");
+    assert.equal(await mode.getAttribute("data-mode"), "chat");
     const messages = ui.locator(".agent-log .entry");
-    await mode.selectOption("local");
+    await selectMode("local");
     await ui.locator(".badge-local").waitFor();
     assert.equal(await ui.evaluate(() => window.oab.agent.mode()), "local");
     assert.equal(await messages.count(), 0, "switching to local mode leaves the conversation empty");
-    await mode.selectOption("chat");
+    await selectMode("chat");
     await ui.locator(".badge-local").waitFor({ state: "detached" });
     assert.equal(await ui.evaluate(() => window.oab.agent.mode()), "chat");
     assert.equal(await messages.count(), 0, "switching back to chat mode leaves the conversation empty");
+
+    await mode.focus();
+    await mode.press("Enter");
+    const chatOption = ui.getByRole("menuitemradio", { name: /对话/ });
+    const localOption = ui.getByRole("menuitemradio", { name: /本机/ });
+    await chatOption.waitFor();
+    await ui.waitForFunction(() => document.activeElement?.getAttribute("aria-checked") === "true");
+    assert.equal(await chatOption.evaluate((option) => option === document.activeElement), true, "the selected mode takes initial menu focus");
+    await ui.keyboard.press("ArrowDown");
+    assert.equal(await localOption.evaluate((option) => option === document.activeElement), true);
+    await ui.keyboard.press("Home");
+    assert.equal(await chatOption.evaluate((option) => option === document.activeElement), true);
+    await ui.keyboard.press("End");
+    assert.equal(await localOption.evaluate((option) => option === document.activeElement), true);
+    await ui.emulateMedia({ colorScheme: "dark" });
+    await capture("03-mode-menu-dark-360");
+    await ui.keyboard.press("Escape");
+    assert.equal(await mode.evaluate((trigger) => trigger === document.activeElement), true, "Escape returns focus to the mode trigger");
+    assert.equal(await ui.getByRole("menu", { name: "选择权限模式" }).count(), 0);
+    await mode.click();
+    await localOption.click();
+    await ui.locator(".badge-local").waitFor();
+    await selectMode("chat");
+
+    await mode.click();
+    await ui.locator(".agent-log").click({ position: { x: 20, y: 20 } });
+    assert.equal(await ui.getByRole("menu", { name: "选择权限模式" }).count(), 0, "an outside click dismisses the mode menu");
+    await ui.emulateMedia({ colorScheme: null });
 
     for (const [width, colorScheme] of [[280, "dark"], [560, "light"]]) {
       await ui.emulateMedia({ colorScheme });
@@ -158,12 +201,27 @@ async function verify() {
       await ui.waitForFunction((expected) => document.querySelector(".sidebar").clientWidth === expected - 1, width);
       assert.equal(await ui.locator(".agent-input").evaluate((card) => card.scrollWidth <= card.clientWidth), true);
       assert.equal(await ui.locator(".agent-page").evaluate((row) => row.scrollWidth <= row.clientWidth), true);
+      await capture(`04-empty-${colorScheme}-${width}`);
     }
     await ui.emulateMedia({ colorScheme: null });
 
     await send("First question", "done");
     await send("Trigger a model error", "failed");
     await send("Third question", "done");
+    await ui.evaluate(() => window.oab.shell.setPanelWidth(360));
+    await ui.emulateMedia({ colorScheme: "dark" });
+    await capture("05-conversation-dark-360");
+    await ui.locator(".agent-log .tool-group-head").first().click();
+    await capture("06-tool-group-dark-360");
+    await ui.locator(".agent-log .tool-group-head").first().click();
+    await ui.emulateMedia({ colorScheme: "light" });
+    await capture("07-conversation-light-360");
+    await ui.locator(".agent-log .tool-group-head").first().click();
+    await capture("08-tool-group-light-360");
+    await ui.locator(".agent-log .tool-group-head").first().click();
+    await ui.getByRole("button", { name: "复制回答", exact: true }).first().click();
+    await ui.getByRole("button", { name: "已复制", exact: true }).waitFor();
+    await ui.emulateMedia({ colorScheme: null });
     assert.deepEqual((await list()).map(({ title, turnCount }) => [title, turnCount]), [
       ["First question", 3], ["Standalone failure", 1], ["Standalone failure", 1],
     ]);

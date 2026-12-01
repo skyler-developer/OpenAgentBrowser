@@ -144,6 +144,7 @@ Run from the repository root with Node 24 (`.nvmrc`) and the pnpm version pinned
 | `pnpm install` | Installs dependencies from the official registry, then downloads the Electron binary (warns if GitHub is unreachable; retry with `pnpm electron:install`) |
 | `pnpm dev` | Compiles workspace packages, then builds main/preload, starts the Vite dev server and launches Electron |
 | `pnpm build` | `tsc -b` for packages, `electron-vite build` for the shell |
+| `pnpm dist:mac` | `pnpm build`, then electron-builder packages `apps/desktop/dist/PI 浏览器-<version>-arm64.dmg` and `-mac.zip` (arm64 only, ad-hoc signed) |
 | `pnpm typecheck` | Type-checks packages and both shell tsconfigs |
 | `pnpm lint` | ESLint over the whole repo, including boundary rules |
 | `pnpm test` | Boundary-rule tests (`node --test`) |
@@ -268,3 +269,11 @@ Every page view gets a CDP `Network` session through `webContents.debugger` (`ne
 - The shell is bundled by electron-vite into `apps/desktop/out/` (`main` is ESM, `preload` is CJS because it runs sandboxed).
 - The agent worker is forked by the main process by file path, not imported, so the shell never pulls agent code into its own bundle.
 - pnpm 12 blocks dependency build scripts by default; the only reviewed decision so far is in `pnpm-workspace.yaml` (`allowBuilds`).
+
+## Packaging
+
+`apps/desktop/electron-builder.yml` owns the macOS packaging: `appId` `com.pibrowser.desktop`, `productName` PI 浏览器, `files` limited to `out/**` plus production dependencies, `asarUnpack` for `**/*.wasm` (quickjs-wasi reads its `.wasm` from disk), and `build/icon.icns` as the bundle icon. `../dist/` is the output directory, so packaged artifacts never mix with `out/`.
+
+There is no Apple Developer certificate on this project, so `mac.identity` is `null` and `scripts/after-pack.mjs` ad-hoc signs the bundle before the DMG is built. Ad-hoc signing lets the app launch on Apple Silicon but does not satisfy Gatekeeper: a copy downloaded from the internet is quarantined, and the recipient must right-click → Open once, or run `xattr -dr com.apple.quarantine "/Applications/PI 浏览器.app"`. Removing that step needs a Developer ID certificate plus notarization.
+
+The build downloads the Electron distribution from GitHub, so a machine without direct access needs `HTTPS_PROXY`/`http_proxy` set; no binary mirror is configured on purpose.

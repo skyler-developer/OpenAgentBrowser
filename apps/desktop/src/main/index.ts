@@ -40,6 +40,7 @@ const MAIN_PARTITION = "persist:oab-main";
 
 /** Display name for the Dock, app menu and window titles; package ids and on-disk paths stay @oab/*. */
 const APP_NAME = "PI 浏览器";
+const IS_MAC = process.platform === "darwin";
 // Must run before whenReady: Electron derives the userData path from this name.
 app.setName(APP_NAME);
 
@@ -258,9 +259,11 @@ export class ShellApp {
       height: 900,
       title: APP_NAME,
       // hiddenInset keeps the traffic lights while letting the top bar run underneath them (C12).
-      titleBarStyle: "hiddenInset",
-      trafficLightPosition: { x: 12, y: 14 },
-      vibrancy: "sidebar",
+      // That chrome and vibrancy are macOS-only; Windows keeps its native frame and hides the menu
+      // bar until Alt, so the window still has working accelerators without a permanent menu strip.
+      ...(IS_MAC
+        ? { titleBarStyle: "hiddenInset" as const, trafficLightPosition: { x: 12, y: 14 }, vibrancy: "sidebar" as const }
+        : { autoHideMenuBar: true }),
       backgroundColor: shellBackgroundColor(),
       webPreferences: { preload: join(import.meta.dirname, "../preload/index.js"), sandbox: true },
     });
@@ -1050,7 +1053,7 @@ async function main(): Promise<void> {
   writeFileSync(join(app.getPath("userData"), "debug-port"), String(debuggingPort));
   await app.whenReady();
   // A dev run shows the Electron binary's own icon; only the packaged .app reads build/icon.icns.
-  if (!app.isPackaged && process.platform === "darwin") {
+  if (!app.isPackaged && IS_MAC) {
     app.dock?.setIcon(resolve(app.getAppPath(), "build/icon.iconset/icon_512x512@2x.png"));
   }
   if (!existsSync(join(app.getPath("userData"), "settings.json")) && !process.env.DEEPSEEK_API_KEY) {

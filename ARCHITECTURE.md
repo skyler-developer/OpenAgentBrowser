@@ -145,6 +145,7 @@ Run from the repository root with Node 24 (`.nvmrc`) and the pnpm version pinned
 | `pnpm dev` | Compiles workspace packages, then builds main/preload, starts the Vite dev server and launches Electron |
 | `pnpm build` | `tsc -b` for packages, `electron-vite build` for the shell |
 | `pnpm dist:mac` | `pnpm build`, then electron-builder packages `apps/desktop/dist/PI 浏览器-<version>-arm64.dmg` and `-mac.zip` (arm64 only, ad-hoc signed) |
+| `pnpm dist:win` | Same build, then packages an NSIS installer and zip into `apps/desktop/dist/` (x64, unsigned); must run on Windows |
 | `pnpm typecheck` | Type-checks packages and both shell tsconfigs |
 | `pnpm lint` | ESLint over the whole repo, including boundary rules |
 | `pnpm test` | Boundary-rule tests (`node --test`) |
@@ -272,8 +273,12 @@ Every page view gets a CDP `Network` session through `webContents.debugger` (`ne
 
 ## Packaging
 
-`apps/desktop/electron-builder.yml` owns the macOS packaging: `appId` `com.pibrowser.desktop`, `productName` PI 浏览器, `files` limited to `out/**` plus production dependencies, `asarUnpack` for `**/*.wasm` (quickjs-wasi reads its `.wasm` from disk), and `build/icon.icns` as the bundle icon. `../dist/` is the output directory, so packaged artifacts never mix with `out/`.
+`apps/desktop/electron-builder.yml` owns the desktop packaging: `appId` `com.pibrowser.desktop`, `productName` PI 浏览器, `files` limited to `out/**` plus production dependencies, `asarUnpack` for `**/*.wasm` (quickjs-wasi reads its `.wasm` from disk), and `build/icon.icns` / `build/icon.ico` as the platform icons. `../dist/` is the output directory, so packaged artifacts never mix with `out/`.
 
 There is no Apple Developer certificate on this project, so `mac.identity` is `null` and `scripts/after-pack.mjs` ad-hoc signs the bundle before the DMG is built. Ad-hoc signing lets the app launch on Apple Silicon but does not satisfy Gatekeeper: a copy downloaded from the internet is quarantined, and the recipient must right-click → Open once, or run `xattr -dr com.apple.quarantine "/Applications/PI 浏览器.app"`. Removing that step needs a Developer ID certificate plus notarization.
 
 The build downloads the Electron distribution from GitHub, so a machine without direct access needs `HTTPS_PROXY`/`http_proxy` set; no binary mirror is configured on purpose.
+
+The Windows target is `nsis` plus `zip` for x64 and is built on Windows only; cross-building it from macOS needs wine and is not supported. Without a code-signing certificate the installer is unsigned, so SmartScreen shows "Windows protected your PC" and the recipient clicks More info → Run anyway. The shell also branches on `process.platform` where the platforms differ: macOS keeps `hiddenInset` plus vibrancy while Windows keeps its native frame with `autoHideMenuBar`, the app-name menu with its services/hide roles is macOS-only, and downloads use `app.getPath("downloads")` so redirected or localised Downloads folders resolve correctly.
+
+Known gap: the agent's shell tool still assumes bash semantics, so local-mode commands on Windows are unverified.

@@ -1,4 +1,4 @@
-# macOS 打包配置。产品名与 package.json 的 productName 一致；内部标识仍用 @oab/*。
+# 桌面端打包配置（macOS + Windows）。产品名与 package.json 的 productName 一致；内部标识仍用 @oab/*。
 appId: com.pibrowser.desktop
 productName: PI 浏览器
 directories:
@@ -21,8 +21,23 @@ mac:
     - target: zip
       arch:
         - arm64
-  # 本项目没有 Apple Developer 证书，签名由 scripts/after-pack.cjs 做 ad-hoc。
+  # 本项目没有 Apple Developer 证书，签名由 scripts/after-pack.mjs 做 ad-hoc。
   identity: null
+win:
+  icon: build/icon.ico
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: zip
+      arch:
+        - x64
+# 装到用户目录，不需要管理员权限；保留安装路径选择。
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+# 没有 Windows 代码签名证书，安装包未签名，首次运行会有 SmartScreen 提示。
 afterPack: scripts/after-pack.mjs
 dmg:
   title: ${productName} ${version}

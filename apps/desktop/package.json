@@ -11,6 +11,7 @@
     "dev": "electron-vite dev",
     "build": "electron-vite build",
     "dist:mac": "electron-builder --mac",
+    "dist:win": "electron-builder --win",
     "start": "electron .",
     "typecheck": "tsc -p tsconfig.node.json --noEmit && tsc -p tsconfig.web.json --noEmit",
     "verify:cdp": "electron verify/main.cjs",

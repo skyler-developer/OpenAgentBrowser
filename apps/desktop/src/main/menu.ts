@@ -43,26 +43,30 @@ export interface MenuActions {
 }
 
 export function buildAppMenu(actions: MenuActions): Menu {
+  // The app-name menu and its services/hide roles are macOS-only; Windows gets a File menu with Exit
+  // and no app menu, since its name and About already live in the window frame and Help.
+  const isMac = process.platform === "darwin";
+  const appMenu: Electron.MenuItemConstructorOptions = {
+    label: app.getName(),
+    submenu: [
+      { role: "about" },
+      { type: "separator" },
+      // Chrome hides this option in its app menu. Chrome's press-and-hold confirm cannot be
+      // reproduced with Electron (it needs raw NSEvent monitoring), so the setting drives a
+      // confirmation dialog at quit time instead; noted as a known deviation in the matrix.
+      { label: "Warn Before Quitting", type: "checkbox", checked: actions.warnBeforeQuit, click: (item) => actions.onWarnBeforeQuitToggle(item.checked) },
+      { type: "separator" },
+      { role: "services" },
+      { type: "separator" },
+      { role: "hide" },
+      { role: "hideOthers" },
+      { role: "unhide" },
+      { type: "separator" },
+      { role: "quit" },
+    ],
+  };
   const items: Electron.MenuItemConstructorOptions[] = [
-    {
-      label: app.getName(),
-      submenu: [
-        { role: "about" },
-        { type: "separator" },
-        // Chrome hides this option in its app menu. Chrome's press-and-hold confirm cannot be
-        // reproduced with Electron (it needs raw NSEvent monitoring), so the setting drives a
-        // confirmation dialog at quit time instead; noted as a known deviation in the matrix.
-        { label: "Warn Before Quitting", type: "checkbox", checked: actions.warnBeforeQuit, click: (item) => actions.onWarnBeforeQuitToggle(item.checked) },
-        { type: "separator" },
-        { role: "services" },
-        { type: "separator" },
-        { role: "hide" },
-        { role: "hideOthers" },
-        { role: "unhide" },
-        { type: "separator" },
-        { role: "quit" },
-      ],
-    },
+    ...(isMac ? [appMenu] : []),
     {
       label: "File",
       submenu: [
@@ -76,6 +80,7 @@ export function buildAppMenu(actions: MenuActions): Menu {
         { type: "separator" },
         { label: "Close Tab", accelerator: "CmdOrCtrl+W", click: actions.onCloseTab },
         { label: "Close Window", accelerator: "CmdOrCtrl+Shift+W", click: actions.onCloseWindow },
+        ...(isMac ? [] : [{ type: "separator" as const }, { role: "quit" as const }]),
       ],
     },
     {

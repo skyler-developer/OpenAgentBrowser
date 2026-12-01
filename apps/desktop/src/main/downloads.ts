@@ -1,16 +1,12 @@
 // Download tracking (matrix H6): wraps DownloadItems into plain rows the renderer can show.
 // Electron has no download UI at all, so the bubble and the Cmd-Shift-J list read from here.
 
-import type { Session } from "electron";
+import { app, type Session } from "electron";
 import { existsSync, mkdirSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import type { DownloadEntry, DownloadState } from "../shared/ipc";
 
 const MAX_ROWS = 50;
-
-/** Where new downloads land: the system Downloads folder, like Chrome's default. */
-const DOWNLOAD_DIR = join(homedir(), "Downloads");
 
 export class DownloadManager {
   private readonly rows = new Map<number, DownloadEntry>();
@@ -32,10 +28,13 @@ export class DownloadManager {
         savePath: "",
         startedAt: new Date().toISOString(),
       };
-      mkdirSync(DOWNLOAD_DIR, { recursive: true });
+      // The system Downloads folder, like Chrome's default. getPath follows the OS redirect (OneDrive,
+      // localised folder names) instead of assuming ~/Downloads exists.
+      const downloadDir = app.getPath("downloads");
+      mkdirSync(downloadDir, { recursive: true });
       // Avoid clobbering: Electron appends " (1)" itself when the path exists at save time.
-      let target = join(DOWNLOAD_DIR, row.filename);
-      for (let n = 1; existsSync(target); n++) target = join(DOWNLOAD_DIR, `${row.filename.replace(/(\.[^.]*)?$/, "")} (${n})$1`);
+      let target = join(downloadDir, row.filename);
+      for (let n = 1; existsSync(target); n++) target = join(downloadDir, `${row.filename.replace(/(\.[^.]*)?$/, "")} (${n})$1`);
       item.setSavePath(target);
       row.savePath = target;
       this.rows.set(id, row);

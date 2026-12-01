@@ -237,7 +237,10 @@ Everything lives under Electron's `userData` (`~/Library/Application Support/@oa
 - History drawer: list → detail → 「继续对话」, which sends the next prompt with `resume` = that task's conversation file; the agent is told that page state may have changed and should call `list_tabs` first.
 - If `safeStorage` is unavailable the key is not stored and the page says so; `DEEPSEEK_API_KEY` from the environment (or the repo's `.env` in development) is the fallback.
 - The app takes Electron's single-instance lock: a second launch on the same profile quits immediately (two instances would fight over the profile's databases).
-- New tabs open the in-shell new-tab composer (`about:blank`, page view hidden); the address bar
+- New tabs open the in-shell Agent surface (`about:blank`, page view hidden): an empty conversation
+  uses one centered full-page composer, and submitting turns the same surface into a full-page
+  conversation with the composer at the bottom. The ordinary sidebar and its second composer are
+  not shown alongside it; creating another blank tab starts a fresh conversation. The address bar
   resolves input through `address.ts` — explicit schemes and host-like input navigate, everything
   else searches the configured engine (Google by default, DuckDuckGo or Bing selectable).
 - Deliverables go to the configured directory (default `~/Downloads/OpenAgentBrowser/`), which is also the local-mode working directory.

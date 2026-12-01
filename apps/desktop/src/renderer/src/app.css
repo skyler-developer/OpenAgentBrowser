@@ -316,100 +316,6 @@ button {
 .navigation-error-content code { font-size: 12px; }
 .navigation-error-content .surface-state-action { margin-top: 16px; }
 
-/* ---- new tab page: the Agent composer (N1–N4) ---- */
-.ntp {
-  position: absolute;
-  top: var(--page-top, 44px);
-  right: var(--panel-w, 360px);
-  bottom: 0;
-  display: flex;
-  padding: clamp(12px, 3vw, 32px);
-  overflow: auto;
-  background: var(--bg);
-  container-type: inline-size;
-}
-
-.ntp-content {
-  width: min(100%, 608px);
-  margin: auto;
-  display: grid;
-  gap: 16px;
-  animation: panel-content-in var(--motion-panel) var(--ease-enter) both;
-}
-
-.ntp-intro { display: grid; gap: 8px; }
-.ntp-mark { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 12px; background: var(--accent-soft); color: var(--accent-ink); }
-.ntp-mark svg { width: 22px; height: 22px; }
-.ntp-intro h1 { margin: 0; font-size: clamp(20px, 4cqw, 32px); line-height: 1.35; font-weight: 600; }
-.ntp-intro p { margin: 0; color: var(--muted); line-height: 21px; }
-
-.ntp-composer {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 12px;
-  border-radius: 12px;
-  border: 1px solid var(--control-line);
-  background: var(--panel);
-}
-
-.ntp-composer:has(textarea:focus-visible) { border-color: var(--accent-ink); outline: 2px solid var(--accent-ink); outline-offset: 2px; }
-
-.ntp-composer textarea {
-  border: 0;
-  background: transparent;
-  color: var(--fg);
-  font: inherit;
-  font-size: 15px;
-  line-height: 1.5;
-  resize: none;
-  outline: none;
-  min-height: 52px;
-}
-
-.ntp-footer {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  font-size: 12px;
-  color: var(--muted);
-}
-
-.ntp-modes {
-  display: flex;
-  gap: 2px;
-  padding: 2px;
-  border-radius: 8px;
-  background: var(--bg);
-}
-
-.ntp-modes button {
-  height: 24px;
-  padding: 0 10px;
-  border-radius: 6px;
-  color: var(--muted);
-}
-
-.ntp-modes button[aria-pressed="true"] {
-  background: var(--panel);
-  color: var(--fg);
-  font-weight: 600;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
-}
-
-.ntp-model { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.ntp-actions { display: flex; align-items: center; gap: 4px; margin-left: auto; }
-.ntp-search { min-height: 32px; padding: 0 8px; border-radius: 8px; color: var(--fg); white-space: nowrap; }
-.ntp-search:disabled { color: var(--muted); }
-.ntp-status { margin: 0; color: var(--muted); line-height: 20px; }
-.ntp-error { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; color: var(--danger); }
-@container (max-width: 350px) {
-  .ntp-footer { gap: 8px; flex-wrap: wrap; }
-  .ntp-model { flex-basis: 100%; order: 1; }
-}
-
-
 .checkbox-row {
   display: flex;
   align-items: center;
@@ -459,6 +365,14 @@ button {
   border-left: 1px solid var(--line);
   background: var(--panel);
   overflow: clip;
+}
+
+.sidebar.new-tab-surface {
+  top: var(--page-top, 44px);
+  left: var(--rail-w, 0px);
+  width: auto;
+  border-left: 0;
+  z-index: 2;
 }
 
 /* ---- top strip actions: temp window + settings ---- */
@@ -996,8 +910,7 @@ button {
 
 .nav, .chat-toggle, .close, .bookmark,
 .suggest-row, .suggest-remove, .zoom-panel button, .settings-nav button, .row button,
-.settings-body section > button, .history-row, .history-remove, .ntp-modes button,
-.ntp-search, .ntp-send, .surface-state-action {
+.settings-body section > button, .history-row, .history-remove, .surface-state-action {
   transition: background-color var(--motion-fast) ease-out, color var(--motion-fast) ease-out,
     border-color var(--motion-fast) ease-out;
 }
@@ -1022,12 +935,12 @@ button {
 .bookmark:focus-visible { outline-offset: -2px; }
 
 .nav:not(:disabled):not([aria-disabled="true"]):hover, .settings-nav button:not(.on):hover,
-.suggest-remove:hover, .history-remove:hover, .ntp-search:not(:disabled):hover, .chat-toggle:hover {
+.suggest-remove:hover, .history-remove:hover, .chat-toggle:hover {
   background: var(--hover);
   color: var(--fg);
 }
 .nav:not(:disabled):not([aria-disabled="true"]):active, .chat-toggle:active,
-.bookmark:active, .ntp-search:not(:disabled):active { background: var(--pressed); }
+.bookmark:active { background: var(--pressed); }
 .nav.on, .nav.star.on, .suggest-row.on { color: var(--accent-ink); background: var(--accent-soft); }
 .strip-actions .nav.on { color: var(--fg); background: var(--hover); }
 .suggest-row.on { color: var(--fg); background: var(--hover); }

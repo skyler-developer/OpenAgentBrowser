@@ -34,6 +34,7 @@ const tabs: TabsApi = {
   stopFind: () => ipcRenderer.invoke(IPC.TABS_FIND_STOP),
   onFindResult: (listener) => on(IPC.TABS_FIND_RESULT, listener),
   onChanged: (listener) => on(IPC.TABS_CHANGED, listener),
+  onNewTab: (listener) => on(IPC.TABS_NEW_TAB, listener),
 };
 
 const omnibox: OmniboxApi = {

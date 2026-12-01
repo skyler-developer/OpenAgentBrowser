@@ -52,6 +52,10 @@ export interface TabManagerOptions {
   onFindResult: (result: FindResult) => void;
   /** Where each tab's API traffic is logged (ADR 0008). */
   networkLog: NetworkLog;
+  /** Closes the owning window after its final tab is gone, matching Chrome. */
+  onEmpty: () => void;
+  /** A new blank tab was opened in the foreground. */
+  onNewTab: (id: string) => void;
 }
 
 /** The webContents 'context-menu' fields the shell needs to build Chrome's four menu variants. */
@@ -152,6 +156,7 @@ export class TabManager {
       this.order = this.order.filter((tabId) => tabId !== id);
       if (this.activeId === id) this.activate(this.order[0] ?? null);
       this.notify();
+      if (this.order.length === 0) this.options.onEmpty();
     });
     // E1: hand the click context to the shell, which owns the native menu and the open-in-tab policy.
     view.webContents.on("context-menu", (_e, params) => {
@@ -194,8 +199,10 @@ export class TabManager {
       if (choice === 0) event.preventDefault();
     });
     this.loadUrl(tab, url);
-    if (options?.activate !== false) this.activate(id);
-    else this.notify();
+    if (options?.activate !== false) {
+      this.activate(id);
+      if (url === HOME_URL) this.options.onNewTab(id);
+    } else this.notify();
     return this.summary(tab);
   }
 

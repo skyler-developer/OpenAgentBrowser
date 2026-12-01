@@ -8,7 +8,6 @@ import { DownloadsIndicator, DownloadsPage } from "./Downloads";
 import { FindBar } from "./FindBar";
 import { HistoryDrawer } from "./HistoryDrawer";
 import { HistoryPage } from "./HistoryPage";
-import { NewTabPage } from "./NewTabPage";
 import { PermissionPrompt } from "./PermissionPrompt";
 import { SettingsPage } from "./SettingsPage";
 import type { RunPlugin } from "../../shared/plugins";
@@ -115,6 +114,9 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
   const band = showBookmarksBar ? 32 : 0;
   // The new-tab page is drawn here while its native page view stays hidden (N1).
   const isNewTab = !active || active.url === "" || active.url === "about:blank";
+  // Tabbit's new tab owns the whole page area, including its history drawer. The sidebar preference
+  // still applies to ordinary web pages, but must never create a second composer beside this one.
+  const newTabSurface = isNewTab && (overlay === "none" || overlay === "taskHistory");
   const currentBookmark = active ? bookmarks.find((bookmark) => bookmark.url === active.url) : undefined;
 
   useEffect(() => {
@@ -204,14 +206,14 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
           restoreFocus.current = false;
           const target = returnFocus.current;
           if (target?.isConnected && !target.closest("[inert]") && !target.matches(":disabled")) target.focus({ preventScroll: true });
-          else if (panelVisibleRef.current) panel.current?.focusComposer();
+          else if (panelVisibleRef.current || isNewTab) panel.current?.focusComposer();
           else (settingsTrigger.current ?? chatTrigger.current)?.focus({ preventScroll: true });
         }
       });
     };
     void pageVisibility.current.then(focusSurface, () => { /* Never focus a page still covered by a native view. */ });
     return () => { cancelled = true; cancelAnimationFrame(frame); };
-  }, [overlay]);
+  }, [overlay, isNewTab]);
 
   useEffect(() => {
     const onEscape = (event: KeyboardEvent) => {
@@ -316,7 +318,7 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
           <button ref={settingsTrigger} type="button" className={`nav ${overlay === "settings" ? "on" : ""}`} title="设置" aria-label="设置" aria-expanded={overlay === "settings"} onClick={(event) => overlay === "settings" ? closeOverlay() : openOverlay("settings", event.currentTarget)}>
             <ToolbarIcon kind="settings" />
           </button>
-          <button
+          {!newTabSurface ? <button
             ref={chatTrigger}
             type="button"
             className={`chat-toggle ${panelVisible ? "on" : ""}`}
@@ -327,11 +329,11 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
             onClick={() => void window.oab.shell.togglePanel()}
           >
             <ToolbarIcon kind="chat" /><span>Chat</span>
-          </button>
+          </button> : null}
         </span>
       </div>
       {showBookmarksBar ? <BookmarksBar bookmarks={bookmarks} railWidth={railWidth} top={stripTop + LAYOUT.stripHeight} /> : null}
-      {panelVisible ? (
+      {panelVisible && !newTabSurface ? (
           <div
             className="panel-resizer"
             role="separator"
@@ -395,9 +397,9 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
           />
       ) : null}
       {/* Keep the task subscription alive even when the user collapses the panel. */}
-      <aside id="agent-sidebar" className="sidebar" hidden={!panelVisible} aria-label="AI 助手" style={{ width: panelWidth }}>
-        <AgentPanel ref={panel} inert={!panelVisible || overlay === "taskHistory"} model={model} activeTab={active} panelWidth={panelWidth} onPanelWidthChange={(width) => { setPanelWidth(width); void window.oab.shell.setPanelWidth(width); }} onOpenHistory={(trigger) => openOverlay("taskHistory", trigger)} onPromptSent={() => { if (overlayRef.current === "taskHistory") closeOverlay(false); }} />
-        {panelVisible && overlay === "taskHistory" ? (
+      <aside id="agent-sidebar" className={`sidebar ${newTabSurface ? "new-tab-surface" : ""}`} hidden={!panelVisible && !newTabSurface} aria-label="AI 助手" style={newTabSurface ? undefined : { width: panelWidth }}>
+        <AgentPanel ref={panel} variant={newTabSurface ? "newTab" : "sidebar"} inert={(!panelVisible && !newTabSurface) || overlay === "taskHistory"} model={model} activeTab={active} panelWidth={panelWidth} onPanelWidthChange={(width) => { setPanelWidth(width); void window.oab.shell.setPanelWidth(width); }} onOpenHistory={(trigger) => openOverlay("taskHistory", trigger)} onPromptSent={() => { if (overlayRef.current === "taskHistory") closeOverlay(false); }} />
+        {(panelVisible || newTabSurface) && overlay === "taskHistory" ? (
           <HistoryDrawer
             onClose={() => closeOverlay()}
             onOpenConversation={(conversation) => {
@@ -433,9 +435,6 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
           </div>
         </main>
       ) : null}
-      {isNewTab && overlay === "none" ? <NewTabPage model={model} railWidth={railWidth} top={pageTop + band} onTaskSent={() => {
-        if (!panelVisibleRef.current) void window.oab.shell.togglePanel().catch(() => { /* The task has already been submitted. */ });
-      }} /> : null}
       {overlay === "settings" ? <SettingsPage railWidth={railWidth} onClose={() => closeOverlay()} productPluginOptions={productPlugins.flatMap((plugin) => plugin.optional ? [{
         id: plugin.id, ...plugin.optional, enabled: enabledProductPlugins.has(plugin.id), toggle: () => toggleProductPlugin(plugin),
       }] : [])} /> : null}

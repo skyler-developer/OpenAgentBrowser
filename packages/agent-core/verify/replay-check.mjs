@@ -34,6 +34,7 @@ async function verify() {
   const requests = [];
   const slowResponse = Promise.withResolvers();
   const slowRequest = Promise.withResolvers();
+  const closeRequest = Promise.withResolvers();
   const server = createServer(async (req, res) => {
     if (req.method === "GET") {
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
@@ -47,8 +48,9 @@ async function verify() {
       typeof content === "string" ? content : content.map((part) => part.text ?? "").join(""),
     );
     requests.push(users);
-    if (users.at(-1) === "Keep running until stopped") {
-      slowRequest.resolve();
+    const question = users.at(-1);
+    if (question === "Keep running until stopped" || question === "Keep running until window closes") {
+      (question === "Keep running until stopped" ? slowRequest : closeRequest).resolve();
       await slowResponse.promise;
       if (res.destroyed) return;
     }
@@ -123,7 +125,7 @@ async function verify() {
     const sendButton = ui.getByRole("button", { name: "发送", exact: true });
     const historyButton = ui.getByRole("button", { name: "历史会话", exact: true });
     const historyRows = ui.locator(".history-item");
-    const userTexts = async () => (await ui.locator(".agent-log .entry.user").allTextContents()).map((text) => text.trim());
+    const userTexts = async () => (await ui.locator(".agent-log .entry.user").allInnerTexts()).map((text) => text.trim());
     const list = () => ui.evaluate(() => window.oab.history.list());
     const get = (id) => ui.evaluate((key) => window.oab.history.get(key), id);
 
@@ -138,6 +140,10 @@ async function verify() {
     }
 
     await composer.waitFor();
+    const initialTab = await ui.waitForFunction(async () => (await window.oab.tabs.list()).find((tab) => tab.active)?.id);
+    const blankTabId = await initialTab.jsonValue();
+    await initialTab.dispose();
+    const activeTabId = (id) => ui.waitForFunction(async (expected) => (await window.oab.tabs.list()).find((tab) => tab.active)?.id === expected, id);
     await ui.emulateMedia({ colorScheme: "light" });
     await capture("01-empty-light-360");
     await ui.emulateMedia({ colorScheme: "dark" });
@@ -294,12 +300,79 @@ async function verify() {
     assert.ok((await composer.boundingBox()).height > shortHeight);
     await composer.press("Enter");
     assert.equal(await composer.inputValue(), draft, "running tasks do not submit the draft");
+    const blankOpenedWhileRunning = await ui.evaluate(() => window.oab.tabs.create());
+    await ui.locator(".agent-panel.new-tab:not(.empty)").waitFor();
+    await ui.evaluate((id) => window.oab.tabs.activate(id), blankTabId);
+    await activeTabId(blankTabId);
+    assert.equal(await composer.inputValue(), draft, "switching to an existing blank tab preserves the running draft");
+    await ui.evaluate((id) => window.oab.tabs.activate(id), blankOpenedWhileRunning.id);
+    await activeTabId(blankOpenedWhileRunning.id);
     await stopButton.click();
     await stopButton.waitFor({ state: "detached" });
-    assert.equal(await composer.inputValue(), draft, "stopping preserves the draft");
     await result.filter({ hasText: "已停止" }).waitFor();
+    await ui.waitForFunction(() => !document.querySelector('button[aria-label="历史会话"]').disabled);
+    assert.equal(await composer.inputValue(), draft, "opening a blank tab during a task never queues a reset");
+    assert.deepEqual(await userTexts(), ["Fresh question\nSecond line", "Keep running until stopped"]);
+
+    await ui.evaluate((id) => window.oab.tabs.activate(id), fixtureTab.id);
+    await pageTitle.waitFor();
+    await ui.evaluate((id) => window.oab.tabs.activate(id), blankTabId);
+    await ui.locator(".agent-panel.new-tab:not(.empty)").waitFor();
+    await send("Follow up after switching tabs", "done");
+    assert.ok(requests.at(-1).includes("Fresh question\nSecond line"), "selecting an existing blank tab preserves the model conversation");
+    await composer.fill(draft);
+
+    await ui.evaluate(() => window.oab.tabs.create());
+    await ui.locator(".agent-panel.new-tab.empty").waitFor();
+    assert.equal(await composer.inputValue(), "", "a newly created tab starts a fresh conversation and draft");
+    assert.equal(await composer.count(), 1, "the new tab owns the only composer");
+    assert.equal(await ui.locator(".chat-toggle").count(), 0);
+    assert.equal(await ui.locator(".agent-panel.new-tab.empty .agent-thread").isVisible(), false);
+    const emptyComposer = await ui.locator(".agent-panel.new-tab.empty .agent-input").boundingBox();
+    const surface = await ui.locator(".sidebar.new-tab-surface").boundingBox();
+    assert.ok(emptyComposer.width >= Math.min(1120, surface.width - 64) - 1);
+    await ui.emulateMedia({ colorScheme: "dark" });
+    await capture("09-new-tab-empty-dark");
+    await send("New tab full-page question", "done");
+    await ui.locator(".agent-panel.new-tab:not(.empty)").waitFor();
+    assert.equal(await composer.count(), 1, "sending does not mount a second sidebar composer");
+    assert.equal(await ui.locator(".new-tab-title").textContent(), "New tab full-page question");
+    assert.deepEqual(requests.at(-1), ["New tab full-page question"], "creating a blank tab while idle resets the model conversation");
+    assert.match(await ui.locator(".entry.agent").last().textContent(), /Mock reply/);
+    await capture("10-new-tab-conversation-dark");
+    await ui.emulateMedia({ colorScheme: "light" });
+    await capture("11-new-tab-conversation-light");
+    await composer.fill("Keep running until window closes");
+    await sendButton.click();
+    await Promise.race([closeRequest.promise, delay(5_000, false, { ref: false }).then(() => assert.fail("mock model did not receive the closing window's request"))]);
+    await ui.evaluate(() => window.oab.shell.newTemporaryWindow());
+    const isOtherShell = (page) => page !== ui && page.url().endsWith("/renderer/index.html");
+    const otherWindow = context.pages().find(isOtherShell) ?? await context.waitForEvent("page", { predicate: isOtherShell, timeout: 5_000 });
+    assert.ok(otherWindow, "the temporary shell window is open");
+    const lastTabId = await ui.evaluate(async () => {
+      const active = (await window.oab.tabs.list()).find((tab) => tab.active);
+      await window.oab.tabs.closeOthers(active.id);
+      return active.id;
+    });
+    await ui.waitForFunction(async () => (await window.oab.tabs.list()).length === 1);
+    const closed = ui.waitForEvent("close", { timeout: 5_000 });
+    // The final tab destroys this shell; observe closure from Playwright, not the IPC reply.
+    await Promise.all([
+      closed,
+      ui.evaluate((id) => { void window.oab.tabs.close(id); }, lastTabId).catch(() => closed),
+    ]);
+    const failed = await otherWindow.waitForFunction(async () => {
+      const history = await window.oab.history.list();
+      for (const row of history) {
+        const detail = await window.oab.history.get(row.id);
+        if (detail?.turns.some((turn) => turn.text === "Keep running until window closes" && turn.outcome === "failed")) return true;
+      }
+      return false;
+    }, undefined, { timeout: 5_000 });
+    await failed.dispose();
+    assert.equal(child.exitCode, null, "closing a window with a running Agent leaves the other window alive");
     await browser.close();
-    console.log("PASS: sidebar composer, stop and draft, page context, mode selector, grouped history, replay and session resume");
+    console.log("PASS: sidebar composer, stop and draft, page context, mode selector, grouped history, replay, session resume, safe new-tab flow and active-task window shutdown");
   } finally {
     slowResponse.resolve();
     if (child && child.exitCode === null && child.signalCode === null) child.kill();

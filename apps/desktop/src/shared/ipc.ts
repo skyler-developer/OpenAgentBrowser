@@ -69,6 +69,8 @@ export interface TabsApi {
   onFindResult(listener: (result: FindResult) => void): () => void;
   /** Subscribes to the full tab list on every change. Returns an unsubscribe function. */
   onChanged(listener: (tabs: TabSummary[]) => void): () => void;
+  /** Fires when a new blank tab is opened in the foreground, not when one is selected. */
+  onNewTab(listener: (id: string) => void): () => void;
 }
 
 /** ⌘F match counter: 0/0 while nothing matches (Chrome's "0/0"). */
@@ -358,6 +360,7 @@ export const IPC = {
   TABS_ZOOM_OUT: "tabs:zoom-out",
   TABS_ZOOM_RESET: "tabs:zoom-reset",
   TABS_CHANGED: "tabs:changed",
+  TABS_NEW_TAB: "tabs:new-tab",
   AGENT_STATE: "agent:state",
   AGENT_MODE: "agent:mode",
   AGENT_SET_MODE: "agent:set-mode",

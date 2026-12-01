@@ -40,11 +40,57 @@ async function main() {
     await verifyThemePreference(js, settingsFile);
     await verifyShellUi(window, js);
     await verifyThemeRestart(settingsFile);
+    await verifyNewTabWindow(window, js);
+    await verifyLastTabClosesWindow(window, js);
   } finally {
     nativeTheme.themeSource = sourceTheme;
     for (const window of BrowserWindow.getAllWindows()) window.destroy();
     await rm(profile, { recursive: true, force: true, maxRetries: 3 });
   }
+}
+
+async function verifyNewTabWindow(window, js) {
+  await js(() => window.oab.tabs.create());
+  await until("a new tab starts a fresh full-page conversation", () => js(() => Boolean(document.querySelector(".agent-panel.new-tab.empty"))));
+  const vertical = Menu.getApplicationMenu().items.find((item) => item.label === "View").submenu.items.find((item) => item.label === "Show Vertical Tabs");
+  if (vertical.checked) vertical.click();
+  nativeTheme.themeSource = "dark";
+  window.setContentSize(1280, 800);
+  await until("full new-tab window ready", () => js(() => matchMedia("(prefers-color-scheme: dark)").matches &&
+    Boolean(document.querySelector(".agent-panel.new-tab.empty") && document.querySelector(".top-tabs-slot"))));
+  await writeFile("/tmp/oab-new-tab-window-dark.png", (await window.capturePage()).toPNG());
+  window.setContentSize(640, 600);
+  await until("narrow new-tab composer stays within the window", () => js(() => {
+    const composer = document.querySelector(".agent-panel.new-tab.empty .agent-input");
+    const rect = composer.getBoundingClientRect();
+    return rect.left >= 0 && rect.right <= innerWidth && composer.scrollWidth <= composer.clientWidth &&
+      document.documentElement.scrollWidth === innerWidth;
+  }));
+  await writeFile("/tmp/oab-new-tab-window-narrow-dark.png", (await window.capturePage()).toPNG());
+  console.log("PASS: new tab full-window and narrow layouts keep one composer without overflow");
+}
+
+async function verifyLastTabClosesWindow(window, js) {
+  const remaining = await js(async () => {
+    const tabs = await window.oab.tabs.list();
+    const active = tabs.find((tab) => tab.active);
+    if (!active) throw new Error("no active tab to close");
+    await window.oab.tabs.closeOthers(active.id);
+    return active.id;
+  });
+  await until("all but the active tab are closed", () => js(async (id) => {
+    const tabs = await window.oab.tabs.list();
+    return tabs.length === 1 && tabs[0].id === id;
+  }, remaining));
+  let windowAllClosed = false;
+  app.once("window-all-closed", () => { windowAllClosed = true; });
+  // Closing the last tab destroys the renderer; use the native action so no IPC reply is needed.
+  const closeTab = Menu.getApplicationMenu().items.find((item) => item.label === "File")
+    .submenu.items.find((item) => item.label === "Close Tab");
+  closeTab.click();
+  await until("closing the last tab follows Electron's normal application shutdown path", () =>
+    windowAllClosed && window.isDestroyed() && BrowserWindow.getAllWindows().length === 0);
+  console.log("PASS: closing every tab closes the window and triggers application shutdown");
 }
 
 async function verifyThemePreference(js, settingsFile) {
@@ -223,6 +269,14 @@ async function verifyShellUi(window, js) {
   assert(await js(() => document.querySelector(".omnibox input").value === "" &&
     !document.querySelector('button[aria-label="Site information"], .site-panel')),
   "a blank new tab does not show a site information button or dialog");
+  assert(await js(() => document.querySelectorAll('.agent-panel.new-tab.empty textarea[aria-label="输入任务"]').length === 1 &&
+    document.querySelectorAll('textarea[aria-label="输入任务"]').length === 1 &&
+    !document.querySelector(".chat-toggle") && document.querySelector(".sidebar").getBoundingClientRect().right === innerWidth),
+  "the blank tab has one full-page composer and no sidebar composer or Chat toggle");
+
+  // The remaining panel checks exercise the ordinary sidebar rather than the full-page new tab.
+  await js(() => window.oab.tabs.navigate("data:text/html,<title>Shell UI test</title>"));
+  await until("ordinary page restores the sidebar presentation", () => js(() => Boolean(document.querySelector(".agent-panel:not(.new-tab)"))));
 
   const search = '.agent-head button[aria-label="搜索对话"]';
   await click(search);

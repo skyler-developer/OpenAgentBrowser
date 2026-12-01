@@ -263,6 +263,7 @@ export class ShellApp {
     win.setTitle(temporary ? "OpenAgentBrowser — 临时窗口" : "OpenAgentBrowser");
     const shellRecord: Shell = { win, tabs: null as unknown as TabManager, agent: null as unknown as AgentProcess, railCollapsed: false, panelVisible: true, temporary };
     const networkLog = new NetworkLog(join(this.userData, "network", `w-${++this.windowSeq}`));
+    let closing = false;
     const tabs = new TabManager({
       contentView: win.contentView,
       partition: options.partition,
@@ -274,6 +275,10 @@ export class ShellApp {
       onZoomChange: (host, level) => this.zoom.set(host, level),
       onFindResult: (result) => win.webContents.send(IPC.TABS_FIND_RESULT, result),
       networkLog,
+      onEmpty: () => {
+        if (!closing) win.close();
+      },
+      onNewTab: (id) => win.webContents.send(IPC.TABS_NEW_TAB, id),
     });
     shellRecord.tabs = tabs;
     win.on("resize", () => {
@@ -281,7 +286,10 @@ export class ShellApp {
       tabs.layout();
     });
     win.on("blur", () => shellRecord.siteInfo?.close());
-    win.on("close", () => shellRecord.siteInfo?.close());
+    win.on("close", () => {
+      closing = true;
+      shellRecord.siteInfo?.close();
+    });
     win.webContents.on("render-process-gone", () => shellRecord.siteInfo?.close());
     win.webContents.on("did-start-navigation", ({ isMainFrame }) => {
       if (isMainFrame) shellRecord.siteInfo?.close();
@@ -291,6 +299,10 @@ export class ShellApp {
     // The shell preload is only for the app UI; site navigation belongs in TabManager views.
     win.webContents.on("will-frame-navigate", (event) => event.preventDefault());
     win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    const sendToShell = (channel: string, ...args: unknown[]) => {
+      // Agent events can arrive after closing the last tab has destroyed the window.
+      if (!win.isDestroyed() && !win.webContents.isDestroyed()) win.webContents.send(channel, ...args);
+    };
     const agent = new AgentProcess({
       debuggingPort: this.debuggingPort,
       agentDir: this.agentDir,
@@ -298,9 +310,9 @@ export class ShellApp {
       settings: () => this.agentSettings(),
       tabs,
       tasks: this.tasks,
-      onEvent: (_taskId, event) => win.webContents.send(IPC.AGENT_EVENT, event),
-      onState: (state: AgentState) => win.webContents.send(IPC.AGENT_STATE_CHANGED, state),
-      onMode: (mode: AgentMode) => win.webContents.send(IPC.AGENT_MODE_CHANGED, mode),
+      onEvent: (_taskId, event) => sendToShell(IPC.AGENT_EVENT, event),
+      onState: (state: AgentState) => sendToShell(IPC.AGENT_STATE_CHANGED, state),
+      onMode: (mode: AgentMode) => sendToShell(IPC.AGENT_MODE_CHANGED, mode),
     });
     agent.setMode(this.settings.defaultMode);
     shellRecord.agent = agent;
@@ -774,7 +786,10 @@ export class ShellApp {
     ipcMain.handle(IPC.AGENT_STATE, perWindow((s) => s.agent.currentState()));
     ipcMain.handle(IPC.AGENT_MODE, perWindow((s) => s.agent.currentMode()));
     ipcMain.handle(IPC.AGENT_SET_MODE, perWindow((s, mode) => s.agent.setMode(mode as AgentMode)));
-    ipcMain.handle(IPC.AGENT_RESET, perWindow((s) => s.agent.reset()));
+    ipcMain.handle(IPC.AGENT_RESET, perWindow((s) => {
+      if (s.agent.currentState() === "running") throw new Error("cannot reset while the agent is working");
+      s.agent.reset();
+    }));
     ipcMain.handle(IPC.AGENT_PROMPT, (event, text, resume) => {
       const resumeFile = typeof resume === "string" || resume === null ? resume : undefined;
       return this.shellFor(event.sender.id).agent.prompt(String(text), resumeFile);

@@ -1,4 +1,4 @@
-import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { forwardRef, useEffect, useEffectEvent, useImperativeHandle, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import type { AgentEvent, AgentMode, AgentState, ConversationDetail, TabSummary } from "../../shared/ipc";
 import { copyText, Markdown } from "./Markdown";
 
@@ -219,11 +219,11 @@ function fileBadge(name: string): string {
 // The sidebar follows the conversation tail only while the reader is at the bottom.
 export const AgentPanel = forwardRef<
   AgentPanelHandle,
-  { activeTab?: TabSummary; model: string; panelWidth: number; onPanelWidthChange: (width: number) => void; onOpenHistory: (trigger: HTMLButtonElement) => void; onPromptSent: () => void; inert?: boolean }
->(function AgentPanel({ activeTab, model, panelWidth, onPanelWidthChange, onOpenHistory, onPromptSent, inert = false }, ref) {
+  { activeTab?: TabSummary; model: string; panelWidth: number; variant?: "sidebar" | "newTab"; onPanelWidthChange: (width: number) => void; onOpenHistory: (trigger: HTMLButtonElement) => void; onPromptSent: () => void; inert?: boolean }
+>(function AgentPanel({ activeTab, model, panelWidth, variant = "sidebar", onPanelWidthChange, onOpenHistory, onPromptSent, inert = false }, ref) {
   const [entries, setEntries] = useState<Entry[]>([]);
   const [state, setState] = useState<AgentState | null>(null);
-  const [actionPending, setActionPending] = useState<"submit" | "reset" | "mode" | null>(null);
+  const [actionPending, setActionPending] = useState<"submit" | "reset" | "mode" | "search" | null>(null);
   const [stopPending, setStopPending] = useState(false);
   const [status, setStatus] = useState("");
   const [actionError, setActionError] = useState("");
@@ -266,14 +266,23 @@ export const AgentPanel = forwardRef<
 
   useEffect(() => {
     if (!focusSeq || inert || focusedSeq.current === focusSeq) return;
-    // Next frame: the new-tab search box mounts in the same commit (its overlay closes with the
-    // replay) and autofocuses, so a synchronous focus here would be stolen right after.
+    // Next frame: the history drawer closes in the same commit as replay and can still own focus.
     const frame = requestAnimationFrame(() => {
       composerRef.current?.focus();
       focusedSeq.current = focusSeq;
     });
     return () => cancelAnimationFrame(frame);
   }, [focusSeq, inert]);
+
+  useEffect(() => {
+    if (variant !== "newTab" || inert) return;
+    const frame = requestAnimationFrame(() => {
+      const focused = document.activeElement;
+      if (focused instanceof HTMLElement && focused !== document.body && !focused.closest(".sidebar")) return;
+      composerRef.current?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [variant, inert]);
 
   useImperativeHandle(ref, () => ({
     focusComposer() { setFocusSeq((seq) => seq + 1); },
@@ -435,7 +444,7 @@ export const AgentPanel = forwardRef<
 
   const running = state === "running";
   const busy = running || actionPending !== null || state === null || !modeReady;
-  const statusText = stopPending ? "正在停止 · 等待确认" : actionPending === "submit" ? "正在提交" : actionPending === "reset" ? "正在新建对话" : actionPending === "mode" ? "正在切换模式" : running ? (status || "任务执行中") : state === null || !modeReady ? (actionError ? "状态读取失败" : "正在读取状态与模式") : status;
+  const statusText = stopPending ? "正在停止 · 等待确认" : actionPending === "submit" ? "正在提交" : actionPending === "reset" ? "正在新建对话" : actionPending === "mode" ? "正在切换模式" : actionPending === "search" ? "正在打开搜索结果" : running ? (status || "任务执行中") : state === null || !modeReady ? (actionError ? "状态读取失败" : "正在读取状态与模式") : status;
   const showStatus = stopPending || actionPending !== null || running || state === null || !modeReady;
   const needle = query.trim().toLowerCase();
   const visible = useMemo(() => (needle ? entries.filter((entry) => entry.text.toLowerCase().includes(needle)) : entries), [entries, needle]);
@@ -489,7 +498,7 @@ export const AgentPanel = forwardRef<
     void switchMode(next);
   };
 
-  const newConversation = async () => {
+  const newConversation = async (fromNewTab = false) => {
     if (busy || actionLock.current) return;
     actionLock.current = true;
     setActionPending("reset");
@@ -498,6 +507,7 @@ export const AgentPanel = forwardRef<
       await window.oab.agent.reset();
       if (!mounted.current) return;
       setEntries([]);
+      if (fromNewTab || variant === "newTab") setInput((draft) => draft === input ? "" : draft);
       setUsage({ input: 0, output: 0 });
       setExpanded(new Set());
       setGroupOverrides(new Map());
@@ -507,13 +517,20 @@ export const AgentPanel = forwardRef<
       setSearchOpen(false);
       atBottomRef.current = true;
       setAtBottom(true);
-      setFocusSeq((seq) => seq + 1);
+      if (!fromNewTab) setFocusSeq((seq) => seq + 1);
     } catch { if (mounted.current) setActionError("新建对话失败，当前对话已保留，请重试。"); }
     finally {
       actionLock.current = false;
       if (mounted.current) setActionPending(null);
     }
   };
+
+  const onNewTab = useEffectEvent(() => {
+    // Consume creation once. A tab opened while busy must not reset the conversation later.
+    if (busy || actionLock.current || (!entries.length && !input)) return;
+    void newConversation(true);
+  });
+  useEffect(() => window.oab.tabs.onNewTab(() => onNewTab()), []);
 
   const stop = async () => {
     if (!running || stopLock.current) return;
@@ -566,6 +583,22 @@ export const AgentPanel = forwardRef<
     });
   };
 
+  const search = () => {
+    const query = input.trim();
+    if (variant !== "newTab" || !query || actionPending || actionLock.current) return;
+    actionLock.current = true;
+    setActionPending("search");
+    setActionError("");
+    void window.oab.tabs.navigate(query).then(() => {
+      if (mounted.current) setInput((current) => current.trim() === query ? "" : current);
+    }).catch(() => {
+      if (mounted.current) setActionError("无法打开搜索结果，输入已保留，请重试。");
+    }).finally(() => {
+      actionLock.current = false;
+      if (mounted.current) setActionPending(null);
+    });
+  };
+
   const toggleExpanded = (entryKey: number) => {
     setExpanded((current) => {
       const next = new Set(current);
@@ -577,6 +610,8 @@ export const AgentPanel = forwardRef<
 
   const page = activeTab?.url && activeTab.url !== "about:blank" ? activeTab : undefined;
   const pageTitle = page?.title || page?.url;
+  const newTabEmpty = variant === "newTab" && entries.length === 0;
+  const conversationTitle = entries.find((entry) => entry.kind === "user")?.text ?? "新对话";
 
   const copyAnswer = async (entry: Entry) => {
     try {
@@ -653,17 +688,18 @@ export const AgentPanel = forwardRef<
   };
 
   return (
-    <div className={`agent-panel ${mode === "local" ? "local" : ""}`} inert={inert}>
+    <div className={`agent-panel ${mode === "local" ? "local" : ""} ${variant === "newTab" ? "new-tab" : ""} ${newTabEmpty ? "empty" : ""}`} inert={inert}>
       <div className="agent-head">
-        {mode === "local" ? <span className="badge-local">本机</span> : null}
+        {variant === "newTab" && !newTabEmpty ? <h1 className="new-tab-title" title={conversationTitle}>{conversationTitle}</h1> : null}
+        {variant === "sidebar" && mode === "local" ? <span className="badge-local">本机</span> : null}
         <span className="head-actions">
-          <button className="nav" title="新对话" aria-label="新对话" onClick={() => void newConversation()} disabled={busy}>
+          {!newTabEmpty ? <button className="nav" title="新对话" aria-label="新对话" onClick={() => void newConversation()} disabled={busy}>
             <PanelIcon name="new" />
-          </button>
+          </button> : null}
           <button className="nav" title="历史会话" aria-label="历史会话" onClick={(event) => onOpenHistory(event.currentTarget)} disabled={busy}>
             <PanelIcon name="history" />
           </button>
-          <button ref={searchTriggerRef} className={`nav ${searchOpen ? "on" : ""}`} title="搜索对话" aria-label="搜索对话" aria-expanded={searchOpen} onClick={() => {
+          {!newTabEmpty ? <button ref={searchTriggerRef} className={`nav ${searchOpen ? "on" : ""}`} title="搜索对话" aria-label="搜索对话" aria-expanded={searchOpen} onClick={() => {
             if (searchOpen) closeSearch();
             else {
               searchPosition.current = { top: listRef.current?.scrollTop ?? 0, atBottom: atBottomRef.current };
@@ -671,10 +707,10 @@ export const AgentPanel = forwardRef<
             }
           }}>
             <PanelIcon name="search" />
-          </button>
-          <button className={`nav ${panelWidth >= 520 ? "on" : ""}`} title={panelWidth >= 520 ? "收起宽视图" : "展开为宽视图"} aria-label={panelWidth >= 520 ? "收起宽视图" : "展开为宽视图"} aria-pressed={panelWidth >= 520} onClick={() => onPanelWidthChange(panelWidth >= 520 ? 360 : 560)}>
+          </button> : null}
+          {variant === "sidebar" ? <button className={`nav ${panelWidth >= 520 ? "on" : ""}`} title={panelWidth >= 520 ? "收起宽视图" : "展开为宽视图"} aria-label={panelWidth >= 520 ? "收起宽视图" : "展开为宽视图"} aria-pressed={panelWidth >= 520} onClick={() => onPanelWidthChange(panelWidth >= 520 ? 360 : 560)}>
             <PanelIcon name={panelWidth >= 520 ? "collapse" : "expand"} />
-          </button>
+          </button> : null}
         </span>
       </div>
       {searchOpen ? (
@@ -706,7 +742,7 @@ export const AgentPanel = forwardRef<
               <button className="chip" onClick={() => { setQuery(""); searchInputRef.current?.focus(); }}>清除搜索</button>
             </div>
           ) : null}
-          {entries.length === 0 && !needle ? (
+          {entries.length === 0 && !needle && variant === "sidebar" ? (
             <div className="agent-empty">
               <p>{mode === "local" ? "描述一个任务，Agent 可以操作浏览器、文件和命令。" : "问点什么，或让它打开链接查一查。"}</p>
               <div className="agent-chips">
@@ -775,6 +811,11 @@ export const AgentPanel = forwardRef<
         ) : null}
       </div>
       <div className="agent-composer">
+        {newTabEmpty ? <div className="new-tab-mark" aria-hidden="true">
+          <svg viewBox="0 0 64 64" fill="none">
+            <path d="M10 38 22 26M25 52 39 38M30 12 44 26M46 42 54 34" />
+          </svg>
+        </div> : null}
         {showStatus ? <div className="agent-status-row"><span className="agent-status" role="status" aria-atomic="true">{statusText}</span></div> : null}
         {actionError ? <p className="agent-action-error" role="alert">{actionError}</p> : null}
         {actionError && (state === null || !modeReady) ? (
@@ -798,10 +839,14 @@ export const AgentPanel = forwardRef<
             onKeyDown={(event) => {
               if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
               event.preventDefault();
-              if (!event.repeat) submit();
+              if (!event.repeat) {
+                if (variant === "newTab" && event.metaKey) search();
+                else submit();
+              }
             }}
-            placeholder={running ? "执行中…可先写下来" : "输入任务，或问问当前页面"}
+            placeholder={running ? "执行中…可先写下来" : variant === "newTab" ? (newTabEmpty ? (mode === "local" ? "描述要处理的网页或本机任务" : "与选中的模型对话") : "继续提问") : "输入任务，或问问当前页面"}
             aria-label="输入任务"
+            aria-keyshortcuts={variant === "newTab" ? "Meta+Enter" : undefined}
             spellCheck={false}
           />
           <div className="agent-bar">

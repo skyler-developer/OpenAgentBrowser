@@ -38,6 +38,11 @@ import type { PluginAction, PluginResult, PluginView } from "../shared/plugins";
 /** The persistent partition keeps logins across launches (ADR 0007). */
 const MAIN_PARTITION = "persist:oab-main";
 
+/** Display name for the Dock, app menu and window titles; package ids and on-disk paths stay @oab/*. */
+const APP_NAME = "PI 浏览器";
+// Must run before whenReady: Electron derives the userData path from this name.
+app.setName(APP_NAME);
+
 function shellBackgroundColor(): string {
   return nativeTheme.shouldUseDarkColors ? "#1f1f23" : "#f4f4f5";
 }
@@ -197,7 +202,7 @@ export class ShellApp {
           buttons: ["取消", "退出"],
           defaultId: 1,
           cancelId: 0,
-          message: "退出 OpenAgentBrowser？",
+          message: `退出 ${APP_NAME}？`,
           detail: "所有窗口和进行中的任务都会关闭。",
         })
         .then(({ response }) => {
@@ -251,7 +256,7 @@ export class ShellApp {
     const win = new BrowserWindow({
       width: 1400,
       height: 900,
-      title: "OpenAgentBrowser",
+      title: APP_NAME,
       // hiddenInset keeps the traffic lights while letting the top bar run underneath them (C12).
       titleBarStyle: "hiddenInset",
       trafficLightPosition: { x: 12, y: 14 },
@@ -260,7 +265,7 @@ export class ShellApp {
       webPreferences: { preload: join(import.meta.dirname, "../preload/index.js"), sandbox: true },
     });
     const temporary = !options.partition.startsWith("persist:");
-    win.setTitle(temporary ? "OpenAgentBrowser — 临时窗口" : "OpenAgentBrowser");
+    win.setTitle(temporary ? `${APP_NAME} — 临时窗口` : APP_NAME);
     const shellRecord: Shell = { win, tabs: null as unknown as TabManager, agent: null as unknown as AgentProcess, railCollapsed: false, panelVisible: true, temporary };
     const networkLog = new NetworkLog(join(this.userData, "network", `w-${++this.windowSeq}`));
     let closing = false;
@@ -1044,6 +1049,10 @@ async function main(): Promise<void> {
   mkdirSync(app.getPath("userData"), { recursive: true });
   writeFileSync(join(app.getPath("userData"), "debug-port"), String(debuggingPort));
   await app.whenReady();
+  // A dev run shows the Electron binary's own icon; only the packaged .app reads build/icon.icns.
+  if (!app.isPackaged && process.platform === "darwin") {
+    app.dock?.setIcon(resolve(app.getAppPath(), "build/icon.iconset/icon_512x512@2x.png"));
+  }
   if (!existsSync(join(app.getPath("userData"), "settings.json")) && !process.env.DEEPSEEK_API_KEY) {
     console.error("[main] no API key yet; set one on the settings page");
   }

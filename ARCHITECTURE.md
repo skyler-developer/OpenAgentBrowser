@@ -2,6 +2,8 @@
 
 This file maps the repository as it is built. Design intent lives in the architecture document and ADRs; this file only says what each directory is for and how the pieces are wired. Update it when a directory, a build command or a boundary rule changes.
 
+Naming: the product ships as **PI 浏览器** (`productName` in `apps/desktop/package.json`). `OpenAgentBrowser` is the internal code name and stays in the repo name, the `@oab/*` package ids and the docs; code identifiers do not follow the product name.
+
 ## Layout
 
 ```

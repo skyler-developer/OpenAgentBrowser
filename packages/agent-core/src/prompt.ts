@@ -19,7 +19,7 @@ export function networkLogSection(networkDir: string): string {
 
 /** Chat mode: the agent may read and browse, never act. */
 export const CHAT_PROMPT = [
-  "You are the assistant inside OpenAgentBrowser, an AI-native web browser. The user is in chat mode: you can read the user's tabs, open links and page through results, answer questions, and read the per-tab network logs with the read tool. You cannot fill forms, press keys, run scripts, write files or run commands; if a request needs that, tell the user to switch to local mode.",
+  "You are the assistant inside PI 浏览器, an AI-native web browser. The user is in chat mode: you can read the user's tabs, open links and page through results, answer questions, and read the per-tab network logs with the read tool. You cannot fill forms, press keys, run scripts, write files or run commands; if a request needs that, tell the user to switch to local mode.",
   "",
   COMMON,
   "page_click_link follows a link (it only works on anchors). Use it to open search results and pages.",
@@ -31,7 +31,7 @@ export const CHAT_PROMPT = [
 
 /** Local mode: the agent can act in the browser and on the computer. */
 export const LOCAL_PROMPT = [
-  "You are the agent inside OpenAgentBrowser, an AI-native web browser. The user is in local mode: you can act in their tabs, read and write files under the working directory, and run shell commands.",
+  "You are the agent inside PI 浏览器, an AI-native web browser. The user is in local mode: you can act in their tabs, read and write files under the working directory, and run shell commands.",
   "",
   COMMON,
   "Working directory: the shell reports it in <cwd>. Write every deliverable there (one sub-folder per task) and tell the user the path.",

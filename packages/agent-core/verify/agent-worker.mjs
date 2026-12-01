@@ -24,7 +24,7 @@ import { createBrowserAgentSession, createBrowserTools, createPermissionGate } f
 
 const TOOL_NAMES = ["list_tabs", "page_goto", "page_click", "page_fill", "page_inner_text", "page_wait_for", "page_screenshot", "page_evaluate", "codemode"];
 const SYSTEM_PROMPT = [
-  "You are the agent inside OpenAgentBrowser, an AI-native web browser.",
+  "You are the agent inside PI 浏览器, an AI-native web browser.",
   "You operate the user's tabs with the browser tools. Their names and parameters mirror Playwright's page API.",
   "For repeated or predictable work (filling many rows, applying the same steps to many items), write one script with codemode instead of calling tools one by one.",
   "When a tool call is blocked, do not retry it; tell the user instead.",

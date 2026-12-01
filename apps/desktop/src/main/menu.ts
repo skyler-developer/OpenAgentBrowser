@@ -3,7 +3,7 @@
 // Cmd+1..9 / Ctrl-Tab equivalents are handled per-window in TabManager instead (Chrome keeps
 // those out of its menus too).
 
-import { Menu } from "electron";
+import { Menu, app } from "electron";
 
 export interface MenuActions {
   warnBeforeQuit: boolean;
@@ -45,7 +45,7 @@ export interface MenuActions {
 export function buildAppMenu(actions: MenuActions): Menu {
   const items: Electron.MenuItemConstructorOptions[] = [
     {
-      label: "OpenAgentBrowser",
+      label: app.getName(),
       submenu: [
         { role: "about" },
         { type: "separator" },

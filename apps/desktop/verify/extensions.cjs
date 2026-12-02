@@ -1,15 +1,21 @@
 // End-to-end Chrome extension verification. Node orchestrates three real Electron launches so
 // disabled/enabled restoration is tested across process boundaries with one disposable profile.
+// OAB_VERIFY_EXTENSION_DIR opts into a smoke test for a trusted, unpacked third-party MV3 bundle.
+// OAB_VERIFY_EXTENSION_DNR=1 additionally verifies modifyHeaders on the local HTTP server.
 const assert = require("node:assert/strict");
 const { execFile } = require("node:child_process");
 const { mkdir, mkdtemp, readFile, rename, rmdir, rm, stat, writeFile } = require("node:fs/promises");
 const http = require("node:http");
 const { tmpdir } = require("node:os");
-const { join } = require("node:path");
+const { join, resolve } = require("node:path");
 const { promisify } = require("node:util");
 
-const fixture = join(__dirname, "extension-fixture");
+const externalBundle = process.env.OAB_VERIFY_EXTENSION_DIR ? resolve(process.env.OAB_VERIFY_EXTENSION_DIR) : undefined;
+const verifyExternalDnr = process.env.OAB_VERIFY_EXTENSION_DNR === "1";
+const fixture = externalBundle || join(__dirname, "extension-fixture");
 const execFileAsync = promisify(execFile);
+
+class ExternalStageError extends Error {}
 
 async function until(label, predicate, timeout = 12_000) {
   const end = Date.now() + timeout;
@@ -23,36 +29,56 @@ async function until(label, predicate, timeout = 12_000) {
 async function orchestrate() {
   const electron = require("electron");
   const profile = await mkdtemp(join(tmpdir(), "oab-chrome-extensions-"));
+  const ruleHeaders = [];
   const server = http.createServer((request, response) => {
-    response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-    response.end(`<!doctype html><title>MV3 target</title><main id="target">${request.url}</main>`);
+    response.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+    if (request.url === "/rule-probe") {
+      ruleHeaders.push(request.headers["x-oab-extension-probe"]);
+      response.end("<!doctype html><title>Local request probe</title>");
+      return;
+    }
+    response.end("<!doctype html><title>MV3 target</title><main id=\"target\"></main>");
   });
-  await new Promise((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", resolve);
-  });
-  const address = server.address();
-  const baseUrl = `http://127.0.0.1:${address.port}`;
   try {
+    await new Promise((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const baseUrl = `http://127.0.0.1:${server.address().port}`;
     await writeFile(join(profile, "settings.json"), JSON.stringify({ workspaceDir: profile }));
     let id = "";
-    for (const stage of ["install", "disabled-restart", "enabled-restart"]) {
+    const stages = externalBundle ? ["external-install", "external-restart"] : ["install", "disabled-restart", "enabled-restart"];
+    for (const stage of stages) {
       console.log(`RUN: ${stage}`);
+      ruleHeaders.length = 0;
       const { stdout, stderr } = await execFileAsync(electron, [__filename, "--stage", stage, profile, baseUrl, id], {
         timeout: 50_000,
         maxBuffer: 4 * 1024 * 1024,
         env: { ...process.env },
+      }).catch((error) => {
+        if (!externalBundle) throw error;
+        throw new ExternalStageError(`${stage} failed (${error.signal ?? error.code ?? "unknown"})`);
       });
-      process.stdout.write(stdout);
-      process.stderr.write(stderr);
-      if (stage === "install") {
+      if (externalBundle) {
+        // Third-party output can contain local paths. Report the verified stage instead.
+        console.log(`PASS: ${stage} — background and popup`);
+      } else {
+        process.stdout.write(stdout);
+        process.stderr.write(stderr);
+      }
+      if (externalBundle && verifyExternalDnr) {
+        assert.deepEqual(ruleHeaders, [undefined, "verified", undefined], `${stage}: server observed baseline, rule and cleanup`);
+        console.log("PASS: loopback server observed the request header being added and removed");
+      }
+      if (stage === "install" || stage === "external-install") {
         const registry = JSON.parse(await readFile(join(profile, "chrome-extensions.json"), "utf8"));
         id = registry.extensions[0]?.id ?? "";
         assert.match(id, /^[a-p]{32}$/);
-        assert.equal(registry.extensions[0].enabled, false);
+        assert.equal(registry.extensions[0].enabled, stage === "external-install");
       }
     }
-    console.log("PASS: MV3 install, permissions, APIs, native popup, isolation, disable/enable, two restarts and uninstall");
+    console.log(externalBundle ? "PASS: external MV3 bundle install, background, popup and restart" :
+      "PASS: MV3 install, permissions, APIs, native popup, isolation, disable/enable, two restarts and uninstall");
   } finally {
     server.close();
     await rm(profile, { recursive: true, force: true, maxRetries: 3 });
@@ -72,8 +98,22 @@ async function runStage(stage, profile, baseUrl, knownId) {
   };
   app.on("before-quit", (event) => event.preventDefault());
   app.setPath("userData", profile);
+  if (externalBundle) {
+    // Keep the fixture on the loopback server without installing a webRequest listener,
+    // which can change how Electron interposes on the native rule pipeline.
+    app.commandLine.appendSwitch("no-proxy-server");
+    app.commandLine.appendSwitch("host-resolver-rules", "EXCLUDE 127.0.0.1, MAP * ~NOTFOUND");
+  }
   let shellWindow;
   try {
+    const workerErrors = [];
+    if (externalBundle) {
+      await app.whenReady();
+      const target = session.fromPartition("persist:oab-main");
+      target.serviceWorkers.on("console-message", (_event, details) => {
+        if (details.sourceUrl?.startsWith("chrome-extension:") && /Uncaught/.test(details.message)) workerErrors.push(details.message);
+      });
+    }
     await import("../out/main/index.js");
     await until("browser shell", () => BrowserWindow.getAllWindows().some((win) => win.webContents.getURL().includes("/renderer/")));
     shellWindow = BrowserWindow.getAllWindows().find((win) => win.webContents.getURL().includes("/renderer/"));
@@ -102,7 +142,61 @@ async function runStage(stage, profile, baseUrl, knownId) {
       await until("settings closed", () => js(() => !document.querySelector(".settings")));
     };
 
-    if (stage === "install") {
+    if (stage.startsWith("external-")) {
+      const manifest = JSON.parse(await readFile(join(fixture, "manifest.json"), "utf8"));
+      assert.equal(manifest.manifest_version, 3);
+      assert(manifest.action?.default_popup && manifest.background?.service_worker, "external smoke test requires an action popup and worker");
+      if (stage === "external-install") {
+        accept = true;
+        assert((await js(() => window.oab.chromeExtensions.installUnpacked())).entries.some((entry) => entry.enabled));
+        assert.equal(prompts[0].defaultId, 0);
+        assert.equal(prompts[0].cancelId, 0);
+      }
+      const [entry] = (await view()).entries;
+      assert(entry?.enabled, "external extension is enabled");
+      assert.equal(entry.version, manifest.version);
+      if (stage === "external-restart") assert.equal(entry.id, knownId);
+      const origin = `chrome-extension://${entry.id}/`;
+      await until("external extension worker running", () => Object.values(mainSession.serviceWorkers.getAllRunning()).some((worker) => worker.scope === origin));
+      await createPage("/external", false);
+      shellWindow.focus();
+      await until("external extension action", () => js((id) => Boolean(document.querySelector("browser-action-list")?.shadowRoot?.getElementById(id)), entry.id));
+      await js((id) => document.querySelector("browser-action-list").shadowRoot.getElementById(id).click(), entry.id);
+      const popupUrl = new URL(manifest.action.default_popup, origin).href;
+      const findPopup = () => BrowserWindow.getAllWindows().find((win) => win.webContents.getURL() === popupUrl && win.isVisible());
+      await until("external action popup window", () => Boolean(findPopup()));
+      const popup = findPopup();
+      await until("external popup renders visible text", () => popup.webContents.executeJavaScript("document.body.innerText.trim().length > 0").catch(() => false));
+      if (verifyExternalDnr) {
+        const updateRule = (enabled) => popup.webContents.executeJavaScript(`chrome.declarativeNetRequest.updateDynamicRules(${JSON.stringify({
+          removeRuleIds: [2_000_000_000],
+          addRules: enabled ? [{
+            id: 2_000_000_000,
+            priority: 1,
+            condition: { urlFilter: `|${baseUrl}/rule-probe|`, resourceTypes: ["main_frame"] },
+            action: { type: "modifyHeaders", requestHeaders: [{ header: "x-oab-extension-probe", operation: "set", value: "verified" }] },
+          }] : [],
+        })})`);
+        // Open the probe in a hidden window with the same session; opening a shell tab can blur
+        // and destroy the action popup before the rule is cleaned up.
+        const probe = new BrowserWindow({ show: false, webPreferences: { session: mainSession } });
+        const sendProbe = () => probe.loadURL(`${baseUrl}/rule-probe`);
+        try {
+          await sendProbe();
+          await updateRule(true);
+          const rules = await popup.webContents.executeJavaScript("chrome.declarativeNetRequest.getDynamicRules()");
+          assert(rules.some((rule) => rule.id === 2_000_000_000), "the engine accepted the dynamic rule");
+          await sendProbe();
+          await updateRule(false);
+          await sendProbe();
+        } finally {
+          probe.destroy();
+        }
+      }
+      assert.deepEqual(workerErrors, [], "extension worker must not report uncaught errors");
+      console.log(`PASS: ${manifest.name} ${entry.version} (${stage})`);
+      popup.close();
+    } else if (stage === "install") {
       assert.equal(await js(() => window.oab.chromeExtensions.installUnpacked()), null);
       assert.equal((await view()).entries.length, 0);
       assert.equal(prompts[0].defaultId, 0);
@@ -298,7 +392,11 @@ const run = process.argv[2] === "--stage"
 run.then(() => {
   if (process.versions.electron) require("electron").app.exit(0);
 }).catch((error) => {
-  console.error(error);
+  if (externalBundle && !process.versions.electron) {
+    // Only our generated summary is safe to share; don't print either process's stack.
+    if (error instanceof ExternalStageError) console.error(error.message);
+    else console.error(`External extension verification failed (${error.code ?? error.name ?? "unknown"})`);
+  } else console.error(error);
   if (process.versions.electron) require("electron").app.exit(1);
   else process.exitCode = 1;
 });

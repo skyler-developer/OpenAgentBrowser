@@ -30,6 +30,8 @@ export interface AgentPanelHandle {
 }
 
 const MODE_LABEL: Record<AgentMode, string> = { chat: "对话", local: "本机" };
+const SEARCH_MODIFIER = navigator.platform.startsWith("Mac") ? "Meta" : "Control";
+const SEARCH_SUGGEST_DELAY_MS = 250;
 
 const ICON_PATH = {
   new: "M4 5h16v14H4zM12 8v8M8 12h8",
@@ -235,6 +237,9 @@ export const AgentPanel = forwardRef<
   const [mode, setModeState] = useState<AgentMode>("chat");
   const [modeReady, setModeReady] = useState(false);
   const [input, setInput] = useState("");
+  const [composerActionsDismissed, setComposerActionsDismissed] = useState(false);
+  const [composerComposing, setComposerComposing] = useState(false);
+  const [completions, setCompletions] = useState<{ tabId: string; draft: string; rows: string[] } | null>(null);
   const [usage, setUsage] = useState({ input: 0, output: 0 });
   const [expanded, setExpanded] = useState<ReadonlySet<number>>(new Set());
   const [searchOpen, setSearchOpen] = useState(false);
@@ -252,6 +257,7 @@ export const AgentPanel = forwardRef<
   /** The next prompt resumes the selected file, or starts fresh if it was never saved. */
   const resumeRef = useRef<string | null | undefined>(undefined);
   const composerRef = useRef<HTMLTextAreaElement>(null);
+  const bingActionRef = useRef<HTMLButtonElement>(null);
   const searchTriggerRef = useRef<HTMLButtonElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const modeSwitchRef = useRef<HTMLDivElement>(null);
@@ -445,10 +451,31 @@ export const AgentPanel = forwardRef<
 
   const running = state === "running";
   const busy = running || actionPending !== null || state === null || !modeReady;
+  const draft = input.trim();
+  const showComposerActions = variant === "newTab" && Boolean(draft) && !composerActionsDismissed;
+  const tabId = activeTab?.id;
+  const suggests = showComposerActions && !inert && !composerComposing && actionPending === null;
+  const suggestions = !composerComposing && completions?.tabId === tabId && completions?.draft === draft ? completions.rows : [];
   const statusText = stopPending ? "正在停止 · 等待确认" : actionPending === "submit" ? "正在提交" : actionPending === "reset" ? "正在新建对话" : actionPending === "mode" ? "正在切换模式" : actionPending === "search" ? "正在打开搜索结果" : running ? (status || "任务执行中") : state === null || !modeReady ? (actionError ? "状态读取失败" : "正在读取状态与模式") : status;
   const showStatus = stopPending || actionPending !== null || running || state === null || !modeReady;
   const needle = query.trim().toLowerCase();
   const visible = useMemo(() => (needle ? entries.filter((entry) => entry.text.toLowerCase().includes(needle)) : entries), [entries, needle]);
+
+  useEffect(() => {
+    if (!suggests || !tabId) return;
+    let current = true;
+    const timer = window.setTimeout(() => {
+      void window.oab.shell.newTabSearchSuggest(tabId, draft).then((rows) => {
+        if (current) setCompletions({ tabId, draft, rows });
+      }).catch(() => {
+        if (current) setCompletions({ tabId, draft, rows: [] });
+      });
+    }, SEARCH_SUGGEST_DELAY_MS);
+    return () => {
+      current = false;
+      window.clearTimeout(timer);
+    };
+  }, [suggests, tabId, draft]);
 
   useEffect(() => {
     if (!modeOpen || busy) return;
@@ -584,20 +611,62 @@ export const AgentPanel = forwardRef<
     });
   };
 
-  const search = () => {
-    const query = input.trim();
-    if (variant !== "newTab" || !query || actionPending || actionLock.current) return;
+  const searchBing = (term = draft) => {
+    if (variant !== "newTab" || !term || actionPending || actionLock.current) return;
+    const url = new URL("https://www.bing.com/search");
+    url.searchParams.set("q", term);
     actionLock.current = true;
     setActionPending("search");
     setActionError("");
-    void window.oab.tabs.navigate(query).then(() => {
-      if (mounted.current) setInput((current) => current.trim() === query ? "" : current);
+    void window.oab.tabs.navigate(url.href).then(() => {
+      if (mounted.current) setInput((current) => current.trim() === draft ? "" : current);
     }).catch(() => {
       if (mounted.current) setActionError("无法打开搜索结果，输入已保留，请重试。");
     }).finally(() => {
       actionLock.current = false;
       if (mounted.current) setActionPending(null);
     });
+  };
+
+  const dismissComposerActions = (event: ReactKeyboardEvent<HTMLElement>) => {
+    event.preventDefault();
+    event.stopPropagation();
+    composerRef.current?.focus({ preventScroll: true });
+    setComposerActionsDismissed(true);
+  };
+
+  const composerKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
+    if (composerComposing || event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (showComposerActions && event.key === "Escape") {
+      dismissComposerActions(event);
+      return;
+    }
+    const { selectionStart, selectionEnd, value } = event.currentTarget;
+    if (showComposerActions && event.key === "ArrowDown" && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey &&
+        selectionStart === value.length && selectionEnd === value.length && !bingActionRef.current?.disabled) {
+      event.preventDefault();
+      bingActionRef.current?.focus();
+      return;
+    }
+    if (event.key !== "Enter" || event.shiftKey) return;
+    event.preventDefault();
+    if (event.repeat) return;
+    if (variant === "newTab" && event.getModifierState(SEARCH_MODIFIER)) searchBing();
+    else submit();
+  };
+
+  const composerActionsKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "Escape") {
+      dismissComposerActions(event);
+      return;
+    }
+    if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+    event.preventDefault();
+    const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("button:enabled"));
+    const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
+    const next = buttons[index + (event.key === "ArrowUp" ? -1 : 1)];
+    if (next) next.focus();
+    else if (event.key === "ArrowUp") composerRef.current?.focus({ preventScroll: true });
   };
 
   const toggleExpanded = (entryKey: number) => {
@@ -834,18 +903,23 @@ export const AgentPanel = forwardRef<
             ref={composerRef}
             rows={2}
             value={input}
-            onChange={(event) => setInput(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
-              event.preventDefault();
-              if (!event.repeat) {
-                if (variant === "newTab" && event.metaKey) search();
-                else submit();
-              }
+            onChange={(event) => {
+              const next = event.target.value;
+              if (next.trim() !== draft) setCompletions(null);
+              setInput(next);
+              setComposerActionsDismissed(false);
             }}
+            onCompositionStart={() => {
+              setComposerComposing(true);
+              setCompletions(null);
+            }}
+            onCompositionEnd={() => setComposerComposing(false)}
+            onBlur={() => setComposerComposing(false)}
+            onFocus={() => setComposerActionsDismissed(false)}
+            onKeyDown={composerKeyDown}
             placeholder={running ? "执行中…可先写下来" : variant === "newTab" ? (newTabEmpty ? (mode === "local" ? "描述要处理的网页或本机任务" : "与选中的模型对话") : "继续提问") : "输入任务，或问问当前页面"}
             aria-label="输入任务"
-            aria-keyshortcuts={variant === "newTab" ? "Meta+Enter" : undefined}
+            aria-keyshortcuts={variant === "newTab" ? `Enter ${SEARCH_MODIFIER}+Enter` : "Enter"}
             spellCheck={false}
           />
           <div className="agent-bar">
@@ -896,11 +970,43 @@ export const AgentPanel = forwardRef<
                 <PanelIcon name="stop" />
               </button>
             ) : (
-              <button className="send" title="发送（Enter）" aria-label="发送" onClick={submit} disabled={!input.trim() || busy}>
+              <button className="send" title="发送（Enter）" aria-label="发送" onClick={submit} disabled={!draft || busy}>
                 <PanelIcon name="send" />
               </button>
             )}
           </div>
+          {showComposerActions ? (
+            <div className="composer-actions" role="group" aria-label="输入操作" onKeyDown={composerActionsKeyDown}>
+              <button type="button" className="composer-action" disabled={busy} onClick={() => {
+                composerRef.current?.focus({ preventScroll: true });
+                submit();
+              }}>
+                <PanelIcon name="chat" />
+                <span className="composer-action-query">{draft}</span>
+                <span className="composer-action-label">发送对话</span>
+                <kbd aria-hidden="true">↵</kbd>
+              </button>
+              <button type="button" className="composer-action" ref={bingActionRef} disabled={actionPending !== null} onClick={() => {
+                composerRef.current?.focus({ preventScroll: true });
+                searchBing();
+              }}>
+                <PanelIcon name="search" />
+                <span className="composer-action-query">{draft}</span>
+                <span className="composer-action-label">Microsoft Bing 搜索</span>
+                <kbd aria-hidden="true">{SEARCH_MODIFIER === "Meta" ? "⌘ + ↵" : "Ctrl + ↵"}</kbd>
+              </button>
+              {suggestions.map((term) => (
+                <button key={term} type="button" className="composer-action composer-suggestion" disabled={actionPending !== null} onClick={() => {
+                  composerRef.current?.focus({ preventScroll: true });
+                  searchBing(term);
+                }}>
+                  <PanelIcon name="search" />
+                  <span className="composer-action-query">{term}</span>
+                  <span className="composer-action-label">Microsoft Bing 搜索</span>
+                </button>
+              ))}
+            </div>
+          ) : null}
         </div>
       </div>
     </div>

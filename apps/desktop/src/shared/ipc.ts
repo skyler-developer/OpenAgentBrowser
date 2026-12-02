@@ -349,6 +349,8 @@ export interface ShellApi {
   onFocusAddressBar(listener: () => void): () => void;
   /** The omnibox context menu (D5): Paste and Go / Paste and Search, handled in the main process. */
   popupOmniboxMenu(): Promise<void>;
+  /** Bing completions for a draft in the active new tab, independent of the address-bar engine. */
+  newTabSearchSuggest(tabId: string, draft: string): Promise<string[]>;
   /** The reload button's menu (D6): Normal / Hard / Empty Cache and Hard Reload. */
   popupReloadMenu(): Promise<void>;
   toggleSiteInfo(tabId: string, url: string, x: number, y: number): Promise<void>;
@@ -433,6 +435,7 @@ export const IPC = {
   SHELL_LAYOUT_CHANGED: "shell:layout-changed",
   SHELL_FOCUS_ADDRESS_BAR: "shell:focus-address-bar",
   SHELL_POPUP_OMNIBOX_MENU: "shell:popup-omnibox-menu",
+  SHELL_NEW_TAB_SEARCH_SUGGEST: "shell:new-tab-search-suggest",
   SHELL_POPUP_RELOAD_MENU: "shell:popup-reload-menu",
   SHELL_TOGGLE_SITE_INFO: "shell:toggle-site-info",
   SHELL_DISMISS_SITE_INFO: "shell:dismiss-site-info",

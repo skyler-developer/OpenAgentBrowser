@@ -1,9 +1,11 @@
 // Search-engine suggestions for the omnibox dropdown (matrix D4), fetched in the main process so
 // the renderer never talks to third parties (no CORS, and requests stay off the page's network).
 
+import { session } from "electron";
 import type { SearchEngine } from "../shared/ipc";
 
 const TIMEOUT_MS = 1500;
+const BING_TIMEOUT_MS = 3500;
 
 const SUGGEST_URL: Record<SearchEngine, (query: string) => string> = {
   google: (query) => `https://suggestqueries.google.com/complete/search?client=firefox&q=${encodeURIComponent(query)}`,
@@ -17,8 +19,14 @@ export async function fetchSuggestions(query: string, engine: SearchEngine, limi
   const text = query.trim();
   if (!text) return [];
   try {
-    const response = await fetch(SUGGEST_URL[engine](text), { signal: AbortSignal.timeout(TIMEOUT_MS) });
-    if (!response.ok) return [];
+    // Bing's browser autocomplete endpoint can return 204 for Node's default user agent.
+    // Keep the actual Chromium version and platform, without Electron/app branding.
+    const headers = engine === "bing" ? {
+      "User-Agent": session.defaultSession.getUserAgent().replace(/(\(KHTML, like Gecko\)).*?( Chrome\/[\d.]+).*?( Safari\/[\d.]+).*$/, "$1$2$3"),
+    } : undefined;
+    const timeout = engine === "bing" ? BING_TIMEOUT_MS : TIMEOUT_MS;
+    const response = await fetch(SUGGEST_URL[engine](text), { headers, signal: AbortSignal.timeout(timeout) });
+    if (!response.ok || response.status === 204) return [];
     const body = (await response.json()) as unknown;
     return parseSuggestions(body, text, limit);
   } catch {

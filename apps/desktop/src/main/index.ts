@@ -894,6 +894,11 @@ export class ShellApp {
     ipcMain.handle(IPC.OMNIBOX_SUGGEST, (_e, query: string) => this.omniboxSuggest(String(query)));
     ipcMain.handle(IPC.OMNIBOX_SEARCH_SUGGEST, (_e, query: string) => this.omniboxSearchSuggest(String(query)));
     ipcMain.handle(IPC.OMNIBOX_REMOVE_HISTORY, (_e, id: number) => this.history.remove(Number(id)));
+    ipcMain.handle(IPC.SHELL_NEW_TAB_SEARCH_SUGGEST, perWindow((s, tabId, draft) => {
+      if (typeof draft !== "string" || draft.length > 256 || typeof tabId !== "string" || tabId !== s.tabs.activeTabId()) return [];
+      if (s.tabs.urlForTab(tabId) !== HOME_URL) return [];
+      return fetchSuggestions(draft, "bing", 2);
+    }));
     ipcMain.handle(IPC.SHELL_POPUP_OMNIBOX_MENU, perWindow((s) => this.popupOmniboxMenu(s)));
     ipcMain.handle(IPC.SHELL_POPUP_RELOAD_MENU, perWindow((s) => this.popupReloadMenu(s)));
     ipcMain.handle(IPC.SHELL_TOGGLE_SITE_INFO, perWindow((s, tabId, url, x, y) => this.toggleSiteInfo(s, tabId, url, x, y)));

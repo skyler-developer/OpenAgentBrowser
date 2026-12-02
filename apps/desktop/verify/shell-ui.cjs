@@ -180,6 +180,217 @@ async function verifyNewTabWindow(window, js) {
   }));
   await writeFile("/tmp/oab-new-tab-window-narrow-dark.png", (await window.capturePage()).toPNG());
   console.log("PASS: new tab full-window and narrow layouts keep one composer without overflow");
+  await verifyNewTabComposerActions(window, js);
+  await verifyNewTabSuggestions(window, js);
+  if (process.env.OAB_VERIFY_LIVE_BING === "1") await verifyLiveBingSuggestions(js);
+}
+
+async function verifyLiveBingSuggestions(js) {
+  await js(() => window.oab.tabs.create());
+  const field = ".agent-panel.new-tab.empty .agent-input textarea";
+  await until("new tab ready for a live Bing request", () => js((field) => document.querySelector(field)?.value === "" && Boolean(document.querySelector(".agent-panel.new-tab .mode-trigger:enabled")), field));
+  const originalFetch = globalThis.fetch;
+  const attempts = [];
+  globalThis.fetch = async (url, options) => {
+    if (!String(url).startsWith("https://api.bing.com/osjson.aspx?")) return originalFetch(url, options);
+    const attempt = { userAgent: options?.headers?.["User-Agent"] };
+    attempts.push(attempt);
+    try {
+      const response = await originalFetch(url, options);
+      attempt.status = response.status;
+      return response;
+    } catch (error) {
+      attempt.error = error.cause?.code ?? error.name;
+      throw error;
+    }
+  };
+  try {
+    await js((field) => {
+      const input = document.querySelector(field);
+      input.focus();
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(input, "北京天气");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    }, field);
+    await until("live Bing returns autocomplete suggestions to the composer", () => js(() => document.querySelectorAll(".composer-suggestion").length > 0));
+    console.log("PASS: live Bing suggestions render in the new-tab composer");
+  } catch (error) {
+    throw new Error(`${error.message}: ${JSON.stringify(attempts)}`, { cause: error });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+}
+
+async function verifyNewTabComposerActions(window, js) {
+  const selector = ".agent-panel.new-tab .agent-input textarea";
+  const setDraft = (value) => js((selector, value) => {
+    const field = document.querySelector(selector);
+    field.focus();
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(field, value);
+    field.setSelectionRange(value.length, value.length);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  }, selector, value);
+  const key = (key, modifiers = {}) => js((key, modifiers) => document.activeElement.dispatchEvent(
+    new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...modifiers })), key, modifiers);
+  const actionLabels = () => js(() => [...document.querySelectorAll(".composer-action-label")].map((label) => label.textContent));
+  const query = "你好 & Bing?";
+  window.webContents.ipc.handle("shell:new-tab-search-suggest", () => []);
+  await setDraft("  ");
+  assert.deepEqual(await actionLabels(), [], "whitespace does not show any input actions");
+  await setDraft(`${query} ${"长输入".repeat(100)}`);
+  await until("a draft shows exactly two enabled actions without horizontal overflow", () => js(() => {
+    const composer = document.querySelector(".agent-panel.new-tab .agent-input");
+    return composer.querySelectorAll(".composer-action:enabled").length === 2 && composer.scrollWidth <= composer.clientWidth;
+  }));
+  assert.deepEqual(await actionLabels(), ["发送对话", "Microsoft Bing 搜索"]);
+  await key("ArrowDown");
+  assert(await js(() => document.activeElement.matches(".composer-action:last-child")), "Down from the end of the draft selects Bing");
+  await key("ArrowUp");
+  assert(await js(() => document.activeElement.matches(".composer-action:first-child")), "Up selects the chat action");
+  await key("Escape");
+  assert.deepEqual(await actionLabels(), [], "Escape dismisses the input actions");
+  assert(await js((selector) => document.activeElement.matches(selector) && document.activeElement.value.length > 0, selector), "Escape returns focus and keeps the draft");
+
+  const prompts = [];
+  window.webContents.ipc.handle("agent:prompt", (_event, text) => { prompts.push(text); });
+  const protocol = window.contentView.children.find((view) => view.webContents !== window.webContents && view.webContents).webContents.session.protocol;
+  const searches = [];
+  protocol.handle("https", (request) => {
+    searches.push(request.url);
+    return new Response("<!doctype html><title>Bing fixture</title>", { headers: { "Content-Type": "text/html" } });
+  });
+  try {
+    await setDraft(query);
+    await key("Enter", { isComposing: true });
+    assert.deepEqual(await actionLabels(), ["发送对话", "Microsoft Bing 搜索"], "IME confirmation does not submit the draft");
+    await js(() => document.querySelector(".composer-action:first-child").click());
+    await until("chat action dispatches the prompt and clears the options", async () => prompts.length === 1 && (await actionLabels()).length === 0);
+    await setDraft("用回车发送");
+    await key("Enter");
+    await until("plain Enter still dispatches a prompt", () => prompts.length === 2);
+    assert.deepEqual(prompts, [query, "用回车发送"]);
+    assert.deepEqual(searches, [], "sending a chat does not navigate to Bing");
+
+    for (const [draft, useShortcut] of [[query, false], ["https://example.com/path?x=1&y=2", true]]) {
+      await setDraft(draft);
+      if (useShortcut) await key("Enter", process.platform === "darwin" ? { metaKey: true } : { ctrlKey: true });
+      else await js(() => document.querySelector(".composer-action:last-child").click());
+      await until("Bing search navigates the active tab with the draft as a query", () => js(async (draft) => {
+        const active = (await window.oab.tabs.list()).find((tab) => tab.active);
+        const url = URL.parse(active?.url ?? "");
+        return url?.origin === "https://www.bing.com" && url.pathname === "/search" && url.searchParams.get("q") === draft &&
+          !document.querySelector(".agent-panel.new-tab, .composer-actions");
+      }, draft));
+      await js(() => window.oab.tabs.create());
+      await until("another new tab is ready", () => js(() => Boolean(document.querySelector(".agent-panel.new-tab.empty .mode-trigger:enabled"))));
+    }
+    assert.deepEqual(prompts, [query, "用回车发送"], "Bing click and shortcut do not submit a prompt");
+  } finally {
+    protocol.unhandle("https");
+    window.webContents.ipc.removeHandler("agent:prompt");
+    window.webContents.ipc.removeHandler("shell:new-tab-search-suggest");
+  }
+  console.log("PASS: new-tab chat and Bing actions, draft dismissal, keyboard navigation and IME safety");
+}
+
+async function verifyNewTabSuggestions(window, js) {
+  const field = ".agent-input textarea";
+  const draft = "北京 & 天气";
+  const terms = [`${draft}预报`, `${draft}一周`, `${draft}第3条`];
+  const type = (text, compositionEvent) => js((field, text, compositionEvent) => {
+    const input = document.querySelector(field);
+    input.focus();
+    if (compositionEvent) input.dispatchEvent(new CompositionEvent(compositionEvent, { bubbles: true }));
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(input, text);
+    input.setSelectionRange(text.length, text.length);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  }, field, text, compositionEvent);
+  const rows = () => js(() => [...document.querySelectorAll(".composer-suggestion .composer-action-query")].map((row) => row.textContent));
+  const requests = [];
+  const https = window.contentView.children.find((view) => view.webContents !== window.webContents && view.webContents).webContents.session.protocol;
+  const fetch = globalThis.fetch;
+  let resolveOlder;
+  let requestUserAgent;
+  https.handle("https", () => new Response("<!doctype html><title>Bing fixture</title>", { headers: { "Content-Type": "text/html" } }));
+  globalThis.fetch = async (url, options) => {
+    const target = new URL(url);
+    if (target.hostname !== "api.bing.com" || target.pathname !== "/osjson.aspx") return fetch(url, options);
+    const query = target.searchParams.get("query");
+    requests.push(query);
+    requestUserAgent = options?.headers?.["User-Agent"];
+    if (!requestUserAgent || !/\(KHTML, like Gecko\) Chrome\/[\d.]+ Safari\/[\d.]+$/.test(requestUserAgent)) return new Response(null, { status: 204 });
+    if (query === "旧关键词") return new Promise((resolve) => { resolveOlder = resolve; });
+    if (query === "无结果") return new Response(null, { status: 204 });
+    return Response.json([query, [query, terms[0], terms[0], ...terms.slice(1)]]);
+  };
+  try {
+    await type("beij", "compositionstart");
+    await new Promise((resolve) => setTimeout(resolve, 325));
+    assert.deepEqual(requests, [], "IME composition must not be sent to Bing");
+    await type("旧关键词", "compositionend");
+    await until("committed text requests Bing suggestions", () => Boolean(resolveOlder)).catch(async (error) => {
+      const state = await js(async (field) => ({ active: (await window.oab.tabs.list()).find((tab) => tab.active), draft: document.querySelector(field).value, focused: document.activeElement?.matches(field) }), field);
+      throw new Error(`${error.message}: ${JSON.stringify({ requests, requestUserAgent, ...state })}`);
+    });
+    await type("北");
+    await type(draft);
+    await until("new draft shows two distinct Bing suggestions", async () => (await rows()).length === 2);
+    assert.deepEqual(requests, ["旧关键词", draft], "quick edits only send the final draft");
+    assert.deepEqual(await rows(), terms.slice(0, 2), "drop the original term and duplicates and keep at most two suggestions");
+    resolveOlder(Response.json(["旧关键词", ["过期的联想"]]));
+    await js(() => window.oab.tabs.list());
+    assert.deepEqual(await rows(), terms.slice(0, 2), "a slower response cannot replace the current suggestions");
+
+    const logo = await js(() => {
+      const { x, y, width, height } = document.querySelector(".new-tab-mark img").getBoundingClientRect();
+      return { x: x + width / 2, y: y + height / 2 };
+    });
+    const debuggerClient = window.webContents.debugger;
+    debuggerClient.attach("1.3");
+    try {
+      const click = { ...logo, button: "left", clickCount: 1 };
+      await debuggerClient.sendCommand("Input.dispatchMouseEvent", { type: "mousePressed", ...click });
+      await debuggerClient.sendCommand("Input.dispatchMouseEvent", { type: "mouseReleased", ...click });
+    } finally {
+      debuggerClient.detach();
+    }
+    assert(await js((field) => !document.activeElement?.matches(field), field), "clicking the logo moves focus out of the composer");
+    assert.deepEqual(await rows(), terms.slice(0, 2), "the same draft keeps both suggestions after clicking the logo");
+
+    await type("无结果");
+    await until("failed suggestion request completes", () => requests.includes("无结果"));
+    assert.deepEqual(await rows(), [], "results from the old draft are never shown for the new draft");
+    assert.equal(await js(() => document.querySelectorAll(".composer-action").length), 2, "failed completions preserve both original actions");
+
+    await type(draft);
+    await until("suggestions appear again", async () => (await rows()).length === 2);
+    await js((field) => {
+      const down = () => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+      document.querySelector(field).focus();
+      down();
+      down();
+    }, field);
+    assert(await js(() => document.activeElement.matches(".composer-suggestion")), "Down can select a suggestion after the two original actions");
+    debuggerClient.attach("1.3");
+    try {
+      const enter = { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 };
+      await debuggerClient.sendCommand("Input.dispatchKeyEvent", { type: "keyDown", text: "\r", ...enter });
+      await debuggerClient.sendCommand("Input.dispatchKeyEvent", { type: "keyUp", ...enter });
+    } finally {
+      debuggerClient.detach();
+    }
+    await until("selecting a suggestion searches for that term, not the original draft", () => js(async (term) => {
+      const active = (await window.oab.tabs.list()).find((tab) => tab.active);
+      const url = URL.parse(active?.url ?? "");
+      return url?.origin === "https://www.bing.com" && url.pathname === "/search" && url.searchParams.get("q") === term;
+    }, terms[0]));
+    const activeId = await js(async () => (await window.oab.tabs.list()).find((tab) => tab.active).id);
+    assert.deepEqual(await js((id) => window.oab.shell.newTabSearchSuggest(id, "普通网页草稿"), activeId), [], "the main process does not request suggestions on ordinary pages");
+  } finally {
+    resolveOlder?.(Response.json([]));
+    globalThis.fetch = fetch;
+    https.unhandle("https");
+  }
+  console.log("PASS: default new-tab Bing suggestions, debounce, IME, stale responses, fallback and keyboard selection");
 }
 
 async function verifyLastTabClosesWindow(window, js) {

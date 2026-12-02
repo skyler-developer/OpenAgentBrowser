@@ -106,6 +106,7 @@ const shell: ShellApi = {
   onLayoutChanged: (listener) => on(IPC.SHELL_LAYOUT_CHANGED, listener),
   onFocusAddressBar: (listener) => on(IPC.SHELL_FOCUS_ADDRESS_BAR, listener),
   popupOmniboxMenu: () => ipcRenderer.invoke(IPC.SHELL_POPUP_OMNIBOX_MENU),
+  newTabSearchSuggest: (tabId, draft) => ipcRenderer.invoke(IPC.SHELL_NEW_TAB_SEARCH_SUGGEST, tabId, draft),
   popupReloadMenu: () => ipcRenderer.invoke(IPC.SHELL_POPUP_RELOAD_MENU),
   toggleSiteInfo: (tabId, url, x, y) => ipcRenderer.invoke(IPC.SHELL_TOGGLE_SITE_INFO, tabId, url, x, y),
   dismissSiteInfo: () => ipcRenderer.invoke(IPC.SHELL_DISMISS_SITE_INFO),

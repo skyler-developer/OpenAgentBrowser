@@ -1,7 +1,8 @@
 // Preload: exposes the shell's operations to the renderer through contextBridge.
 
 import { contextBridge, ipcRenderer } from "electron";
-import { IPC, type AgentApi, type AgentEvent, type AgentMode, type AgentState, type BookmarksApi, type BrowserHistoryApi, type DownloadsApi, type HistoryApi, type OmniboxApi, type PermissionsApi, type SettingsApi, type ShellApi, type TabsApi } from "../shared/ipc";
+import { injectBrowserAction } from "electron-chrome-extensions/browser-action";
+import { IPC, type AgentApi, type AgentEvent, type AgentMode, type AgentState, type BookmarksApi, type BrowserHistoryApi, type ChromeExtensionsApi, type DownloadsApi, type HistoryApi, type OmniboxApi, type PermissionsApi, type SettingsApi, type ShellApi, type TabsApi } from "../shared/ipc";
 
 import type { PluginsApi } from "../shared/plugins";
 
@@ -135,9 +136,20 @@ const plugins: PluginsApi = {
   onError: (listener) => on(IPC.PLUGINS_ERROR, listener),
 };
 
+const chromeExtensions: ChromeExtensionsApi = {
+  view: () => ipcRenderer.invoke(IPC.CHROME_EXTENSIONS_VIEW),
+  installUnpacked: () => ipcRenderer.invoke(IPC.CHROME_EXTENSIONS_INSTALL),
+  setEnabled: (id, enabled) => ipcRenderer.invoke(IPC.CHROME_EXTENSIONS_ENABLE, id, enabled),
+  uninstall: (id) => ipcRenderer.invoke(IPC.CHROME_EXTENSIONS_UNINSTALL, id),
+  openOptions: (id) => ipcRenderer.invoke(IPC.CHROME_EXTENSIONS_OPTIONS, id),
+  openStore: () => ipcRenderer.invoke(IPC.CHROME_EXTENSIONS_OPEN_STORE),
+  onChanged: (listener) => on(IPC.CHROME_EXTENSIONS_CHANGED, listener),
+};
+
 if (process.argv.includes("--oab-site-info")) {
   // The floating view cannot access the shell's browser, settings, or Agent APIs.
   contextBridge.exposeInMainWorld("oabSiteInfo", { close: (focusAddress = false) => ipcRenderer.send(IPC.SITE_INFO_CLOSE, focusAddress) });
 } else {
-  contextBridge.exposeInMainWorld("oab", { tabs, omnibox, agent, history, browserHistory, bookmarks, downloads, permissions, settings, shell, plugins });
+  if (process.argv.includes("--oab-extension-actions")) injectBrowserAction();
+  contextBridge.exposeInMainWorld("oab", { tabs, omnibox, agent, history, browserHistory, bookmarks, downloads, permissions, settings, shell, plugins, chromeExtensions });
 }

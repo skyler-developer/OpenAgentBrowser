@@ -21,6 +21,8 @@
     "verify:agent": "pnpm build && pnpm --filter @oab/desktop verify:agent",
     "verify:ui": "pnpm build && pnpm --filter @oab/desktop verify:ui",
     "verify:plugins": "pnpm build && pnpm --filter @oab/desktop verify:plugins",
+    "verify:extensions": "pnpm build && pnpm --filter @oab/desktop verify:extensions",
+    "verify:extensions:store": "pnpm build && pnpm --filter @oab/desktop verify:extensions:store",
     "verify:bench": "node packages/agent-core/verify/bench.mjs"
   },
   "devDependencies": {

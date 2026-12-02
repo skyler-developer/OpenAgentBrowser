@@ -14,6 +14,7 @@ apps/desktop/            Electron shell
     menu.ts              macOS application menu (Chrome-aligned) with menu accelerators
     plugin-host.ts       installed plugin catalog, namespaced commands and opaque per-window state
     plugin-contract.ts  validates manifests, inputs and outputs; plugin-worker.ts embeds QuickJS/WASM
+    chrome-extensions.ts Chrome Web Store/unpacked install, restore, permissions and tab/window bridge
     address.ts           omnibox input resolution (URL vs search) and engine search URLs
     history-store.ts     browser history (500 entries) behind omnibox suggestions and the Cmd-Y page
     search.ts            engine suggestion proxy (Google / DuckDuckGo / Bing) for the omnibox
@@ -26,7 +27,8 @@ apps/desktop/            Electron shell
     task-store.ts        task records (task.json + task.jsonl, newest 500)
     network-log.ts       per-tab API log (ADR 0008): CDP Network session per page view -> index.jsonl + <seq>.json / .jsonl
   src/preload/           Sandboxed preload exposing window.oab.{tabs,omnibox,agent,history,browserHistory,
-                         bookmarks,downloads,permissions,settings,shell,plugins}
+                         bookmarks,downloads,permissions,settings,shell,plugins,chromeExtensions};
+                         extension-compat.ts aligns browser.* with the enhanced chrome.* APIs
   src/renderer/src/      React shell and UI composition
     main.tsx, App.tsx     app assembly, window snapshot, slot geometry and capability injection
     AgentPanel.tsx       conversation, task events, mode menu and composer; Markdown.tsx renders safe Markdown
@@ -35,7 +37,7 @@ apps/desktop/            Electron shell
     product-plugins/     static registration list; imports plugin packages and their CSS by package name
     installed-plugin-ui/ settings UI and subscriptions for sandboxed third-party plugins
   src/shared/            IPC channel names, payload shapes and the LAYOUT constants shared with the main process
-  verify/                Electron checks; plugins.cjs exercises bundled views and plugins/tab-inspector
+  verify/                Electron checks; extensions*.cjs covers local MV3 and opt-in real-store verification
 packages/agent-core/     Agent core on the pi SDK. No Electron, no Playwright.
   src/index.ts           createBrowserAgentSession: pi session with coding-agent defaults off
   src/browser-tools.ts   Browser tools as a pi extension, mirroring Playwright's page API (BROWSER_TOOL_NAMES)
@@ -74,6 +76,8 @@ docs/                    Project knowledge base (see docs/README.md); not part o
 The main process is the only place that touches `WebContents`. The agent process never imports Electron; it identifies tabs by the CDP target id the main process sends it.
 
 OAB product plugins are not pi extensions. Installed third-party plugins run in a fresh QuickJS/WASM VM per request in a dedicated Worker. `plugin-host.ts` exchanges bounded JSON with the Worker; guests do not access the shell, Agent or `WebContents`. The shell renders validated menu and toolbar contributions; installed plugins cannot mount React views. Bundled views are composed separately in the trusted product renderer.
+
+Chrome extensions are a separate runtime owned by `chrome-extensions.ts`, `electron-chrome-extensions` and `electron-chrome-web-store`. Only the persistent `oab-main` partition loads them. Store and unpacked installs show native permission confirmation from the staged bundle's manifest. Installs, enable/disable and uninstall serialize their local registry writes; startup restores only the recorded version. Automatic store updates are disabled until they can preserve approval and rollback semantics. The pinned Web Store dependency patch restricts IPC to the official top-level origin, validates version paths before use and prevents a second upstream install. Extension actions render in the shell toolbar and use native popup windows. Extension pages are excluded from Agent tab registration and blocked by the Agent browser tools. See [Chrome extension compatibility](docs/reference/chrome-extensions.md) for verified extensions and API limits.
 
 ## 插件优先与宿主边界
 
@@ -234,6 +238,7 @@ Everything lives under Electron's `userData` (`~/Library/Application Support/@oa
 | `agent/sessions/<mode>/*.jsonl` | pi conversation files, one current conversation per mode | 「新对话」 drops the open one; files stay |
 | `history.json` | browser history (title, URL, visited time; newest 500, 30 s de-duplication) | 历史页「清空」 |
 | `bookmarks.json` | flat bookmarks (no folders by design) | 取消收藏 |
+| `Extensions/` + `chrome-extensions.json` | Chrome extension bundles and enabled/source registry | 设置 → 插件 → Chrome 扩展 → 移除 |
 | `zoom.json` | per-site zoom levels | 重置缩放 |
 | `network/<window>/<tabId>/` | per-tab network log (below) | tab close; wiped on every launch |
 

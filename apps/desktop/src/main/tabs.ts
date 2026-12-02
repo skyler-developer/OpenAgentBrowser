@@ -56,10 +56,16 @@ export interface TabManagerOptions {
   onEmpty: () => void;
   /** A new blank tab was opened in the foreground. */
   onNewTab: (id: string) => void;
+  /** Chrome extension API tracking is restricted to the persistent main session by the shell. */
+  onExtensionTabCreated?: (contents: WebContents) => void;
+  onExtensionTabActivated?: (contents: WebContents) => void;
+  /** chrome_url_overrides.newtab; null keeps OAB's built-in Agent new-tab surface. */
+  newTabOverride?: () => string | null;
 }
 
 /** The webContents 'context-menu' fields the shell needs to build Chrome's four menu variants. */
 export interface PageContextMenu {
+  raw: Electron.ContextMenuParams;
   linkURL: string;
   srcURL: string;
   mediaType: string;
@@ -89,6 +95,7 @@ export class TabManager {
   constructor(private readonly options: TabManagerOptions) {}
 
   async create(url: string, options?: { atIndex?: number; activate?: boolean }): Promise<TabSummary> {
+    const initialUrl = url === HOME_URL ? this.options.newTabOverride?.() ?? url : url;
     const id = `tab-${++this.seq}`;
     const view = new WebContentsView({ webPreferences: { partition: this.options.partition } });
     this.options.contentView.addChildView(view);
@@ -99,7 +106,7 @@ export class TabManager {
     log.start();
     const tab: Tab = { id, view, targetId, log, loading: true, favicon: null, audible: false, pinned: false };
     // Mute Site applies to tabs opened later on the same site, not just the ones open now.
-    if (this.mutedSites.has(hostOf(url))) view.webContents.setAudioMuted(true);
+    if (this.mutedSites.has(hostOf(initialUrl))) view.webContents.setAudioMuted(true);
     this.tabs.set(id, tab);
     const index = options?.atIndex ?? this.order.length;
     this.order.splice(index, 0, id);
@@ -161,6 +168,7 @@ export class TabManager {
     // E1: hand the click context to the shell, which owns the native menu and the open-in-tab policy.
     view.webContents.on("context-menu", (_e, params) => {
       this.options.onContextMenu(id, {
+        raw: params,
         linkURL: params.linkURL,
         srcURL: params.srcURL,
         mediaType: params.mediaType,
@@ -198,16 +206,20 @@ export class TabManager {
       });
       if (choice === 0) event.preventDefault();
     });
-    this.loadUrl(tab, url);
+    this.options.onExtensionTabCreated?.(view.webContents);
+    this.loadUrl(tab, initialUrl);
     if (options?.activate !== false) {
       this.activate(id);
-      if (url === HOME_URL) this.options.onNewTab(id);
+      if (initialUrl === HOME_URL) this.options.onNewTab(id);
     } else this.notify();
     return this.summary(tab);
   }
 
   activate(id: string | null): void {
+    const changed = this.activeId !== id;
     this.activeId = id;
+    const active = this.activeTab();
+    if (changed && active) this.options.onExtensionTabActivated?.(active.view.webContents);
     this.applyVisibility();
     this.notify();
   }
@@ -437,7 +449,13 @@ export class TabManager {
 
   /** Tabs as the agent process sees them (with CDP target ids). */
   listForAgent(): TabInfo[] {
-    return this.order.map((id) => {
+    // Extension documents can call privileged chrome.* APIs. They are browser UI, never Agent
+    // targets; background pages and action popups are not TabManager tabs in the first place.
+    return this.order.filter((id) => {
+      const tab = this.tabs.get(id)!;
+      return [this.displayUrl(tab), tab.view.webContents.getURL()]
+        .every((url) => URL.parse(url)?.protocol !== "chrome-extension:");
+    }).map((id) => {
       const tab = this.tabs.get(id)!;
       return { id, targetId: tab.targetId, url: this.displayUrl(tab), title: this.summary(tab).title };
     });
@@ -503,6 +521,7 @@ export class TabManager {
     const host = hostOf(this.displayUrl(tab));
     return {
       id: tab.id,
+      webContentsId: webContents.id,
       url: this.displayUrl(tab),
       title: tab.navigationError ? hostOf(tab.navigationError.url) || "无法访问此网站" : webContents.getTitle(),
       active: tab.id === this.activeId,

@@ -14,6 +14,8 @@ export interface NavigationError {
 
 export interface TabSummary {
   id: string;
+  /** Native id used only by the trusted shell's extension-action strip. Product plugins omit it. */
+  webContentsId: number;
   url: string;
   title: string;
   active: boolean;
@@ -261,6 +263,39 @@ export interface SettingsApi {
   pickDirectory(): Promise<string | null>;
 }
 
+export interface ChromeExtensionEntry {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  manifestVersion: number;
+  source: "store" | "unpacked";
+  enabled: boolean;
+  permissions: string[];
+  hasOptions: boolean;
+  hasAction: boolean;
+  error?: string;
+}
+
+export interface ChromeExtensionsView {
+  /** False in temporary windows, which never load the persistent profile's extensions. */
+  managementAvailable: boolean;
+  /** Monotonic snapshot revision; async reads and notifications can arrive out of order. */
+  revision: number;
+  storeUrl: string;
+  entries: ChromeExtensionEntry[];
+}
+
+export interface ChromeExtensionsApi {
+  view(): Promise<ChromeExtensionsView>;
+  installUnpacked(): Promise<ChromeExtensionsView | null>;
+  setEnabled(id: string, enabled: boolean): Promise<ChromeExtensionsView>;
+  uninstall(id: string): Promise<ChromeExtensionsView>;
+  openOptions(id: string): Promise<void>;
+  openStore(): Promise<void>;
+  onChanged(listener: (view: ChromeExtensionsView) => void): () => void;
+}
+
 /** Window layout shared by the main process (native page views) and the renderer (CSS).
  * The renderer's CSS values must match; both sides import these numbers. */
 export const LAYOUT = {
@@ -290,6 +325,8 @@ export interface LayoutState {
   panelVisible: boolean;
   /** Agent sidebar width in CSS pixels; mirrors the main process's contentBounds. */
   panelWidth: number;
+  /** Main windows expose extension actions; temporary windows do not. */
+  chromeExtensionsAvailable: boolean;
 }
 
 export interface SiteInfoPopupState {
@@ -380,6 +417,13 @@ export const IPC = {
   SETTINGS_SET_KEY: "settings:set-key",
   SETTINGS_CLEAR_DATA: "settings:clear-data",
   SETTINGS_PICK_DIR: "settings:pick-dir",
+  CHROME_EXTENSIONS_VIEW: "chrome-extensions:view",
+  CHROME_EXTENSIONS_INSTALL: "chrome-extensions:install",
+  CHROME_EXTENSIONS_ENABLE: "chrome-extensions:enable",
+  CHROME_EXTENSIONS_UNINSTALL: "chrome-extensions:uninstall",
+  CHROME_EXTENSIONS_OPTIONS: "chrome-extensions:options",
+  CHROME_EXTENSIONS_OPEN_STORE: "chrome-extensions:open-store",
+  CHROME_EXTENSIONS_CHANGED: "chrome-extensions:changed",
   SHELL_SET_PAGE_HIDDEN: "shell:set-page-hidden",
   SHELL_NEW_TEMP_WINDOW: "shell:new-temp-window",
   SHELL_POPUP_TAB_MENU: "shell:popup-tab-menu",

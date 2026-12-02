@@ -1,0 +1,619 @@
+// Chrome extensions belong to the persistent browser profile. OAB product plugins are a separate
+// trust and execution model; no product-plugin API is reused here.
+
+import { dialog, ipcMain, session, webContents, type BrowserWindow, type ContextMenuParams, type MenuItem, type WebContents } from "electron";
+import { ElectronChromeExtensions } from "electron-chrome-extensions";
+import { downloadExtension, installChromeWebStore } from "electron-chrome-web-store";
+import { createHash, randomUUID } from "node:crypto";
+import { cp, lstat, mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { basename, join } from "node:path";
+import type { ChromeExtensionEntry, ChromeExtensionsView } from "../shared/ipc";
+
+const STORE_URL = "https://chromewebstore.google.com/";
+const STORE_ORIGIN = new URL(STORE_URL).origin;
+const STORE_UNINSTALL = "chrome.management.uninstall";
+const EXTENSION_ID = /^[a-p]{32}$/;
+const STORE_VERSION_DIRECTORY = /^\d+(?:\.\d+){0,3}_0$/;
+const LOCAL_DIRECTORY = /^[\da-f]{64}$/;
+const MANIFEST_VERSIONS = new Set([2, 3]);
+
+interface ExtensionRecord {
+  id: string;
+  source: "store" | "unpacked";
+  /** The approved bundle, not a version discovered by scanning the filesystem. */
+  path: string;
+  enabled: boolean;
+  error?: string;
+}
+
+interface ExtensionManifest {
+  manifest_version?: number;
+  name?: string;
+  version?: string;
+  description?: string;
+  default_locale?: string;
+  key?: string;
+  permissions?: string[];
+  host_permissions?: string[];
+  content_scripts?: Array<{ matches?: string[] }>;
+  options_page?: string;
+  options_ui?: { page?: string };
+  action?: { default_popup?: string };
+  browser_action?: { default_popup?: string };
+}
+
+export interface ChromeExtensionHostOptions {
+  userData: string;
+  partition: string;
+  onChanged(): void;
+  promptOwner(contents?: WebContents): BrowserWindow | undefined;
+  createTab(details: chrome.tabs.CreateProperties): Promise<[WebContents, BrowserWindow]>;
+  selectTab(tab: WebContents, window: BrowserWindow): void;
+  removeTab(tab: WebContents, window: BrowserWindow): void;
+  createWindow(details: chrome.windows.CreateData): Promise<BrowserWindow>;
+  removeWindow(window: BrowserWindow): void;
+  assignTabDetails(details: chrome.tabs.Tab, tab: WebContents): void;
+}
+
+export class ChromeExtensionHost {
+  private readonly browserSession: Electron.Session;
+  private readonly extensionsPath: string;
+  private readonly recordsFile: string;
+  private readonly localPath: string;
+  private records = new Map<string, ExtensionRecord>();
+  private mutationQueue: Promise<void> = Promise.resolve();
+  private revision = 0;
+  private api: ElectronChromeExtensions | null = null;
+  private started = false;
+
+  constructor(private readonly options: ChromeExtensionHostOptions) {
+    this.browserSession = session.fromPartition(options.partition);
+    this.extensionsPath = join(options.userData, "Extensions");
+    this.localPath = join(this.extensionsPath, "unpacked");
+    this.recordsFile = join(options.userData, "chrome-extensions.json");
+  }
+
+  async start(): Promise<void> {
+    if (this.started) return;
+    this.started = true;
+    await mkdir(this.extensionsPath, { recursive: true });
+    await this.checkManagedDirectory(this.extensionsPath);
+    await mkdir(this.localPath, { recursive: true });
+    await this.checkManagedDirectory(this.localPath);
+    await this.readRecords();
+    this.api = new ElectronChromeExtensions({
+      session: this.browserSession,
+      createTab: this.options.createTab,
+      selectTab: this.options.selectTab,
+      removeTab: this.options.removeTab,
+      createWindow: this.options.createWindow,
+      removeWindow: this.options.removeWindow,
+      assignTabDetails: this.options.assignTabDetails,
+      requestPermissions: async (extension, permissions) => {
+        const owner = this.options.promptOwner();
+        if (!owner) return false;
+        const requested = [...(permissions.permissions ?? []), ...(permissions.origins ?? [])];
+        const { response } = await dialog.showMessageBox(owner, {
+          type: "warning",
+          buttons: ["拒绝", "允许"],
+          defaultId: 0,
+          cancelId: 0,
+          message: `允许“${extension.name}”使用额外权限？`,
+          detail: permissionDetails(requested),
+        });
+        return response === 1;
+      },
+    });
+    const compatibilityPreload = join(import.meta.dirname, "../preload/extension-compat.js");
+    this.browserSession.registerPreloadScript({ id: "oab-crx-browser-alias", type: "frame", filePath: compatibilityPreload });
+    this.browserSession.registerPreloadScript({ id: "oab-crx-browser-alias-worker", type: "service-worker", filePath: compatibilityPreload });
+    // The shell renderer lives in the default session but requests icons for the main partition.
+    ElectronChromeExtensions.handleCRXProtocol(session.defaultSession);
+
+    await installChromeWebStore({
+      session: this.browserSession,
+      extensionsPath: this.extensionsPath,
+      // Restore selectively below so a disabled extension never runs briefly during startup.
+      loadExtensions: false,
+      // The upstream updater removes the old version outside our registry transaction.
+      autoUpdate: false,
+      minimumManifestVersion: 3,
+      beforeInstall: (details) => this.serializeMutation(async () => {
+        const { frame, id } = details;
+        if (frame.isDestroyed()) return { action: "deny" };
+        const sender = webContents.fromFrame(frame);
+        if (!sender) return { action: "deny" };
+        const owner = this.storeOwner(sender, frame);
+        if (!owner || !EXTENSION_ID.test(id)) return { action: "deny" };
+        // The pinned dependency patch treats handled as success without a second install.
+        const accepted = await this.installStore(id, owner, () => this.storeOwner(sender, frame) === owner);
+        return { action: accepted ? "handled" : "deny" };
+      }),
+    });
+    // v0.13.0 ignores the store's showConfirmDialog flag. Route removal through the same
+    // confirmation and durable state transitions as Settings. No other session/frame may use it.
+    ipcMain.removeHandler(STORE_UNINSTALL);
+    ipcMain.handle(STORE_UNINSTALL, async ({ sender, senderFrame }, id: unknown) => {
+      const owner = senderFrame && this.storeOwner(sender, senderFrame);
+      if (!owner || !senderFrame) return "unknown_error";
+      const stillOnStore = () => this.storeOwner(sender, senderFrame) === owner;
+      try {
+        if (!await this.serializeMutation(() => this.uninstallExclusive(owner, id, stillOnStore))) return "user_cancelled";
+        try {
+          if (stillOnStore()) senderFrame.send("chrome.management.onUninstalled", id);
+        } catch { /* The initiating frame can disappear after the uninstall commits. */ }
+        return "success";
+      } catch (error) {
+        console.error("[extensions] store uninstall failed:", error);
+        return "unknown_error";
+      }
+    });
+    await this.serializeMutation(() => this.restore());
+  }
+
+  addTab(tab: WebContents, window: BrowserWindow): void {
+    if (tab.session === this.browserSession) this.api?.addTab(tab, window);
+  }
+
+  selectTab(tab: WebContents): void {
+    if (tab.session === this.browserSession) this.api?.selectTab(tab);
+  }
+
+  contextMenuItems(tab: WebContents, params: ContextMenuParams): MenuItem[] {
+    return tab.session === this.browserSession ? this.api?.getContextMenuItems(tab, params) ?? [] : [];
+  }
+
+  newTabOverride(): string | null {
+    const url = this.api?.getURLOverrides().newtab;
+    if (!url) return null;
+    const id = new URL(url).hostname;
+    return this.records.get(id)?.enabled && this.browserSession.extensions.getExtension(id) ? url : null;
+  }
+
+  private storeOwner(sender: WebContents, frame: Electron.WebFrameMain): BrowserWindow | undefined {
+    if (sender.isDestroyed() || sender.session !== this.browserSession || frame.isDestroyed() ||
+      frame !== sender.mainFrame || frame.origin !== STORE_ORIGIN) return undefined;
+    return this.options.promptOwner(sender);
+  }
+
+  async view(managementAvailable: boolean): Promise<ChromeExtensionsView> {
+    const revision = this.revision;
+    if (!managementAvailable) return { managementAvailable, revision, storeUrl: STORE_URL, entries: [] };
+    const loaded = new Map(this.browserSession.extensions.getAllExtensions().map((extension) => [extension.id, extension]));
+    const entries = await Promise.all([...this.records.values()].map(async (record): Promise<ChromeExtensionEntry> => {
+      const extension = loaded.get(record.id);
+      const manifest = (extension?.manifest ?? await this.manifestForRecord(record)) as ExtensionManifest | null;
+      const optionsPage = manifest?.options_ui?.page ?? manifest?.options_page;
+      return {
+        id: record.id,
+        name: extension?.name ?? manifest?.name ?? record.id,
+        version: extension?.version ?? manifest?.version ?? "未知版本",
+        description: manifest?.description ?? "",
+        manifestVersion: manifest?.manifest_version ?? 0,
+        source: record.source,
+        enabled: Boolean(extension && record.enabled),
+        permissions: manifest ? manifestPermissions(manifest) : [],
+        hasOptions: Boolean(optionsPage),
+        hasAction: Boolean(manifest?.action || manifest?.browser_action),
+        error: record.error,
+      };
+    }));
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    return { managementAvailable, revision, storeUrl: STORE_URL, entries };
+  }
+
+  installUnpacked(owner: BrowserWindow, sourcePath: string): Promise<boolean> {
+    return this.serializeMutation(() => this.installUnpackedExclusive(owner, sourcePath));
+  }
+
+  private async installUnpackedExclusive(owner: BrowserWindow, sourcePath: string): Promise<boolean> {
+    const source = await realpath(sourcePath);
+    const destination = join(this.localPath, createHash("sha256").update(source).digest("hex"));
+    if ([...this.records.values()].some((record) => record.path === destination)) {
+      throw new Error("该扩展已安装；请先卸载现有版本");
+    }
+    await this.checkManagedDirectory(this.extensionsPath);
+    await this.checkManagedDirectory(this.localPath);
+    await readManifest(source);
+    const staging = join(this.localPath, `.installing-${randomUUID()}`);
+    let destinationCreated = false;
+    let loaded: Electron.Extension | undefined;
+    try {
+      await cp(source, staging, {
+        recursive: true, errorOnExist: true, force: false,
+        filter: async (path) => {
+          const item = await lstat(path);
+          if (!item.isDirectory() && !item.isFile()) throw new Error("本地扩展目录只能包含普通文件和目录");
+          return true;
+        },
+      });
+      const manifest = await localizeManifest(await readManifest(staging), staging);
+      validateManifest(manifest);
+      const id = extensionIdFromHash(manifest.key ? Buffer.from(manifest.key, "base64") : destination);
+      const isDuplicate = () => this.records.has(id) || Boolean(this.browserSession.extensions.getExtension(id));
+      if (isDuplicate()) throw new Error("该扩展已安装；请先卸载现有版本");
+      if (!await this.confirmInstall(owner, manifest.name!, manifestPermissions(manifest))) return false;
+      if (isDuplicate()) throw new Error("该扩展已安装；请先卸载现有版本");
+      await rename(staging, destination);
+      destinationCreated = true;
+      loaded = await this.browserSession.extensions.loadExtension(destination);
+      if (loaded.path !== destination || this.records.has(loaded.id)) throw new Error("该扩展已安装；请先卸载现有版本");
+      await this.commitRecord(loaded.id, { id: loaded.id, source: "unpacked", path: destination, enabled: true });
+    } catch (error) {
+      if (loaded?.path === destination) this.browserSession.extensions.removeExtension(loaded.id);
+      if (destinationCreated) await rm(destination, { recursive: true, force: true });
+      throw error;
+    } finally {
+      await this.cleanStaging(staging);
+    }
+    await this.startWorker(loaded);
+    return true;
+  }
+
+  setEnabled(idValue: unknown, enabled: boolean): Promise<void> {
+    return this.serializeMutation(() => this.setEnabledExclusive(idValue, enabled));
+  }
+
+  private async setEnabledExclusive(idValue: unknown, enabled: boolean): Promise<void> {
+    const id = validId(idValue);
+    const record = this.requiredRecord(id);
+    if (enabled) {
+      if (this.browserSession.extensions.getExtension(id) && record.enabled) return;
+      try {
+        const extension = await this.loadRecord(record);
+        try {
+          await this.commitRecord(id, { ...record, enabled: true, error: undefined });
+        } catch (error) {
+          this.browserSession.extensions.removeExtension(id);
+          throw error;
+        }
+        await this.startWorker(extension);
+      } catch (error) {
+        this.records.set(id, { ...record, error: friendlyError(error) });
+        this.publishChange();
+        throw error;
+      }
+    } else {
+      if (record.enabled || record.error) await this.commitRecord(id, { ...record, enabled: false, error: undefined });
+      if (this.browserSession.extensions.getExtension(id)) this.browserSession.extensions.removeExtension(id);
+    }
+  }
+
+  uninstall(owner: BrowserWindow, idValue: unknown): Promise<boolean> {
+    return this.serializeMutation(() => this.uninstallExclusive(owner, idValue));
+  }
+
+  private async uninstallExclusive(owner: BrowserWindow, idValue: unknown, stillAllowed = () => true): Promise<boolean> {
+    if (!stillAllowed()) return false;
+    const id = validId(idValue);
+    const record = this.requiredRecord(id);
+    const current = this.browserSession.extensions.getExtension(id);
+    const name = current?.name ?? (await this.manifestForRecord(record))?.name ?? id;
+    if (owner.isDestroyed() || !stillAllowed()) return false;
+    const { response } = await dialog.showMessageBox(owner, {
+      type: "warning",
+      buttons: ["取消", "移除扩展"],
+      defaultId: 0,
+      cancelId: 0,
+      message: `移除“${name}”？`,
+      detail: "扩展将被停用，其本地扩展数据也可能被删除。此操作无法撤销。",
+    });
+    if (response !== 1 || owner.isDestroyed() || !stillAllowed()) return false;
+    // Make the disabled state durable before unloading or touching bundle files. If cleanup
+    // is interrupted, the record can be removed again but cannot run on the next launch.
+    const disabled = { ...record, enabled: false, error: undefined };
+    await this.commitRecord(id, disabled);
+    try {
+      if (current) this.browserSession.extensions.removeExtension(id);
+      const path = record.source === "store" ? join(this.extensionsPath, id) : this.ownedLocalPath(record.path);
+      await this.checkManagedDirectory(this.extensionsPath);
+      if (record.source === "unpacked") await this.checkManagedDirectory(this.localPath);
+      if (await this.checkManagedDirectory(path, { allowMissing: true })) await rm(path, { recursive: true, force: true });
+      await this.commitRecord(id, null);
+      return true;
+    } catch (error) {
+      this.records.set(id, { ...disabled, error: friendlyError(error) });
+      this.publishChange();
+      throw error;
+    }
+  }
+
+  async openOptions(idValue: unknown, windowId: number): Promise<void> {
+    const id = validId(idValue);
+    const extension = this.browserSession.extensions.getExtension(id);
+    if (!extension || !this.records.get(id)?.enabled) throw new Error("请先启用扩展");
+    const manifest = extension.manifest as ExtensionManifest;
+    const page = manifest.options_ui?.page ?? manifest.options_page;
+    if (!page) throw new Error("该扩展没有选项页");
+    const url = new URL(page, extension.url);
+    if (url.protocol !== "chrome-extension:" || url.hostname !== id) throw new Error("扩展选项页地址无效");
+    await this.options.createTab({ url: url.href, active: true, windowId });
+  }
+
+  private async restore(): Promise<void> {
+    for (const record of this.records.values()) {
+      if (!record.enabled) continue;
+      try {
+        await this.startWorker(await this.loadRecord(record));
+      } catch (error) {
+        this.records.set(record.id, { ...record, error: friendlyError(error) });
+        console.error(`[extensions] failed to restore ${record.id}:`, error);
+      }
+    }
+    this.publishChange();
+  }
+
+  private async loadRecord(record: ExtensionRecord): Promise<Electron.Extension> {
+    const path = await this.pathForRecord(record);
+    const extension = await this.browserSession.extensions.loadExtension(path);
+    if (extension.id !== record.id || extension.path !== path) {
+      if (extension.path === path) this.browserSession.extensions.removeExtension(extension.id);
+      throw new Error("扩展文件与已确认的安装记录不匹配，请重新安装");
+    }
+    return extension;
+  }
+
+  private async installStore(id: string, owner: BrowserWindow, stillOnStore: () => boolean): Promise<boolean> {
+    if (this.records.has(id) || this.browserSession.extensions.getExtension(id)) {
+      throw new Error("该扩展已安装；请前往设置管理扩展");
+    }
+    await this.checkManagedDirectory(this.extensionsPath);
+    const staging = join(this.extensionsPath, `.installing-${randomUUID()}`);
+    const root = join(this.extensionsPath, id);
+    let destination: string | undefined;
+    let loaded: Electron.Extension | undefined;
+    try {
+      const staged = await downloadExtension(id, staging);
+      const name = basename(staged);
+      if (!STORE_VERSION_DIRECTORY.test(name) || staged !== join(staging, id, name)) throw new Error("商店扩展安装路径无效");
+      const manifest = await localizeManifest(await readManifest(staged), staged);
+      validateManifest(manifest);
+      if (manifest.manifest_version !== 3) throw new Error("商店扩展必须使用 Manifest V3");
+      if (!stillOnStore() || !await this.confirmInstall(owner, manifest.name!, manifestPermissions(manifest)) || !stillOnStore()) return false;
+      await this.checkManagedDirectory(this.extensionsPath);
+      await mkdir(root, { recursive: true });
+      await this.checkManagedDirectory(root);
+      const path = join(root, name);
+      // An interrupted install can leave an unregistered version, but it is never restored.
+      if (await this.checkManagedDirectory(path, { allowMissing: true })) await rm(path, { recursive: true, force: true });
+      await rename(staged, path);
+      destination = path;
+      const record: ExtensionRecord = { id, source: "store", path, enabled: true };
+      loaded = await this.loadRecord(record);
+      await this.commitRecord(id, record);
+    } catch (error) {
+      if (loaded) this.browserSession.extensions.removeExtension(id);
+      if (destination) await rm(destination, { recursive: true, force: true });
+      throw error;
+    } finally {
+      await this.cleanStaging(staging);
+    }
+    await this.startWorker(loaded);
+    return true;
+  }
+
+  private async cleanStaging(path: string): Promise<void> {
+    await rm(path, { recursive: true, force: true }).catch((error) => {
+      console.error("[extensions] failed to remove temporary install directory:", error);
+    });
+  }
+
+  private async readRecords(): Promise<void> {
+    try {
+      const parsed = JSON.parse(await readFile(this.recordsFile, "utf8")) as { extensions?: ExtensionRecord[] };
+      this.records = new Map((parsed.extensions ?? []).filter((record) =>
+        record && typeof record.id === "string" && EXTENSION_ID.test(record.id) && (record.source === "store" || record.source === "unpacked") &&
+        typeof record.path === "string" && typeof record.enabled === "boolean",
+      ).map(({ id, source, path, enabled }) => [id, { id, source, path, enabled }]));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") console.error("[extensions] invalid registry:", error);
+      this.records = new Map();
+    }
+  }
+
+  /** Called only within the mutation queue. Publish a new map only after its atomic write. */
+  private async commitRecord(id: string, record: ExtensionRecord | null): Promise<void> {
+    const next = new Map(this.records);
+    if (record) next.set(id, record);
+    else next.delete(id);
+    const extensions = [...next.values()].map(({ id, source, path, enabled }) => ({ id, source, path, enabled }));
+    const temporary = `${this.recordsFile}.${randomUUID()}.tmp`;
+    try {
+      await writeFile(temporary, JSON.stringify({ extensions }, null, 2), { flag: "wx" });
+      await rename(temporary, this.recordsFile);
+    } catch (error) {
+      await rm(temporary, { force: true }).catch(() => undefined);
+      throw error;
+    }
+    this.records = next;
+    this.publishChange();
+  }
+
+  private publishChange(): void {
+    this.revision++;
+    this.options.onChanged();
+  }
+
+  /** Electron loads MV3 bundles lazily; starting the worker runs its installation hooks. */
+  private async startWorker(extension: Electron.Extension): Promise<void> {
+    if (extension.manifest.manifest_version !== 3 || !extension.manifest.background?.service_worker) return;
+    await this.startWorkerWhenReady(extension).catch((error) => {
+      console.error(`[extensions] failed to start worker ${extension.id}:`, error);
+    });
+  }
+
+  private async startWorkerWhenReady(extension: Electron.Extension): Promise<void> {
+    const workers = this.browserSession.serviceWorkers;
+    const scope = `chrome-extension://${extension.id}/`;
+    let lastError: unknown;
+    for (let attempt = 0; attempt < 20; attempt++) {
+      try {
+        await workers.startWorkerForScope(scope);
+        return;
+      } catch (error) {
+        // loadExtension resolves before Chromium publishes the registration on some versions.
+        lastError = error;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+    }
+    throw lastError;
+  }
+
+  private requiredRecord(id: string): ExtensionRecord {
+    const record = this.records.get(id);
+    if (!record) throw new Error("扩展不存在或已被移除");
+    return record;
+  }
+
+  private async pathForRecord(record: ExtensionRecord): Promise<string> {
+    await this.checkManagedDirectory(this.extensionsPath);
+    if (record.source === "unpacked") {
+      this.ownedLocalPath(record.path);
+      await this.checkManagedDirectory(this.localPath);
+    } else {
+      if (!this.isStorePath(record.id, record.path)) throw new Error("商店扩展安装路径无效");
+      await this.checkManagedDirectory(join(this.extensionsPath, record.id));
+    }
+    await this.checkManagedDirectory(record.path);
+    return record.path;
+  }
+
+  private async manifestForRecord(record: ExtensionRecord): Promise<ExtensionManifest | null> {
+    try {
+      const path = await this.pathForRecord(record);
+      return await localizeManifest(await readManifest(path), path);
+    } catch {
+      return null;
+    }
+  }
+
+  private isStorePath(id: string, path: string): boolean {
+    const version = basename(path);
+    return EXTENSION_ID.test(id) && STORE_VERSION_DIRECTORY.test(version) && path === join(this.extensionsPath, id, version);
+  }
+
+  private ownedLocalPath(path: string): string {
+    const name = basename(path);
+    if (!LOCAL_DIRECTORY.test(name) || path !== join(this.localPath, name)) throw new Error("本地扩展安装路径无效");
+    return path;
+  }
+
+  /** Call from parent to child to reject symlinks at every level of the managed tree. */
+  private async checkManagedDirectory(path: string, { allowMissing = false } = {}): Promise<boolean> {
+    try {
+      if (!(await lstat(path)).isDirectory()) throw new Error("扩展安装目录必须是普通目录，不能使用符号链接");
+      return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      if (allowMissing) return false;
+      throw new Error("扩展文件不存在，请重新安装");
+    }
+  }
+
+  private async confirmInstall(owner: BrowserWindow, name: string, permissions: string[]): Promise<boolean> {
+    if (owner.isDestroyed()) return false;
+    const { response } = await dialog.showMessageBox(owner, {
+      type: "warning",
+      buttons: ["取消", "添加扩展"],
+      defaultId: 0,
+      cancelId: 0,
+      message: `添加“${name}”？`,
+      detail: permissionDetails(permissions),
+    });
+    return response === 1 && !owner.isDestroyed();
+  }
+
+  private serializeMutation<T>(operation: () => Promise<T>): Promise<T> {
+    const result = this.mutationQueue.then(operation, operation);
+    this.mutationQueue = result.then(() => undefined, () => undefined);
+    return result;
+  }
+}
+
+async function readManifest(path: string): Promise<ExtensionManifest> {
+  const info = await stat(path);
+  if (!info.isDirectory()) throw new Error("请选择包含 manifest.json 的扩展目录");
+  return JSON.parse(await readFile(join(path, "manifest.json"), "utf8")) as ExtensionManifest;
+}
+
+/** Disabled store extensions are read from disk, where name/description are still __MSG_* tokens. */
+async function localizeManifest(manifest: ExtensionManifest, path: string): Promise<ExtensionManifest> {
+  if (!manifest?.default_locale || !/^[a-zA-Z0-9_-]+$/.test(manifest.default_locale)) return manifest;
+  try {
+    const messages = JSON.parse(await readFile(
+      join(path, "_locales", manifest.default_locale, "messages.json"), "utf8",
+    )) as Record<string, { message?: string }>;
+    const resolve = (value?: string) => value?.replace(/__MSG_([\w@]+)__/gi, (token: string, key: string) =>
+      messages[key]?.message ?? messages[key.toLowerCase()]?.message ?? token);
+    return { ...manifest, name: resolve(manifest.name), description: resolve(manifest.description) };
+  } catch {
+    return manifest;
+  }
+}
+
+function validateManifest(manifest: ExtensionManifest): void {
+  if (!manifest || !MANIFEST_VERSIONS.has(manifest.manifest_version ?? 0) || typeof manifest.name !== "string" || !manifest.name.trim() ||
+    typeof manifest.version !== "string" || !manifest.version.trim() || (manifest.key !== undefined && typeof manifest.key !== "string")) {
+    throw new Error("manifest.json 无效：需要 Manifest V2/V3、名称和版本");
+  }
+}
+
+function validId(value: unknown): string {
+  if (typeof value !== "string" || !EXTENSION_ID.test(value)) throw new Error("无效的扩展 ID");
+  return value;
+}
+
+/** Chromium uses the key, or the canonical bundle path for unkeyed unpacked extensions. */
+function extensionIdFromHash(input: string | Buffer): string {
+  const digest = createHash("sha256").update(input).digest();
+  return [...digest.subarray(0, 16)].map((byte) => byte.toString(16).padStart(2, "0")).join("")
+    .replace(/[0-9a-f]/g, (digit) => String.fromCharCode(97 + Number.parseInt(digit, 16)));
+}
+
+function manifestPermissions(manifest: ExtensionManifest): string[] {
+  const declared = (value: unknown) => Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === "string") : [];
+  const scriptMatches = Array.isArray(manifest.content_scripts)
+    ? manifest.content_scripts.flatMap((script) => declared(script?.matches)) : [];
+  return [...new Set([...declared(manifest.permissions), ...declared(manifest.host_permissions), ...scriptMatches])];
+}
+
+function permissionDetails(permissions: string[]): string {
+  const unique = [...new Set(permissions)];
+  return unique.length
+    ? `此扩展请求以下权限：\n\n${unique.map((permission) => `• ${permissionLabel(permission)}`).join("\n")}\n\n仅安装你信任的扩展。`
+    : "此扩展未声明特殊权限。仅安装你信任的扩展。";
+}
+
+const PERMISSION_LABELS: Record<string, string> = {
+  activeTab: "临时访问当前标签页",
+  tabs: "读取所有标签页的网址和标题",
+  cookies: "读取和修改网站 Cookie",
+  storage: "在本机保存扩展数据",
+  unlimitedStorage: "不受限制地使用本地存储",
+  contextMenus: "添加快捷菜单",
+  scripting: "向网站注入脚本",
+  webNavigation: "观察网页导航",
+  webRequest: "观察和分析网络请求",
+  declarativeNetRequest: "拦截或修改网络请求",
+  declarativeNetRequestWithHostAccess: "在授权网站上拦截或修改网络请求",
+  downloads: "管理下载",
+  history: "读取和修改浏览历史",
+  bookmarks: "读取和修改书签",
+  notifications: "显示系统通知",
+  clipboardRead: "读取剪贴板",
+  clipboardWrite: "写入剪贴板",
+  nativeMessaging: "与本机应用通信",
+  debugger: "使用浏览器调试接口",
+  "<all_urls>": "访问所有网站的数据",
+};
+
+function permissionLabel(permission: string): string {
+  if (PERMISSION_LABELS[permission]) return `${PERMISSION_LABELS[permission]}（${permission}）`;
+  if (permission.includes("://")) return `访问网站：${permission}`;
+  return permission;
+}
+
+function friendlyError(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  return message.slice(0, 240);
+}

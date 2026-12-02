@@ -4,6 +4,7 @@ import type { BookmarkEntry, LayoutState, TabLayout, TabSummary } from "../../sh
 import { AddressBar } from "./AddressBar";
 import { AgentPanel, type AgentPanelHandle } from "./AgentPanel";
 import { BookmarksBar } from "./BookmarksBar";
+import { ChromeExtensionActions } from "./ChromeExtensions";
 import { DownloadsIndicator, DownloadsPage } from "./Downloads";
 import { FindBar } from "./FindBar";
 import { HistoryDrawer } from "./HistoryDrawer";
@@ -20,13 +21,14 @@ import { bindProductTabs } from "./product-plugin-host/tabs";
 type Overlay = "none" | "taskHistory" | "settings" | "browserHistory" | "downloads";
 const PAGE_OVERLAYS: Overlay[] = ["settings", "browserHistory", "downloads"];
 const clampPanelWidth = (width: number) => Math.max(280, Math.min(560, Math.round(width)));
-function ToolbarIcon({ kind }: { kind: "window" | "settings" | "chat" | "close" }) {
+function ToolbarIcon({ kind }: { kind: "window" | "settings" | "chat" | "close" | "puzzle" }) {
   return (
     <svg className="toolbar-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
       {kind === "window" ? <><rect x="8" y="8" width="12" height="12" rx="2" /><path d="M16 5V4H4v12h1" /></> : null}
       {kind === "settings" ? <><path d="m9 3-.7 2.4-2 .9L4 5.8l-2 3.4 1.7 1.8v2L2 14.8l2 3.4 2.3-.5 2 .9L9 21h6l.7-2.4 2-.9 2.3.5 2-3.4-1.7-1.8v-2L22 9.2l-2-3.4-2.3.5-2-.9L15 3Z" /><circle cx="12" cy="12" r="3" /></> : null}
       {kind === "chat" ? <><rect x="3" y="4" width="18" height="16" rx="3" /><path d="M15 4v16M7 9l3 3-3 3" /></> : null}
       {kind === "close" ? <path d="m6 6 12 12M18 6 6 18" /> : null}
+      {kind === "puzzle" ? <path d="M9 4.5a2 2 0 0 1 4 0V6h3.5A1.5 1.5 0 0 1 18 7.5V11h-1.5a2 2 0 0 0 0 4H18v3.5a1.5 1.5 0 0 1-1.5 1.5H13v-1.5a2 2 0 0 0-4 0V20H5.5A1.5 1.5 0 0 1 4 18.5V15h1.5a2 2 0 0 0 0-4H4V7.5A1.5 1.5 0 0 1 5.5 6H9V4.5Z" /> : null}
     </svg>
   );
 }
@@ -57,6 +59,8 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
   const [showBookmarksBar, setShowBookmarksBar] = useState(false);
   const [panelWidth, setPanelWidth] = useState(360);
   const [panelVisible, setPanelVisible] = useState(true);
+  const [chromeExtensionsAvailable, setChromeExtensionsAvailable] = useState(false);
+  const [pluginsRequest, setPluginsRequest] = useState(0);
   const [bookmarks, setBookmarks] = useState<BookmarkEntry[]>([]);
   const [model, setModel] = useState("");
   const [findOpen, setFindOpen] = useState(false);
@@ -145,6 +149,7 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
       setShowFullUrls(state.showFullUrls);
       setShowBookmarksBar(state.showBookmarksBar);
       setPanelWidth(state.panelWidth);
+      setChromeExtensionsAvailable(state.chromeExtensionsAvailable);
       panelVisibleRef.current = state.panelVisible;
       setPanelVisible(state.panelVisible);
     });
@@ -154,6 +159,7 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
       setShowFullUrls(state.showFullUrls);
       setShowBookmarksBar(state.showBookmarksBar);
       if (!drag.current) setPanelWidth(state.panelWidth);
+      setChromeExtensionsAvailable(state.chromeExtensionsAvailable);
       if (!state.panelVisible && panelVisibleRef.current) {
         if (overlayRef.current === "taskHistory") closeOverlay(false);
         if (document.activeElement?.closest(".sidebar, .panel-resizer")) chatTrigger.current?.focus({ preventScroll: true });
@@ -198,6 +204,9 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
         if (cancelled || generation !== visibilityRequest.current || overlayRef.current !== overlay || document.querySelector(".permission-pop")) return;
         if (PAGE_OVERLAYS.includes(overlay)) {
           const surface = document.querySelector<HTMLElement>(overlay === "settings" ? ".settings" : ".page-overlay");
+          // The visibility round-trip can resolve after the user has already focused a field.
+          // Only choose the initial target while focus is still outside this surface.
+          if (surface?.contains(document.activeElement)) return;
           const target = overlay === "browserHistory"
             ? surface?.querySelector<HTMLElement>(".page-overlay-search")
             : surface?.querySelector<HTMLElement>(overlay === "settings" ? ".settings-head button" : ".page-overlay-head button");
@@ -304,6 +313,13 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
       <div className="topbar" style={{ left: railWidth, top: stripTop }}>
         <AddressBar active={active} showFullUrls={showFullUrls} bookmarked={Boolean(currentBookmark)} onToggleBookmark={toggleBookmark} />
         <span className="strip-actions">
+          {chromeExtensionsAvailable ? <ChromeExtensionActions tabId={active?.webContentsId ?? -1} /> : null}
+          {chromeExtensionsAvailable ? (
+            <button type="button" className="nav" title="管理 Chrome 扩展" aria-label="管理 Chrome 扩展"
+              onClick={(event) => { setPluginsRequest((value) => value + 1); openOverlay("settings", event.currentTarget); }}>
+              <ToolbarIcon kind="puzzle" />
+            </button>
+          ) : null}
           {plugins?.toolbar.map(({ pluginId, command, label, needsTab }, index) => (
             <button key={`${pluginId}:${command}:${index}`} type="button" className="nav plugin-toolbar" title={label}
               disabled={needsTab && !active}
@@ -435,7 +451,7 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
           </div>
         </main>
       ) : null}
-      {overlay === "settings" ? <SettingsPage railWidth={railWidth} onClose={() => closeOverlay()} productPluginOptions={productPlugins.flatMap((plugin) => plugin.optional ? [{
+      {overlay === "settings" ? <SettingsPage railWidth={railWidth} onClose={() => closeOverlay()} pluginsRequest={pluginsRequest} productPluginOptions={productPlugins.flatMap((plugin) => plugin.optional ? [{
         id: plugin.id, ...plugin.optional, enabled: enabledProductPlugins.has(plugin.id), toggle: () => toggleProductPlugin(plugin),
       }] : [])} /> : null}
       {overlay === "browserHistory" ? <HistoryPage railWidth={railWidth} onClose={() => closeOverlay()} /> : null}

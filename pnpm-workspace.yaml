@@ -11,3 +11,6 @@ allowBuilds:
 
 minimumReleaseAgeExclude:
   - docx@9.16.2
+
+patchedDependencies:
+  electron-chrome-web-store@0.13.0: patches/electron-chrome-web-store@0.13.0.patch

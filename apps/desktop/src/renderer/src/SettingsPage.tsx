@@ -1,16 +1,21 @@
-import { useEffect, useRef, useState } from "react";
-import type { AgentMode, AppSettingsView, SearchEngine, TabLayout, ThemePreference } from "../../shared/ipc";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
+import type { AgentMode, AppSettingsUpdate, AppSettingsView, SearchEngine, TabLayout, ThemePreference } from "../../shared/ipc";
 
 import { PluginSettings } from "./installed-plugin-ui/PluginUi";
+import { ChromeExtensionSettings } from "./ChromeExtensions";
 
 type Section = "ai" | "appearance" | "privacy" | "shortcuts" | "plugins";
+type SaveState = "saved" | "dirty" | "saving" | "error";
+type Notice = { scope: "key" | "directory" | "privacy"; tone: "success" | "error"; text: string };
+type SearchItem = { target: string; section: Section; title: string; detail: string; keywords: string };
 
-const SECTIONS: Array<{ id: Section; label: string }> = [
-  { id: "ai", label: "AI 与 Agent" },
-  { id: "appearance", label: "外观与行为" },
-  { id: "privacy", label: "隐私与安全" },
-  { id: "shortcuts", label: "快捷键与手势" },
-  { id: "plugins", label: "插件" },
+const SECTIONS: Array<{ id: Section; label: string; description: string; icon: string }> = [
+  { id: "ai", label: "AI 与 Agent", description: "配置模型、API Key 和 Agent 的默认行为。", icon: "sparkles" },
+  { id: "appearance", label: "外观与行为", description: "调整浏览器外观、标签布局和搜索方式。", icon: "appearance" },
+  { id: "privacy", label: "隐私与安全", description: "管理 Agent 的网站访问范围和本机浏览数据。", icon: "shield" },
+  { id: "shortcuts", label: "快捷键与手势", description: "查找浏览器和 Agent 面板的键盘快捷键。", icon: "keyboard" },
+  { id: "plugins", label: "插件", description: "管理内置功能开关与本地开发者插件。", icon: "puzzle" },
 ];
 
 /** Read-only shortcut reference (matrix S1); the source of truth is the app menu + matrix C9/D3/E2. */
@@ -31,35 +36,152 @@ const SHORTCUTS: Array<[string, string]> = [
   ["⌘+ / ⌘- / ⌘0", "放大 / 缩小 / 实际大小"],
 ];
 
-// Settings page (matrix S1): left section nav, chrome://settings-style groups. Covers the page area
-// while open; the shell hides the page views.
-export function SettingsPage({ railWidth, onClose, productPluginOptions }: {
+const SEARCH_ITEMS: SearchItem[] = [
+  { target: "settings-provider", section: "ai", title: "模型提供商", detail: "DeepSeek 或 OpenAI 兼容接口", keywords: "provider deepseek openai api 模型 厂商" },
+  { target: "settings-base-url", section: "ai", title: "Base URL", detail: "自定义 OpenAI 兼容接口地址", keywords: "api url endpoint 接口 地址" },
+  { target: "settings-model", section: "ai", title: "模型 ID", detail: "设置 Agent 使用的模型", keywords: "model 模型 名称" },
+  { target: "settings-api-key", section: "ai", title: "API Key", detail: "加密保存模型服务商密钥", keywords: "key 密钥 钥匙串 密码" },
+  { target: "settings-default-mode", section: "ai", title: "Agent 默认模式", detail: "对话（只读）或本机模式", keywords: "agent mode 对话 本机 权限" },
+  { target: "settings-workspace", section: "ai", title: "交付目录", detail: "选择任务产物的保存位置", keywords: "workspace 文件夹 路径 下载 交付" },
+  { target: "settings-theme", section: "appearance", title: "主题", detail: "跟随系统、浅色或深色", keywords: "theme dark light 深色 浅色 外观" },
+  { target: "settings-tab-layout", section: "appearance", title: "标签页布局", detail: "水平标签栏或垂直标签栏", keywords: "tabs 水平 垂直 标签" },
+  { target: "settings-search-engine", section: "appearance", title: "默认搜索引擎", detail: "Google、DuckDuckGo 或 Bing", keywords: "search google bing 搜索" },
+  { target: "settings-full-urls", section: "appearance", title: "显示完整 URL", detail: "在地址栏中始终显示完整网址", keywords: "url 地址栏 网址" },
+  { target: "settings-warn-quit", section: "appearance", title: "退出前确认", detail: "按 ⌘Q 退出时显示确认", keywords: "quit 关闭 退出 确认" },
+  { target: "settings-blocked-sites", section: "privacy", title: "AI 不可访问的网站", detail: "按域名禁止 Agent 打开或读取网站", keywords: "blocked 域名 网站 权限 隐私 安全" },
+  { target: "settings-clear-data", section: "privacy", title: "清除浏览数据", detail: "清除网站登录状态、存储与缓存", keywords: "cookie cache 登录 缓存 删除 清除" },
+  { target: "settings-plugins", section: "plugins", title: "插件管理", detail: "内置可选插件与本地开发者插件", keywords: "plugin extension 插件 扩展" },
+  { target: "settings-chrome-extensions", section: "plugins", title: "Chrome 扩展", detail: "安装、启用、停用或移除 Chrome 扩展", keywords: "chrome extension 扩展 商店 广告 翻译" },
+];
+
+function editableSettings(view: AppSettingsView): AppSettingsUpdate {
+  return {
+    provider: { ...view.provider },
+    defaultMode: view.defaultMode,
+    workspaceDir: view.workspaceDir,
+    blockedSites: [...view.blockedSites],
+    warnBeforeQuit: view.warnBeforeQuit,
+    searchEngine: view.searchEngine,
+    alwaysShowFullUrls: view.alwaysShowFullUrls,
+    tabLayout: view.tabLayout,
+  };
+}
+
+function validationMessage(settings: AppSettingsUpdate): string {
+  if (!settings.provider.model.trim()) return "请输入模型 ID 后再保存。";
+  if (settings.provider.id === "custom" && !settings.provider.baseUrl?.trim()) return "使用自定义提供商时，需要填写 Base URL。";
+  if (!settings.workspaceDir.trim()) return "交付目录不能为空。";
+  return "";
+}
+
+function SettingsIcon({ name }: { name: string }) {
+  return (
+    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      {name === "sparkles" ? <><path d="m12 3 1.4 4.1L17.5 8.5l-4.1 1.4L12 14l-1.4-4.1-4.1-1.4 4.1-1.4L12 3Z" /><path d="m18.5 14 .8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8.8-2.2Z" /><path d="m5 14 .7 1.8 1.8.7-1.8.7L5 19l-.7-1.8-1.8-.7 1.8-.7L5 14Z" /></> : null}
+      {name === "appearance" ? <><circle cx="12" cy="12" r="8.5" /><path d="M12 3.5a8.5 8.5 0 0 1 0 17V3.5Z" fill="currentColor" stroke="none" /></> : null}
+      {name === "shield" ? <><path d="M12 3 5 6v5c0 4.6 2.9 8 7 10 4.1-2 7-5.4 7-10V6l-7-3Z" /><path d="m9 12 2 2 4-4" /></> : null}
+      {name === "keyboard" ? <><rect x="3" y="6" width="18" height="12" rx="2" /><path d="M7 10h.01M11 10h.01M15 10h.01M18 10h.01M7 14h.01M10 14h7" /></> : null}
+      {name === "puzzle" ? <path d="M9 4.5a2 2 0 0 1 4 0V6h3.5A1.5 1.5 0 0 1 18 7.5V11h-1.5a2 2 0 0 0 0 4H18v3.5a1.5 1.5 0 0 1-1.5 1.5H13v-1.5a2 2 0 0 0-4 0V20H5.5A1.5 1.5 0 0 1 4 18.5V15h1.5a2 2 0 0 0 0-4H4V7.5A1.5 1.5 0 0 1 5.5 6H9V4.5Z" /> : null}
+      {name === "search" ? <><circle cx="10.5" cy="10.5" r="6.5" /><path d="m15.5 15.5 4 4" /></> : null}
+      {name === "close" ? <path d="m6 6 12 12M18 6 6 18" /> : null}
+      {name === "eye" ? <><path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z" /><circle cx="12" cy="12" r="2.5" /></> : null}
+      {name === "eye-off" ? <><path d="m4 4 16 16M10 6.2c.6-.1 1.3-.2 2-.2 6 0 9.5 6 9.5 6a17 17 0 0 1-2.2 2.8M6.2 7.3A16 16 0 0 0 2.5 12s3.5 6 9.5 6c1.4 0 2.6-.3 3.7-.8M9.8 9.8a3 3 0 0 0 4.4 4.4" /></> : null}
+    </svg>
+  );
+}
+
+function SettingRow({ id, title, description, badge, stacked = false, children }: {
+  id: string;
+  title: string;
+  description?: ReactNode;
+  badge?: ReactNode;
+  stacked?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <div className={`setting-row${stacked ? " stacked" : ""}`} data-setting-row={id}>
+      <div className="setting-copy">
+        <div className="setting-label-line">
+          <label id={`${id}-label`} htmlFor={id}>{title}</label>
+          {badge}
+        </div>
+        {description ? <p id={`${id}-description`} className="setting-description">{description}</p> : null}
+      </div>
+      <div className="setting-control">{children}</div>
+    </div>
+  );
+}
+
+function SettingToggle({ id, checked, onChange, disabled = false }: {
+  id: string;
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  disabled?: boolean;
+}) {
+  return (
+    <input
+      id={id}
+      className="settings-switch"
+      type="checkbox"
+      role="switch"
+      checked={checked}
+      disabled={disabled}
+      aria-labelledby={`${id}-label`}
+      aria-describedby={`${id}-description`}
+      onChange={(event) => onChange(event.target.checked)}
+    />
+  );
+}
+
+function NoticeText({ notice, scope }: { notice: Notice | null; scope: Notice["scope"] }) {
+  if (!notice || notice.scope !== scope) return null;
+  return <p className={`settings-notice ${notice.tone}`} role={notice.tone === "error" ? "alert" : "status"}>{notice.text}</p>;
+}
+
+// The settings page covers the native page area. Preferences apply immediately; text fields commit
+// on blur/Enter so half-written URLs, model IDs and domain lists never become active settings.
+export function SettingsPage({ railWidth, onClose, productPluginOptions, pluginsRequest = 0 }: {
   railWidth: number;
   onClose: () => void;
+  pluginsRequest?: number;
   productPluginOptions: readonly { id: string; label: string; description: string; enabled: boolean; toggle: () => void }[];
 }) {
   const [section, setSection] = useState<Section>("ai");
   const [view, setView] = useState<AppSettingsView | null>(null);
-  const [providerId, setProviderId] = useState("deepseek");
-  const [baseUrl, setBaseUrl] = useState("");
-  const [model, setModel] = useState("");
-  const [defaultMode, setDefaultMode] = useState<AgentMode>("chat");
-  const [workspaceDir, setWorkspaceDir] = useState("");
-  const [blocked, setBlocked] = useState("");
-  const [warnQuit, setWarnQuit] = useState(false);
-  const [searchEngine, setSearchEngine] = useState<SearchEngine>("google");
-  const [fullUrls, setFullUrls] = useState(false);
-  const [tabLayout, setTabLayout] = useState<TabLayout>("horizontal");
-  const [key, setKey] = useState("");
-  const [status, setStatus] = useState("");
-
+  const [draft, setDraft] = useState<AppSettingsUpdate | null>(null);
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [loadError, setLoadError] = useState("");
+  const [saveState, setSaveState] = useState<SaveState>("saved");
+  const [saveError, setSaveError] = useState("");
+  const [blockedText, setBlockedText] = useState("");
+  const [key, setKey] = useState("");
+  const [keyVisible, setKeyVisible] = useState(false);
   const [busy, setBusy] = useState("");
-  const actionPending = useRef(false);
+  const [notice, setNotice] = useState<Notice | null>(null);
   const [pendingTheme, setPendingTheme] = useState<ThemePreference | null>(null);
   const [themeStatus, setThemeStatus] = useState("");
+  const [query, setQuery] = useState("");
+  const [activeResult, setActiveResult] = useState(0);
+  const [highlight, setHighlight] = useState("");
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [closePending, setClosePending] = useState(false);
+
+  const draftRef = useRef<AppSettingsUpdate | null>(null);
+  const savedSnapshot = useRef("");
+  const savePromise = useRef<Promise<boolean> | null>(null);
+  const mounted = useRef(true);
+  const actionPending = useRef(false);
+  const closePendingRef = useRef(false);
   const themeRequest = useRef(0);
+  const bodyRef = useRef<HTMLElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const clearTriggerRef = useRef<HTMLButtonElement>(null);
+  const cancelClearRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -68,19 +190,16 @@ export function SettingsPage({ railWidth, onClose, productPluginOptions }: {
       latestTheme = theme;
       setView((current) => current && { ...current, theme });
     });
-    void window.oab.settings.get().then((v) => {
+    void window.oab.settings.get().then((value) => {
       if (!active) return;
-      setView({ ...v, theme: latestTheme ?? v.theme });
-      setProviderId(v.provider.id === "deepseek" ? "deepseek" : "custom");
-      setBaseUrl(v.provider.baseUrl ?? "");
-      setModel(v.provider.model);
-      setDefaultMode(v.defaultMode);
-      setWorkspaceDir(v.workspaceDir);
-      setBlocked(v.blockedSites.join("\n"));
-      setWarnQuit(v.warnBeforeQuit);
-      setSearchEngine(v.searchEngine);
-      setFullUrls(v.alwaysShowFullUrls);
-      setTabLayout(v.tabLayout);
+      const next = editableSettings(value);
+      setView({ ...value, theme: latestTheme ?? value.theme });
+      draftRef.current = next;
+      savedSnapshot.current = JSON.stringify(next);
+      setDraft(next);
+      setBlockedText(value.blockedSites.join("\n"));
+      setSaveState("saved");
+      setSaveError("");
     }).catch(() => {
       if (active) setLoadError("设置加载失败，请重试。插件和快捷键仍可查看。");
     });
@@ -89,6 +208,141 @@ export function SettingsPage({ railWidth, onClose, productPluginOptions }: {
       offTheme();
     };
   }, [loadAttempt]);
+
+  useEffect(() => {
+    bodyRef.current?.scrollTo({ top: 0 });
+  }, [section]);
+
+  useEffect(() => {
+    if (pluginsRequest === 0) return;
+    const frame = requestAnimationFrame(() => setSection("plugins"));
+    return () => cancelAnimationFrame(frame);
+  }, [pluginsRequest]);
+
+  useEffect(() => {
+    if (!highlight) return;
+    const target = document.getElementById(highlight);
+    const highlighted = target?.closest("[data-setting-row]") ?? target;
+    highlighted?.classList.add("settings-search-hit");
+    const timer = window.setTimeout(() => setHighlight(""), 1800);
+    return () => {
+      window.clearTimeout(timer);
+      highlighted?.classList.remove("settings-search-hit");
+    };
+  }, [highlight]);
+
+  useEffect(() => {
+    if (confirmClear) cancelClearRef.current?.focus({ preventScroll: true });
+  }, [confirmClear]);
+
+  const persist = useCallback(async (reportValidation = false): Promise<boolean> => {
+    if (!draftRef.current) return false;
+    while (savePromise.current) {
+      const pending = savePromise.current;
+      const saved = await pending;
+      if (!saved) return false;
+      if (savePromise.current === pending) savePromise.current = null;
+      if (!draftRef.current) return false;
+      if (JSON.stringify(draftRef.current) === savedSnapshot.current) {
+        if (mounted.current) {
+          setSaveState("saved");
+          setSaveError("");
+        }
+        return true;
+      }
+    }
+    const task = (async () => {
+      while (draftRef.current) {
+        const current = draftRef.current;
+        const next: AppSettingsUpdate = { ...current, provider: { ...current.provider }, blockedSites: [...current.blockedSites] };
+        const snapshot = JSON.stringify(next);
+        if (snapshot === savedSnapshot.current) {
+          if (mounted.current) {
+            setSaveState("saved");
+            setSaveError("");
+          }
+          return true;
+        }
+        const invalid = validationMessage(next);
+        if (invalid) {
+          if (mounted.current) {
+            setSaveState(reportValidation ? "error" : "dirty");
+            setSaveError(reportValidation ? invalid : "");
+          }
+          return false;
+        }
+        if (mounted.current) {
+          setSaveState("saving");
+          setSaveError("");
+        }
+        try {
+          await window.oab.settings.save(next);
+          savedSnapshot.current = snapshot;
+        } catch {
+          if (mounted.current) {
+            setSaveState("error");
+            setSaveError("设置保存失败，修改仍保留在当前页面。请重试。");
+          }
+          return false;
+        }
+      }
+      return true;
+    })();
+    savePromise.current = task;
+    try {
+      return await task;
+    } finally {
+      if (savePromise.current === task) savePromise.current = null;
+    }
+  }, []);
+
+  const updateDraft = (patch: Partial<AppSettingsUpdate>, saveImmediately = false) => {
+    if (!draftRef.current) return;
+    const next = { ...draftRef.current, ...patch };
+    draftRef.current = next;
+    setDraft(next);
+    setSaveState("dirty");
+    setSaveError("");
+    if (saveImmediately) void persist();
+  };
+
+  const commitOnEnter = (event: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+      event.preventDefault();
+      event.currentTarget.blur();
+      void persist();
+    }
+  };
+
+  const requestClose = useCallback(async () => {
+    if (closePendingRef.current) return;
+    if (!draftRef.current) {
+      onClose();
+      return;
+    }
+    closePendingRef.current = true;
+    setClosePending(true);
+    let saved = await persist(true);
+    while (saved && draftRef.current && JSON.stringify(draftRef.current) !== savedSnapshot.current) saved = await persist(true);
+    if (saved) onClose();
+    closePendingRef.current = false;
+    if (mounted.current) setClosePending(false);
+  }, [onClose, persist]);
+
+  const runAction = async (scope: Notice["scope"], label: string, action: () => Promise<void>) => {
+    if (actionPending.current) return;
+    actionPending.current = true;
+    setBusy(label);
+    setNotice(null);
+    try {
+      await action();
+    } catch {
+      setNotice({ scope, tone: "error", text: `${label}失败，请重试。输入和现有设置已保留。` });
+    } finally {
+      actionPending.current = false;
+      setBusy("");
+    }
+  };
 
   const changeTheme = async (theme: ThemePreference) => {
     const request = ++themeRequest.current;
@@ -104,200 +358,360 @@ export function SettingsPage({ railWidth, onClose, productPluginOptions }: {
     }
   };
 
-  const runAction = async (label: string, action: () => Promise<void>) => {
-    if (actionPending.current) return;
-    actionPending.current = true;
-    setBusy(label);
-    setStatus("");
-    try {
-      await action();
-    } catch {
-      setStatus(`${label}失败，请重试。输入已保留。`);
-    } finally {
-      actionPending.current = false;
-      setBusy("");
+  const saveKey = () => runAction("key", "保存 Key", async () => {
+    const submittedKey = key;
+    const result = await window.oab.settings.setApiKey(submittedKey.trim());
+    if (result.stored) {
+      setKey((current) => current === submittedKey ? "" : current);
+      setKeyVisible(false);
+    }
+    setNotice({
+      scope: "key",
+      tone: result.stored ? "success" : "error",
+      text: result.stored ? "API Key 已加密保存。" : "系统钥匙串不可用，Key 未保存（将继续使用环境变量）。",
+    });
+    setView((current) => current ? { ...current, hasApiKey: result.stored || current.hasApiKey } : current);
+  });
+
+  const pickDirectory = () => runAction("directory", "选择交付目录", async () => {
+    const originalDir = draftRef.current?.workspaceDir;
+    const directory = await window.oab.settings.pickDirectory();
+    if (directory && draftRef.current?.workspaceDir === originalDir) updateDraft({ workspaceDir: directory }, true);
+  });
+
+  const clearBrowsingData = () => runAction("privacy", "清除浏览数据", async () => {
+    await window.oab.settings.clearBrowsingData();
+    setConfirmClear(false);
+    setNotice({ scope: "privacy", tone: "success", text: "浏览数据已清除，网站登录状态已移除。" });
+    requestAnimationFrame(() => clearTriggerRef.current?.focus({ preventScroll: true }));
+  });
+
+  const searchItems = useMemo(() => [
+    ...SEARCH_ITEMS,
+    ...SHORTCUTS.map(([keys, title], index): SearchItem => ({
+      target: `settings-shortcut-${index}`,
+      section: "shortcuts",
+      title,
+      detail: keys,
+      keywords: `${keys} 快捷键 keyboard shortcut`,
+    })),
+  ], []);
+  const normalizedQuery = query.trim().toLocaleLowerCase();
+  const results = normalizedQuery ? searchItems.filter((item) =>
+    (item.target !== "settings-base-url" || draft?.provider.id !== "deepseek") &&
+    `${item.title} ${item.detail} ${item.keywords}`.toLocaleLowerCase().includes(normalizedQuery),
+  ).slice(0, 8) : [];
+
+  const selectSection = (next: Section) => {
+    setSection(next);
+    setQuery("");
+    setHighlight("");
+  };
+
+  const goToSetting = (item: SearchItem) => {
+    setSection(item.section);
+    setQuery("");
+    setHighlight(item.target);
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      const target = document.getElementById(item.target);
+      target?.scrollIntoView({ block: "center" });
+      target?.focus({ preventScroll: true });
+    }));
+  };
+
+  const onSearchKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (event.key === "ArrowDown" && results.length) {
+      event.preventDefault();
+      setActiveResult((current) => (current + 1) % results.length);
+    } else if (event.key === "ArrowUp" && results.length) {
+      event.preventDefault();
+      setActiveResult((current) => (current - 1 + results.length) % results.length);
+    } else if (event.key === "Enter" && results[activeResult] && !event.nativeEvent.isComposing) {
+      event.preventDefault();
+      goToSetting(results[activeResult]);
     }
   };
 
-  const save = () => runAction("保存设置", async () => {
-    await window.oab.settings.save({
-      provider: providerId === "deepseek" ? { id: "deepseek", name: "DeepSeek", model } : { id: "custom", name: "Custom (OpenAI compatible)", baseUrl, api: "openai-completions", model },
-      defaultMode,
-      workspaceDir,
-      blockedSites: blocked.split("\n").map((s) => s.trim()).filter(Boolean),
-      warnBeforeQuit: warnQuit,
-      searchEngine,
-      alwaysShowFullUrls: fullUrls,
-      tabLayout,
-    });
-    setStatus("设置已保存");
-  });
+  const onSurfaceKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (confirmClear) {
+      setConfirmClear(false);
+      clearTriggerRef.current?.focus({ preventScroll: true });
+    } else if (query && (event.target as HTMLElement).closest(".settings-search")) {
+      setQuery("");
+      searchRef.current?.focus({ preventScroll: true });
+    } else {
+      void requestClose();
+    }
+  };
 
-  const saveKey = () => runAction("保存 Key", async () => {
-    const submittedKey = key;
-    const result = await window.oab.settings.setApiKey(submittedKey.trim());
-    if (result.stored) setKey((current) => current === submittedKey ? "" : current);
-    setStatus(result.stored ? "Key 已加密保存" : "系统钥匙串不可用，Key 未保存（将继续使用环境变量）");
-    setView((v) => (v ? { ...v, hasApiKey: result.stored } : v));
-  });
-
-  const pickDirectory = () => runAction("选择交付目录", async () => {
-    const originalDir = workspaceDir;
-    const dir = await window.oab.settings.pickDirectory();
-    if (dir) setWorkspaceDir((current) => current === originalDir ? dir : current);
-  });
-
-  const clearBrowsingData = () => runAction("清除浏览数据", async () => {
-    await window.oab.settings.clearBrowsingData();
-    setStatus("已清除浏览数据");
-  });
+  const currentSection = SECTIONS.find((item) => item.id === section) ?? SECTIONS[0]!;
+  const saveText = closePending ? "正在保存并关闭…" : saveState === "saving" ? "正在保存…" : saveState === "dirty" ? "有未保存的更改" : saveState === "error" ? "设置未保存" : "所有更改已保存";
 
   return (
-    <div className="settings" style={{ left: railWidth }} role="dialog" aria-label="设置" tabIndex={-1}>
-      <div className="settings-head">
-        <h2>设置</h2>
-        <button className="nav" onClick={onClose} aria-label="Close settings" title="关闭设置（Esc）"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg></button>
-      </div>
-      <div className="settings-layout">
-        <nav className="settings-nav" aria-label="设置分组">
-          {SECTIONS.map((item) => (
-            <button key={item.id} className={section === item.id ? "on" : ""} aria-current={section === item.id ? "page" : undefined} onClick={() => setSection(item.id)}>
-              {item.label}
-            </button>
-          ))}
-        </nav>
-        <div className="settings-body">
-          {!view && section !== "plugins" && section !== "shortcuts" ? (
-            <div className="surface-state" role={loadError ? "alert" : "status"} aria-busy={!loadError}>
-              <p className="surface-state-title">{loadError ? "设置加载失败" : "正在加载设置…"}</p>
-              {loadError ? <><p>{loadError}</p><button className="surface-state-action" onClick={() => { setLoadError(""); setLoadAttempt((attempt) => attempt + 1); }}>重新加载设置</button></> : null}
-            </div>
-          ) : null}
-          {view && section === "ai" ? (
-            <>
-              <section>
-                <h3>模型</h3>
-                <label htmlFor="settings-provider">提供商</label>
-                <select id="settings-provider" value={providerId} onChange={(e) => setProviderId(e.target.value)}>
-                  <option value="deepseek">DeepSeek</option>
-                  <option value="custom">OpenAI 兼容（自定义）</option>
-                </select>
-                {providerId === "custom" ? (
-                  <>
-                    <label htmlFor="settings-base-url">Base URL</label>
-                    <input id="settings-base-url" spellCheck={false} value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="https://api.example.com/v1" />
-                  </>
-                ) : null}
-                <label htmlFor="settings-model">模型 ID</label>
-                <input id="settings-model" spellCheck={false} value={model} onChange={(e) => setModel(e.target.value)} placeholder={providerId === "deepseek" ? "deepseek-flash" : "model-name"} />
-                <label htmlFor="settings-api-key">
-                  API Key {view?.hasApiKey ? <span className="ok">已保存</span> : <span className="warn">未设置</span>}
-                </label>
-                <div className="row">
-                  <input id="settings-api-key" type="password" autoComplete="off" aria-describedby="settings-key-hint" value={key} onChange={(e) => setKey(e.target.value)} placeholder={view?.hasApiKey ? "••••••••（输入新 Key 以替换）" : "sk-…"} />
-                  <button onClick={() => void saveKey()} disabled={!key.trim() || !!busy}>{busy === "保存 Key" ? "正在保存 Key…" : "保存 Key"}</button>
-                </div>
-                <p id="settings-key-hint" className="hint">{!view.keyStorageAvailable ? "系统钥匙串不可用：Key 无法加密保存，将回退到环境变量。" : "输入 Key 后可保存；留空不会替换已有 Key。"}</p>
-              </section>
-              <section>
-                <h3>Agent</h3>
-                <label htmlFor="settings-default-mode">默认模式</label>
-                <select id="settings-default-mode" value={defaultMode} onChange={(e) => setDefaultMode(e.target.value as AgentMode)}>
-                  <option value="chat">对话（只读）</option>
-                  <option value="local">本机（无约束）</option>
-                </select>
-                <label htmlFor="settings-workspace">交付目录</label>
-                <div className="row">
-                  <input id="settings-workspace" value={workspaceDir} onChange={(e) => setWorkspaceDir(e.target.value)} />
-                  <button onClick={() => void pickDirectory()} disabled={!!busy}>{busy === "选择交付目录" ? "正在选择…" : "选择目录…"}</button>
-                </div>
-              </section>
-            </>
-          ) : null}
-
-          {view && section === "appearance" ? (
-            <section>
-              <h3>外观与行为</h3>
-              <label htmlFor="settings-theme">主题</label>
-              <select id="settings-theme" aria-describedby="settings-theme-hint" value={pendingTheme ?? view.theme} onChange={(e) => void changeTheme(e.target.value as ThemePreference)}>
-                <option value="system">跟随系统</option>
-                <option value="light">浅色</option>
-                <option value="dark">深色</option>
-              </select>
-              <p id="settings-theme-hint" className="hint">选择后立即生效，无需点击保存。</p>
-              <div className="hint" role="status">{themeStatus}</div>
-              <label htmlFor="settings-tab-layout">标签页布局</label>
-              <select id="settings-tab-layout" value={tabLayout} onChange={(e) => setTabLayout(e.target.value as TabLayout)}>
-                <option value="horizontal">水平（Chrome / Tabbit 形态，默认）</option>
-                <option value="vertical">垂直（左侧图标栏，⌘⇧L 折叠）</option>
-              </select>
-              <label htmlFor="settings-search-engine">默认搜索引擎</label>
-              <select id="settings-search-engine" value={searchEngine} onChange={(e) => setSearchEngine(e.target.value as SearchEngine)}>
-                <option value="google">Google</option>
-                <option value="duckduckgo">DuckDuckGo</option>
-                <option value="bing">Bing</option>
-              </select>
-              <label className="checkbox-row">
-                <input type="checkbox" checked={fullUrls} onChange={(e) => setFullUrls(e.target.checked)} />
-                地址栏始终显示完整 URL（与「显示」菜单同一开关）
-              </label>
-              <label className="checkbox-row">
-                <input type="checkbox" checked={warnQuit} onChange={(e) => setWarnQuit(e.target.checked)} />
-                退出前确认（⌘Q）
-              </label>
-              <p className="hint">与 Chrome 的「按住 ⌘Q 确认」不同，这里弹确认框（菜单栏同一开关）。</p>
-            </section>
-          ) : null}
-
-          {view && section === "privacy" ? (
-            <>
-              <section>
-                <h3>AI 不可访问的网站</h3>
-                <p id="settings-blocked-hint" className="hint">每行一个域名（含子域名）。名单里的网站在对话和本机模式下都不会被 Agent 打开或读取。</p>
-                <textarea aria-label="AI 不可访问的网站" aria-describedby="settings-blocked-hint" value={blocked} onChange={(e) => setBlocked(e.target.value)} rows={5} placeholder={"bank.example.com\ninternal.example.com"} />
-              </section>
-              <section>
-                <h3>浏览数据</h3>
-                <p className="hint">主会话会像普通浏览器一样保留登录状态。清除后所有网站退出登录，任务历史与浏览历史记录保留。</p>
-                <button onClick={() => void clearBrowsingData()} disabled={!!busy}>{busy === "清除浏览数据" ? "正在清除…" : "清除浏览数据"}</button>
-              </section>
-            </>
-          ) : null}
-
-          {section === "plugins" && <>
-            {productPluginOptions.length > 0 && <section>
-              <h3>内置可选插件</h3>
-              {productPluginOptions.map(({ id, label, description, enabled, toggle }) => (
-                <div className="plugin-settings-entry" key={id}>
-                  <label><input type="checkbox" checked={enabled} onChange={toggle} /> {label}</label>
-                  <p className="hint">{description}（仅当前窗口）</p>
-                </div>
-              ))}
-            </section>}
-            <PluginSettings />
-          </>}
-
-          {section === "shortcuts" ? (
-            <section>
-              <h3>快捷键</h3>
-              <table className="shortcut-table" aria-label="浏览器快捷键参考">
-                <tbody>
-                  {SHORTCUTS.map(([keys, description]) => (
-                    <tr key={keys}>
-                      <td>{keys}</td>
-                      <td>{description}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </section>
-          ) : null}
+    <div className="settings" style={{ left: railWidth }} role="dialog" aria-labelledby="settings-title" tabIndex={-1} onKeyDown={onSurfaceKeyDown}>
+      <header className="settings-head">
+        <h2 id="settings-title">设置</h2>
+        <div className="settings-head-actions">
+          <span className={`settings-save-state ${saveState}`} role="status" aria-live="polite">{saveText}</span>
+          <button className="nav settings-close" onClick={() => void requestClose()} aria-disabled={closePending} aria-label="Close settings" title="关闭设置（Esc）">
+            <SettingsIcon name="close" />
+          </button>
         </div>
+      </header>
+      <div className="settings-layout">
+        <aside className="settings-sidebar">
+          <div className="settings-search">
+            <div className="settings-search-field">
+              <SettingsIcon name="search" />
+              <input
+                ref={searchRef}
+                type="text"
+                value={query}
+                placeholder="搜索设置"
+                aria-label="搜索设置"
+                role="combobox"
+                aria-autocomplete="list"
+                aria-expanded={Boolean(query)}
+                aria-controls="settings-search-results"
+                aria-activedescendant={query && results[activeResult] ? `settings-result-${activeResult}` : undefined}
+                onChange={(event) => { setQuery(event.target.value); setActiveResult(0); }}
+                onKeyDown={onSearchKeyDown}
+              />
+              {query ? <button className="settings-search-clear" aria-label="清除设置搜索" onClick={() => { setQuery(""); searchRef.current?.focus(); }}><SettingsIcon name="close" /></button> : null}
+            </div>
+            {query ? (
+              <div className="settings-search-results" id="settings-search-results" role="listbox" aria-label="设置搜索结果">
+                {results.length ? results.map((item, index) => (
+                  <button
+                    id={`settings-result-${index}`}
+                    key={`${item.section}-${item.target}`}
+                    role="option"
+                    aria-selected={activeResult === index}
+                    className={activeResult === index ? "active" : ""}
+                    onMouseEnter={() => setActiveResult(index)}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => goToSetting(item)}
+                  >
+                    <strong>{item.title}</strong>
+                    <span>{SECTIONS.find((entry) => entry.id === item.section)?.label} · {item.detail}</span>
+                  </button>
+                )) : <p className="settings-search-empty">未找到与“{query}”匹配的设置</p>}
+              </div>
+            ) : null}
+          </div>
+          <nav className="settings-nav" aria-label="设置分组">
+            {SECTIONS.map((item) => (
+              <button key={item.id} className={section === item.id ? "on" : ""} aria-current={section === item.id ? "page" : undefined} onClick={() => selectSection(item.id)}>
+                <SettingsIcon name={item.icon} />
+                <span>{item.label}</span>
+              </button>
+            ))}
+          </nav>
+        </aside>
+        <main className="settings-body" ref={bodyRef} tabIndex={-1}>
+          <div className="settings-content" key={section}>
+            <header className="settings-page-heading">
+              <h3>{currentSection.label}</h3>
+              <p>{currentSection.description}</p>
+            </header>
+
+            {saveState === "error" ? (
+              <div className="settings-save-error" role="alert">
+                <span>{saveError}</span>
+                <button className="settings-button" onClick={() => void persist(true)}>重试保存</button>
+              </div>
+            ) : null}
+
+            {!view && section !== "plugins" && section !== "shortcuts" ? (
+              <div className="surface-state" role={loadError ? "alert" : "status"} aria-busy={!loadError}>
+                <p className="surface-state-title">{loadError ? "设置加载失败" : "正在加载设置…"}</p>
+                {loadError ? <><p>{loadError}</p><button className="surface-state-action" onClick={() => { setLoadError(""); setLoadAttempt((attempt) => attempt + 1); }}>重新加载设置</button></> : null}
+              </div>
+            ) : null}
+
+            {view && draft && section === "ai" ? (
+              <>
+                <section className="settings-group" aria-labelledby="settings-model-group">
+                  <div className="settings-group-heading"><h4 id="settings-model-group">模型与 API</h4><p>模型请求直接从本机发往所选提供商，不经过项目服务器。</p></div>
+                  <SettingRow id="settings-provider" title="提供商" description="选择 DeepSeek，或接入 OpenAI 兼容接口。">
+                    <select id="settings-provider" aria-describedby="settings-provider-description" value={draft.provider.id === "deepseek" ? "deepseek" : "custom"} onChange={(event) => {
+                      const providerId = event.target.value;
+                      updateDraft({ provider: providerId === "deepseek"
+                        ? { id: "deepseek", name: "DeepSeek", model: draft.provider.model }
+                        : { id: "custom", name: "Custom (OpenAI compatible)", baseUrl: "", api: "openai-completions", model: draft.provider.model } });
+                    }} onBlur={() => void persist()}>
+                      <option value="deepseek">DeepSeek</option>
+                      <option value="custom">OpenAI 兼容（自定义）</option>
+                    </select>
+                  </SettingRow>
+                  {draft.provider.id !== "deepseek" ? (
+                    <SettingRow id="settings-base-url" title="Base URL" description="填写兼容接口的根地址，例如 https://api.example.com/v1。">
+                      <input id="settings-base-url" aria-describedby="settings-base-url-description" type="url" inputMode="url" autoCapitalize="off" autoCorrect="off" spellCheck={false} value={draft.provider.baseUrl ?? ""} onChange={(event) => updateDraft({ provider: { ...draft.provider, baseUrl: event.target.value } })} onBlur={() => void persist()} onKeyDown={commitOnEnter} placeholder="https://api.example.com/v1" />
+                    </SettingRow>
+                  ) : null}
+                  <SettingRow id="settings-model" title="模型 ID" description="模型名称需与提供商控制台中的标识完全一致。">
+                    <input id="settings-model" aria-describedby="settings-model-description" autoComplete="off" autoCapitalize="off" autoCorrect="off" spellCheck={false} value={draft.provider.model} onChange={(event) => updateDraft({ provider: { ...draft.provider, model: event.target.value } })} onBlur={() => void persist()} onKeyDown={commitOnEnter} placeholder={draft.provider.id === "deepseek" ? "deepseek-flash" : "model-name"} />
+                  </SettingRow>
+                  <SettingRow
+                    id="settings-api-key"
+                    title="API Key"
+                    badge={<span className={`settings-badge ${view.hasApiKey ? "ok" : "warn"}`}>{view.hasApiKey ? "已设置" : "未设置"}</span>}
+                    description={view.keyStorageAvailable ? "Key 由系统钥匙串加密保存。输入新 Key 会替换已有 Key，留空不会修改。" : "系统钥匙串不可用：Key 无法加密保存，将回退到环境变量。"}
+                    stacked
+                  >
+                    <div className="settings-key-editor">
+                      <div className="settings-secret-field">
+                        <input
+                          id="settings-api-key"
+                          aria-describedby="settings-api-key-description"
+                          type={keyVisible ? "text" : "password"}
+                          autoComplete="off"
+                          value={key}
+                          onChange={(event) => setKey(event.target.value)}
+                          onKeyDown={(event) => {
+                            if (event.key === "Enter" && key.trim() && !busy && !event.nativeEvent.isComposing) {
+                              event.preventDefault();
+                              void saveKey();
+                            }
+                          }}
+                          placeholder={view.hasApiKey ? "输入新 Key 以替换" : "sk-…"}
+                        />
+                        <button className="settings-icon-button" aria-label={keyVisible ? "隐藏 API Key" : "显示 API Key"} aria-pressed={keyVisible} title={keyVisible ? "隐藏 Key" : "显示 Key"} onClick={() => setKeyVisible((visible) => !visible)}>
+                          <SettingsIcon name={keyVisible ? "eye-off" : "eye"} />
+                        </button>
+                      </div>
+                      <button className="settings-button primary" onClick={() => void saveKey()} disabled={!key.trim() || !!busy}>{busy === "保存 Key" ? "正在保存…" : "保存 Key"}</button>
+                    </div>
+                    <NoticeText notice={notice} scope="key" />
+                  </SettingRow>
+                </section>
+
+                <section className="settings-group" aria-labelledby="settings-agent-group">
+                  <div className="settings-group-heading"><h4 id="settings-agent-group">Agent</h4><p>这些默认值用于新任务，不会改变正在运行的任务。</p></div>
+                  <SettingRow id="settings-default-mode" title="默认模式" description="对话模式只读；本机模式仍保留登录、支付和破坏性操作等终点动作限制。">
+                    <select id="settings-default-mode" aria-describedby="settings-default-mode-description" value={draft.defaultMode} onChange={(event) => updateDraft({ defaultMode: event.target.value as AgentMode }, true)}>
+                      <option value="chat">对话（只读）</option>
+                      <option value="local">本机</option>
+                    </select>
+                  </SettingRow>
+                  <SettingRow id="settings-workspace" title="交付目录" description="Agent 生成的文件保存在这里。任务发起时，此目录路径会作为工作目录信息提供给所选模型。" stacked>
+                    <div className="settings-directory-editor">
+                      <input id="settings-workspace" aria-describedby="settings-workspace-description" value={draft.workspaceDir} spellCheck={false} onChange={(event) => updateDraft({ workspaceDir: event.target.value })} onBlur={() => void persist()} onKeyDown={commitOnEnter} />
+                      <button className="settings-button" onClick={() => void pickDirectory()} disabled={!!busy}>{busy === "选择交付目录" ? "正在选择…" : "选择目录…"}</button>
+                    </div>
+                    <NoticeText notice={notice} scope="directory" />
+                  </SettingRow>
+                </section>
+              </>
+            ) : null}
+
+            {view && draft && section === "appearance" ? (
+              <>
+                <section className="settings-group" aria-labelledby="settings-appearance-group">
+                  <div className="settings-group-heading"><h4 id="settings-appearance-group">外观</h4></div>
+                  <SettingRow id="settings-theme" title="主题" description="主题选择会立即生效，并保存到本机。">
+                    <select id="settings-theme" aria-describedby="settings-theme-description" value={pendingTheme ?? view.theme} onChange={(event) => void changeTheme(event.target.value as ThemePreference)}>
+                      <option value="system">跟随系统</option>
+                      <option value="light">浅色</option>
+                      <option value="dark">深色</option>
+                    </select>
+                  </SettingRow>
+                  <p className="settings-inline-status" id="settings-theme-status" role="status">{themeStatus}</p>
+                </section>
+                <section className="settings-group" aria-labelledby="settings-browser-group">
+                  <div className="settings-group-heading"><h4 id="settings-browser-group">浏览器</h4></div>
+                  <SettingRow id="settings-tab-layout" title="标签页布局" description="垂直布局下可按 ⌘⇧L 折叠为图标栏。">
+                    <select id="settings-tab-layout" aria-describedby="settings-tab-layout-description" value={draft.tabLayout} onChange={(event) => updateDraft({ tabLayout: event.target.value as TabLayout }, true)}>
+                      <option value="horizontal">水平标签栏</option>
+                      <option value="vertical">垂直标签栏</option>
+                    </select>
+                  </SettingRow>
+                  <SettingRow id="settings-search-engine" title="默认搜索引擎" description="用于地址栏输入和新标签页的搜索。">
+                    <select id="settings-search-engine" aria-describedby="settings-search-engine-description" value={draft.searchEngine} onChange={(event) => updateDraft({ searchEngine: event.target.value as SearchEngine }, true)}>
+                      <option value="google">Google</option>
+                      <option value="duckduckgo">DuckDuckGo</option>
+                      <option value="bing">Bing</option>
+                    </select>
+                  </SettingRow>
+                  <SettingRow id="settings-full-urls" title="始终显示完整 URL" description="在地址栏中显示协议等完整网址，与「显示」菜单同步。">
+                    <SettingToggle id="settings-full-urls" checked={draft.alwaysShowFullUrls} onChange={(alwaysShowFullUrls) => updateDraft({ alwaysShowFullUrls }, true)} />
+                  </SettingRow>
+                  <SettingRow id="settings-warn-quit" title="退出前确认" description="按 ⌘Q 时显示确认框，与「显示」菜单中的选项同步。">
+                    <SettingToggle id="settings-warn-quit" checked={draft.warnBeforeQuit} onChange={(warnBeforeQuit) => updateDraft({ warnBeforeQuit }, true)} />
+                  </SettingRow>
+                </section>
+              </>
+            ) : null}
+
+            {view && draft && section === "privacy" ? (
+              <>
+                <section className="settings-group" aria-labelledby="settings-privacy-ai-group">
+                  <div className="settings-group-heading"><h4 id="settings-privacy-ai-group">AI 不可访问的网站</h4><p>名单在对话和本机模式下都会生效。</p></div>
+                  <SettingRow id="settings-blocked-sites" title="域名名单" description="每行一个域名，包含其子域名。Agent 不会打开或读取这些网站。" stacked>
+                    <textarea id="settings-blocked-sites" className="settings-textarea" aria-describedby="settings-blocked-sites-description" value={blockedText} onChange={(event) => {
+                      const text = event.target.value;
+                      setBlockedText(text);
+                      updateDraft({ blockedSites: text.split("\n").map((site) => site.trim()).filter(Boolean) });
+                    }} onBlur={() => void persist()} rows={5} placeholder={"bank.example.com\ninternal.example.com"} />
+                  </SettingRow>
+                </section>
+                <section className="settings-group" aria-labelledby="settings-data-group">
+                  <div className="settings-group-heading"><h4 id="settings-data-group">浏览数据</h4></div>
+                  <SettingRow id="settings-clear-data" title="清除浏览数据" description="清除 Cookie、网站存储和缓存，所有网站将退出登录。任务历史与浏览历史会保留。">
+                    <button ref={clearTriggerRef} id="settings-clear-data" aria-describedby="settings-clear-data-description" className="settings-button danger" onClick={() => setConfirmClear(true)} disabled={!!busy}>{busy === "清除浏览数据" ? "正在清除…" : "清除浏览数据"}</button>
+                  </SettingRow>
+                  {confirmClear ? (
+                    <div className="settings-confirm" role="group" aria-labelledby="settings-clear-confirm-title">
+                      <p id="settings-clear-confirm-title"><strong>确定清除浏览数据？</strong><br />此操作无法撤销，所有网站都会退出登录。</p>
+                      <div className="settings-confirm-actions">
+                        <button ref={cancelClearRef} className="settings-button" onClick={() => { setConfirmClear(false); clearTriggerRef.current?.focus({ preventScroll: true }); }}>取消</button>
+                        <button className="settings-button danger-filled" onClick={() => void clearBrowsingData()} disabled={!!busy}>{busy === "清除浏览数据" ? "正在清除…" : "确认清除"}</button>
+                      </div>
+                    </div>
+                  ) : null}
+                  <NoticeText notice={notice} scope="privacy" />
+                </section>
+              </>
+            ) : null}
+
+            {section === "plugins" ? (
+              <div className="settings-plugin-list" id="settings-plugins" tabIndex={-1}>
+                <ChromeExtensionSettings onOpenStore={() => void requestClose()} />
+                {productPluginOptions.length > 0 ? (
+                  <section className="settings-group" aria-labelledby="settings-plugins-heading">
+                    <div className="settings-group-heading"><h4 id="settings-plugins-heading">内置可选插件</h4><p>开关仅影响当前窗口，不改变标签和任务数据。</p></div>
+                    {productPluginOptions.map(({ id, label, description, enabled, toggle }) => (
+                      <SettingRow key={id} id={`settings-plugin-${id}`} title={label} description={description}>
+                        <SettingToggle id={`settings-plugin-${id}`} checked={enabled} onChange={toggle} />
+                      </SettingRow>
+                    ))}
+                  </section>
+                ) : null}
+                <PluginSettings />
+              </div>
+            ) : null}
+
+            {section === "shortcuts" ? (
+              <section className="settings-group shortcuts-group" aria-labelledby="settings-shortcuts-group">
+                <div className="settings-group-heading"><h4 id="settings-shortcuts-group">键盘快捷键</h4><p>使用设置搜索可按操作名称快速定位。</p></div>
+                <table className="shortcut-table" aria-label="浏览器快捷键参考">
+                  <tbody>
+                    {SHORTCUTS.map(([keys, description], index) => (
+                      <tr key={keys} id={`settings-shortcut-${index}`} tabIndex={-1}>
+                        <th scope="row">{description}</th>
+                        <td><kbd>{keys}</kbd></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </section>
+            ) : null}
+          </div>
+        </main>
       </div>
-      {section !== "plugins" && <div className="settings-foot">
-        <span className="status-text" role="status" aria-live="polite">{busy ? `${busy}…` : status}</span>
-        <button className="send" onClick={() => void save()} disabled={!view || !!busy}>{busy === "保存设置" ? "正在保存…" : "保存"}</button>
-      </div>}
     </div>
   );
 }

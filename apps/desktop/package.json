@@ -18,6 +18,8 @@
     "verify:agent": "electron verify/main.cjs --agent",
     "verify:ui": "electron verify/shell-ui.cjs",
     "verify:plugins": "electron verify/plugins.cjs",
+    "verify:extensions": "node verify/extensions.cjs",
+    "verify:extensions:store": "node verify/store-extensions.cjs",
     "vendor": "node verify/vendor.mjs"
   },
   "dependencies": {
@@ -26,6 +28,8 @@
     "@oab/plugin-tab-groups": "workspace:^",
     "@oab/plugin-top-tabs": "workspace:^",
     "@oab/plugin-vertical-tabs": "workspace:^",
+    "electron-chrome-extensions": "4.10.0",
+    "electron-chrome-web-store": "0.13.0",
     "quickjs-wasi": "3.6.2",
     "react": "19.3.1",
     "react-dom": "19.3.1",

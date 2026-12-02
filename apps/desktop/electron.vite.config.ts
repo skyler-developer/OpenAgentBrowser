@@ -12,10 +12,15 @@ export default defineConfig({
     },
   },
   // The preload runs sandboxed, so it must stay CommonJS even though the package is ESM.
+  // Browser-action support must be bundled: sandboxed preloads cannot require arbitrary packages
+  // from node_modules at runtime.
   preload: {
-    plugins: [externalizeDepsPlugin()],
     build: {
-      rollupOptions: { output: { format: "cjs", entryFileNames: "[name].js" } },
+      externalizeDeps: false,
+      rollupOptions: {
+        input: { index: "src/preload/index.ts", "extension-compat": "src/preload/extension-compat.ts" },
+        output: { format: "cjs", entryFileNames: "[name].js" },
+      },
     },
   },
   renderer: {

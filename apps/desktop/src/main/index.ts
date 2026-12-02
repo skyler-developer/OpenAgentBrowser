@@ -1,7 +1,7 @@
 // Shell main process. Each window owns its tabs and one agent process; settings and task history are
 // global. Remote debugging is turned on for loopback only so the agent processes can drive tabs over CDP.
 
-import { BrowserWindow, Menu, WebContentsView, app, clipboard, dialog, ipcMain, nativeTheme, safeStorage, session, shell } from "electron";
+import { BrowserWindow, Menu, MenuItem, WebContentsView, app, clipboard, dialog, ipcMain, nativeTheme, safeStorage, session, shell, type WebContents } from "electron";
 import http from "node:http";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
@@ -23,6 +23,7 @@ import {
 import { AgentProcess } from "./agent";
 import { ENGINE_LABEL, engineSearchUrl, resolveInput } from "./address";
 import { BookmarkStore } from "./bookmarks";
+import { ChromeExtensionHost } from "./chrome-extensions";
 import { DownloadManager } from "./downloads";
 import { HistoryStore } from "./history-store";
 import { SettingsStore, isThemePreference, loadDevEnv, type AppSettings } from "./settings";
@@ -80,6 +81,8 @@ export class ShellApp {
   private readonly downloads = new DownloadManager();
   private readonly zoom: ZoomStore;
   private readonly plugins: PluginHost;
+  private chromeExtensions: ChromeExtensionHost | null = null;
+  private chromeExtensionsReady: Promise<void> | null = null;
   private settings!: AppSettings;
   private pageHidden = false;
   /** Prevents the quit dialog from re-triggering once the user already confirmed. */
@@ -134,8 +137,6 @@ export class ShellApp {
     await NetworkLog.purge(this.userData);
     await this.plugins.load();
     app.once("will-quit", () => this.plugins.dispose());
-    this.registerIpc();
-    this.rebuildMenu();
     this.registerQuitGuard();
     // Downloads and permission prompts are per-session (main profile plus every temporary window).
     app.on("session-created", (created) => this.attachSession(created));
@@ -145,6 +146,42 @@ export class ShellApp {
     this.bookmarks.onChange(() => {
       for (const shell of this.shells.values()) shell.win.webContents.send(IPC.BOOKMARKS_CHANGED, this.bookmarks.list());
     });
+    const browserSession = session.fromPartition(MAIN_PARTITION);
+    this.attachSession(browserSession);
+    this.chromeExtensions = new ChromeExtensionHost({
+      userData: this.userData,
+      partition: MAIN_PARTITION,
+      onChanged: () => this.publishChromeExtensions(),
+      promptOwner: (contents) => {
+        const candidates = [...this.shells.values()].filter((candidate) => !candidate.temporary && !candidate.win.isDestroyed());
+        if (contents) return candidates.find((candidate) => candidate.tabs.findByWebContentsId(contents.id))?.win;
+        return (candidates.find((candidate) => candidate.win.isFocused()) ?? candidates[0])?.win;
+      },
+      createTab: (details) => this.extensionCreateTab(details),
+      selectTab: (tab, window) => this.extensionSelectTab(tab, window),
+      removeTab: (tab, window) => this.extensionRemoveTab(tab, window),
+      createWindow: async (details) => {
+        if (details.incognito) throw new Error("扩展不能在临时窗口中创建标签");
+        const urls = details.url ? Array.isArray(details.url) ? details.url : [details.url] : undefined;
+        return (await this.openWindow({ partition: MAIN_PARTITION, initialUrls: urls })).win;
+      },
+      removeWindow: (window) => {
+        for (const shellRecord of this.shells.values()) if (shellRecord.win === window) shellRecord.win.close();
+      },
+      assignTabDetails: (details, contents) => {
+        const shellRecord = [...this.shells.values()].find((candidate) => candidate.tabs.findByWebContentsId(contents.id));
+        const id = shellRecord?.tabs.findByWebContentsId(contents.id);
+        if (!shellRecord || !id) return;
+        details.index = shellRecord.tabs.indexOf(id);
+        details.pinned = Boolean(shellRecord.tabs.tab(id)?.pinned);
+        details.incognito = shellRecord.temporary;
+      },
+    });
+    // A restored extension can request windows.create before the default window exists.
+    this.registerIpc();
+    this.chromeExtensionsReady = this.chromeExtensions.start();
+    await this.chromeExtensionsReady;
+    this.rebuildMenu();
     await this.openWindow({ partition: MAIN_PARTITION });
   }
 
@@ -243,6 +280,7 @@ export class ShellApp {
       showBookmarksBar: this.settings.showBookmarksBar,
       panelVisible: shell.panelVisible,
       panelWidth: this.settings.panelWidth,
+      chromeExtensionsAvailable: !shell.temporary,
     };
   }
 
@@ -251,9 +289,10 @@ export class ShellApp {
     return this.settings.showBookmarksBar ? 32 : 0;
   }
 
-  private async openWindow(options: { partition: string }): Promise<Shell> {
+  private async openWindow(options: { partition: string; initialUrls?: string[] }): Promise<Shell> {
     // The main partition's session may exist before start() registered session-created; attach here too.
     this.attachSession(session.fromPartition(options.partition));
+    const temporary = !options.partition.startsWith("persist:");
     const win = new BrowserWindow({
       width: 1400,
       height: 900,
@@ -265,9 +304,11 @@ export class ShellApp {
         ? { titleBarStyle: "hiddenInset" as const, trafficLightPosition: { x: 12, y: 14 }, vibrancy: "sidebar" as const }
         : { autoHideMenuBar: true }),
       backgroundColor: shellBackgroundColor(),
-      webPreferences: { preload: join(import.meta.dirname, "../preload/index.js"), sandbox: true },
+      webPreferences: {
+        preload: join(import.meta.dirname, "../preload/index.js"), sandbox: true,
+        additionalArguments: temporary ? [] : ["--oab-extension-actions"],
+      },
     });
-    const temporary = !options.partition.startsWith("persist:");
     win.setTitle(temporary ? `${APP_NAME} — 临时窗口` : APP_NAME);
     const shellRecord: Shell = { win, tabs: null as unknown as TabManager, agent: null as unknown as AgentProcess, railCollapsed: false, panelVisible: true, temporary };
     const networkLog = new NetworkLog(join(this.userData, "network", `w-${++this.windowSeq}`));
@@ -287,6 +328,9 @@ export class ShellApp {
         if (!closing) win.close();
       },
       onNewTab: (id) => win.webContents.send(IPC.TABS_NEW_TAB, id),
+      onExtensionTabCreated: (contents) => this.chromeExtensions?.addTab(contents, win),
+      onExtensionTabActivated: (contents) => this.chromeExtensions?.selectTab(contents),
+      newTabOverride: () => temporary ? null : this.chromeExtensions?.newTabOverride() ?? null,
     });
     shellRecord.tabs = tabs;
     win.on("resize", () => {
@@ -349,7 +393,10 @@ export class ShellApp {
     const rendererUrl = process.env.ELECTRON_RENDERER_URL;
     if (rendererUrl) await win.loadURL(rendererUrl);
     else await win.loadFile(join(import.meta.dirname, "../renderer/index.html"));
-    await tabs.create(HOME_URL);
+    const initialUrls = options.initialUrls?.length ? options.initialUrls : [HOME_URL];
+    for (let index = 0; index < initialUrls.length; index++) {
+      await tabs.create(initialUrls[index] ?? HOME_URL, { activate: index === initialUrls.length - 1 });
+    }
     if (this.pageHidden) tabs.setHidden(true);
     return shellRecord;
   }
@@ -461,6 +508,61 @@ export class ShellApp {
     void this.runPlugin(shell, { pluginId: action.pluginId, command: action.command }, target).then((result) => {
       if (!result.ok && !shell.win.isDestroyed()) shell.win.webContents.send(IPC.PLUGINS_ERROR, result.error);
     });
+  }
+
+  private extensionHost(): ChromeExtensionHost {
+    if (!this.chromeExtensions) throw new Error("扩展宿主尚未就绪");
+    return this.chromeExtensions;
+  }
+
+  private async readyExtensionHost(): Promise<ChromeExtensionHost> {
+    await this.chromeExtensionsReady;
+    return this.extensionHost();
+  }
+
+  private publishChromeExtensions(): void {
+    for (const shellRecord of this.shells.values()) {
+      if (shellRecord.temporary || shellRecord.win.isDestroyed()) continue;
+      void this.extensionHost().view(true).then((view) => {
+        if (!shellRecord.win.isDestroyed()) shellRecord.win.webContents.send(IPC.CHROME_EXTENSIONS_CHANGED, view);
+      }).catch(() => undefined);
+    }
+  }
+
+  private extensionOwner(contents: WebContents, window: BrowserWindow): Shell | undefined {
+    if (contents.isDestroyed()) return undefined;
+    return [...this.shells.values()].find((candidate) =>
+      !candidate.temporary && candidate.win === window && candidate.tabs.findByWebContentsId(contents.id));
+  }
+
+  private async extensionCreateTab(details: chrome.tabs.CreateProperties): Promise<[WebContents, BrowserWindow]> {
+    const requested = typeof details.windowId === "number" && details.windowId >= 0
+      ? [...this.shells.values()].find((candidate) => candidate.win.id === details.windowId)
+      : undefined;
+    // An explicit invalid or temporary window must not silently redirect the request elsewhere.
+    if (typeof details.windowId === "number" && details.windowId >= 0 && (!requested || requested.temporary)) {
+      throw new Error("扩展请求的窗口不存在或是临时窗口");
+    }
+    const owner = requested ?? [...this.shells.values()].find((candidate) => !candidate.temporary && candidate.win.isFocused())
+        ?? [...this.shells.values()].find((candidate) => !candidate.temporary);
+    if (!owner) throw new Error("扩展只能在主窗口中创建标签");
+    const index = typeof details.index === "number" && details.index >= 0 && details.index <= owner.tabs.count() ? details.index : undefined;
+    const summary = await owner.tabs.create(details.url || HOME_URL, { atIndex: index, activate: details.active !== false });
+    const tab = owner.tabs.tab(summary.id);
+    if (!tab) throw new Error("扩展标签创建失败");
+    return [tab.view.webContents, owner.win];
+  }
+
+  private extensionSelectTab(contents: WebContents, window: BrowserWindow): void {
+    const owner = this.extensionOwner(contents, window);
+    const id = owner?.tabs.findByWebContentsId(contents.id);
+    if (id && owner) owner.tabs.activate(id);
+  }
+
+  private extensionRemoveTab(contents: WebContents, window: BrowserWindow): void {
+    const owner = this.extensionOwner(contents, window);
+    const id = owner?.tabs.findByWebContentsId(contents.id);
+    if (id && owner) owner.tabs.close(id);
   }
 
   private pluginTabMenu(shell: Shell, id: string): Electron.MenuItemConstructorOptions[] {
@@ -576,7 +678,13 @@ export class ShellApp {
       { type: "separator" },
       { label: "Print…", click: () => wc.print({}) },
     );
-    Menu.buildFromTemplate(items).popup({ window: shell.win });
+    const menu = Menu.buildFromTemplate(items);
+    const extensionItems = this.chromeExtensions?.contextMenuItems(wc, payload.raw) ?? [];
+    if (extensionItems.length) {
+      menu.append(new MenuItem({ type: "separator" }));
+      for (const item of extensionItems) menu.append(item);
+    }
+    menu.popup({ window: shell.win });
   }
 
   private async openWindowWithUrl(url: string): Promise<void> {
@@ -719,6 +827,51 @@ export class ShellApp {
       ? { ok: false, error: "临时窗口不能管理插件" } : this.plugins.setEnabled(id, enabled));
     ipcMain.handle(IPC.PLUGINS_UNINSTALL, (event, id: unknown) => pluginWindow(event).temporary
       ? { ok: false, error: "临时窗口不能管理插件" } : this.plugins.uninstall(id));
+
+    const extensionWindow = (event: Electron.IpcMainInvokeEvent): Shell => {
+      const owner = pluginWindow(event);
+      if (owner.temporary) throw new Error("临时窗口不加载或管理 Chrome 扩展");
+      return owner;
+    };
+    ipcMain.handle(IPC.CHROME_EXTENSIONS_VIEW, async (event) => {
+      const owner = pluginWindow(event);
+      return (await this.readyExtensionHost()).view(!owner.temporary);
+    });
+    ipcMain.handle(IPC.CHROME_EXTENSIONS_INSTALL, async (event) => {
+      const owner = extensionWindow(event);
+      const selected = await dialog.showOpenDialog(owner.win, {
+        title: "安装 Chrome 扩展：选择包含 manifest.json 的目录",
+        properties: ["openDirectory"],
+      });
+      const path = selected.filePaths[0];
+      if (selected.canceled || !path || owner.win.isDestroyed()) return null;
+      const host = await this.readyExtensionHost();
+      const installed = await host.installUnpacked(owner.win, path);
+      return installed ? host.view(true) : null;
+    });
+    ipcMain.handle(IPC.CHROME_EXTENSIONS_ENABLE, async (event, id: unknown, enabled: unknown) => {
+      extensionWindow(event);
+      if (typeof enabled !== "boolean") throw new Error("扩展启用状态必须是布尔值");
+      const host = await this.readyExtensionHost();
+      await host.setEnabled(id, enabled);
+      return host.view(true);
+    });
+    ipcMain.handle(IPC.CHROME_EXTENSIONS_UNINSTALL, async (event, id: unknown) => {
+      const owner = extensionWindow(event);
+      const host = await this.readyExtensionHost();
+      await host.uninstall(owner.win, id);
+      return host.view(true);
+    });
+    ipcMain.handle(IPC.CHROME_EXTENSIONS_OPTIONS, async (event, id: unknown) => {
+      const owner = extensionWindow(event);
+      const host = await this.readyExtensionHost();
+      if (!owner.win.isDestroyed()) await host.openOptions(id, owner.win.id);
+    });
+    ipcMain.handle(IPC.CHROME_EXTENSIONS_OPEN_STORE, async (event) => {
+      const owner = extensionWindow(event);
+      const view = await (await this.readyExtensionHost()).view(true);
+      if (!owner.win.isDestroyed()) await owner.tabs.create(view.storeUrl);
+    });
 
     ipcMain.handle(IPC.TABS_LIST, perWindow((s) => s.tabs.list()));
     ipcMain.handle(IPC.TABS_CREATE, perWindow((s, url) => s.tabs.create(typeof url === "string" && url ? url : HOME_URL)));
@@ -1054,7 +1207,9 @@ async function main(): Promise<void> {
   await app.whenReady();
   // A dev run shows the Electron binary's own icon; only the packaged .app reads build/icon.icns.
   if (!app.isPackaged && IS_MAC) {
-    app.dock?.setIcon(resolve(app.getAppPath(), "build/icon.iconset/icon_512x512@2x.png"));
+    const icon = resolve(app.getAppPath(), "build/icon.iconset/icon_512x512@2x.png");
+    // Standalone Electron verification imports the built shell from verify/, not the app root.
+    if (existsSync(icon)) app.dock?.setIcon(icon);
   }
   if (!existsSync(join(app.getPath("userData"), "settings.json")) && !process.env.DEEPSEEK_API_KEY) {
     console.error("[main] no API key yet; set one on the settings page");

@@ -38,6 +38,7 @@ async function main() {
     await verifyBundledTopTabs(js);
     await verifyBundledVerticalTabs(js);
     await verifyThemePreference(js, settingsFile);
+    await verifySettingsExperience(window, js, settingsFile);
     await verifyShellUi(window, js);
     await verifyThemeRestart(settingsFile);
     await verifyNewTabWindow(window, js);
@@ -47,6 +48,117 @@ async function main() {
     for (const window of BrowserWindow.getAllWindows()) window.destroy();
     await rm(profile, { recursive: true, force: true, maxRetries: 3 });
   }
+}
+
+async function verifySettingsExperience(window, js, settingsFile) {
+  const settingsButton = 'button[title="设置"]';
+  const click = (selector) => js((selector) => document.querySelector(selector)?.click(), selector);
+  const key = (key) => js((key) => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })), key);
+  const setInput = (selector, value) => js((selector, value) => {
+    const input = document.querySelector(selector);
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.focus();
+  }, selector, value);
+  const openSection = (label) => js((label) => {
+    [...document.querySelectorAll(".settings-nav button")].find((button) => button.textContent === label)?.click();
+  }, label);
+
+  window.setContentSize(1280, 800);
+  await click(settingsButton);
+  await until("redesigned settings ready", () => js(() => Boolean(document.querySelector('.settings[role="dialog"] #settings-provider'))));
+  assert.equal(await js(() => document.querySelectorAll(".settings-nav button").length), 5);
+
+  await setInput('input[aria-label="搜索设置"]', "完整 URL");
+  await until("settings search finds a cross-section result", () => js(() => document.querySelector(".settings-search-results")?.textContent.includes("显示完整 URL")));
+  await key("Enter");
+  await until("search navigates and focuses the setting", () => js(() => document.activeElement?.id === "settings-full-urls" && document.querySelector("#settings-full-urls").getAttribute("role") === "switch"));
+  await click("#settings-full-urls");
+  await until("switch preference saves immediately", async () => JSON.parse(await readFile(settingsFile, "utf8")).alwaysShowFullUrls === true &&
+    await js(() => document.querySelector(".settings-save-state")?.textContent === "所有更改已保存"));
+  await click("#settings-full-urls");
+  await until("switch preference restores immediately", async () => JSON.parse(await readFile(settingsFile, "utf8")).alwaysShowFullUrls === false &&
+    await js(() => document.querySelector(".settings-save-state")?.textContent === "所有更改已保存"));
+
+  await openSection("AI 与 Agent");
+  await setInput("#settings-model", "deepseek-chat");
+  await until("edited text is marked dirty before commit", () => js(() => document.querySelector(".settings-save-state")?.textContent === "有未保存的更改"));
+  await key("Enter");
+  await until("Enter commits model settings", async () => JSON.parse(await readFile(settingsFile, "utf8")).provider.model === "deepseek-chat" &&
+    await js(() => document.querySelector(".settings-save-state")?.textContent === "所有更改已保存"));
+  await setInput("#settings-model", "deepseek-flash");
+  await key("Enter");
+  await until("model setting restored", async () => JSON.parse(await readFile(settingsFile, "utf8")).provider.model === "deepseek-flash");
+  await setInput("#settings-model", "");
+  await click('button[aria-label="Close settings"]');
+  await until("invalid settings stay open with a recoverable error", () => js(() => Boolean(document.querySelector(".settings")) && document.querySelector(".settings-save-error")?.textContent.includes("请输入模型 ID")));
+  await setInput("#settings-model", "deepseek-flash");
+  await key("Enter");
+  await until("validation error clears after correction", () => js(() => !document.querySelector(".settings-save-error") && document.querySelector(".settings-save-state")?.textContent === "所有更改已保存"));
+
+  await openSection("隐私与安全");
+  const blockedValue = "bank.example.com\n\ninternal.example.com\n";
+  await js((value) => {
+    const input = document.querySelector("#settings-blocked-sites");
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.focus();
+  }, blockedValue);
+  await until("domain editing preserves blank lines", () => js((value) => document.querySelector("#settings-blocked-sites")?.value === value, blockedValue));
+  await js(() => {
+    const input = document.querySelector("#settings-blocked-sites");
+    input.blur();
+    input.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+  });
+  await until("domain blur saves normalized values", async () => {
+    const sites = JSON.parse(await readFile(settingsFile, "utf8")).blockedSites;
+    return sites.length === 2 && sites[0] === "bank.example.com" && sites[1] === "internal.example.com";
+  });
+  await js(() => {
+    const input = document.querySelector("#settings-blocked-sites");
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(input, "");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.blur();
+    input.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+  });
+  await until("domain list restored", async () => JSON.parse(await readFile(settingsFile, "utf8")).blockedSites.length === 0);
+  await click("#settings-clear-data");
+  await until("destructive action focuses the safe choice", () => js(() => document.querySelector(".settings-confirm") && document.activeElement?.textContent === "取消"));
+  await key("Escape");
+  await until("Escape dismisses only the inline confirmation", () => js(() => !document.querySelector(".settings-confirm") && document.activeElement?.id === "settings-clear-data" && Boolean(document.querySelector(".settings"))));
+  await click("#settings-clear-data");
+  await until("confirmation reopens", () => js(() => Boolean(document.querySelector(".settings-confirm"))));
+  await js(() => [...document.querySelectorAll(".settings-confirm button")].find((button) => button.textContent === "确认清除")?.click());
+  await until("clear data reports a durable result", () => js(() => !document.querySelector(".settings-confirm") && document.querySelector(".settings-notice.success")?.textContent.includes("浏览数据已清除")));
+
+  await openSection("AI 与 Agent");
+  for (const theme of ["light", "dark"]) {
+    nativeTheme.themeSource = theme;
+    await until(`settings ${theme} colors and content paint`, () => js((theme) => {
+      const settings = document.querySelector(".settings");
+      const content = document.querySelector(".settings-content");
+      return matchMedia(`(prefers-color-scheme: ${theme})`).matches &&
+        getComputedStyle(settings).backgroundColor === (theme === "dark" ? "rgb(31, 31, 35)" : "rgb(244, 244, 245)") &&
+        getComputedStyle(content).opacity === "1";
+    }, theme));
+    await writeFile(`/tmp/oab-settings-${theme}.png`, (await window.capturePage()).toPNG());
+    assert(await js(() => {
+      const body = document.querySelector(".settings-body");
+      const group = document.querySelector(".settings-group");
+      return body.scrollWidth <= body.clientWidth && group.getBoundingClientRect().right <= document.querySelector(".settings").getBoundingClientRect().right;
+    }), `${theme} settings has no horizontal overflow`);
+  }
+  window.setContentSize(760, 700);
+  await until("narrow settings uses compact navigation", () => js(() => {
+    const sidebar = document.querySelector(".settings-sidebar").getBoundingClientRect();
+    const body = document.querySelector(".settings-body").getBoundingClientRect();
+    return body.top >= sidebar.bottom && document.querySelector(".settings-body").scrollWidth <= document.querySelector(".settings-body").clientWidth;
+  }));
+  await writeFile("/tmp/oab-settings-narrow-dark.png", (await window.capturePage()).toPNG());
+  window.setContentSize(1180, 690);
+  await click('button[aria-label="Close settings"]');
+  await until("settings close after all edits are saved", () => js(() => !document.querySelector(".settings") && document.activeElement?.matches('button[title="设置"]')));
+  console.log("PASS: settings search, keyboard navigation, immediate switch saves, text commit, destructive confirmation, light/dark and narrow layouts");
 }
 
 async function verifyNewTabWindow(window, js) {
@@ -120,12 +232,12 @@ async function verifyThemePreference(js, settingsFile) {
     await js((selector, preference) => {
       const input = document.querySelector(selector);
       input.focus();
-      input.value = preference;
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(input, preference);
       input.dispatchEvent(new Event("change", { bubbles: true }));
     }, themeSelect, preference);
     await until(`${preference} theme saved independently`, async () =>
       nativeTheme.themeSource === preference && await js((selector) =>
-        document.activeElement?.matches(selector) && document.querySelector(".settings-body [role=status]").textContent.includes("主题已保存"), themeSelect));
+        document.activeElement?.matches(selector) && document.querySelector("#settings-theme-status")?.textContent.includes("主题已保存"), themeSelect));
     await assertScheme(preference === "system" ? systemScheme : preference);
     assert.equal(JSON.parse(await readFile(settingsFile, "utf8")).theme, preference);
   }

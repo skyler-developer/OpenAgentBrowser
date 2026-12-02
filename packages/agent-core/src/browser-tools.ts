@@ -69,8 +69,13 @@ async function resolveTarget(host: BrowserToolsHost, input: ToolInput): Promise<
   if (!tabId) throw new Error("no tab available; call list_tabs");
   const page = await host.adapter.pageFor(tabId);
   if (!page) throw new Error(`tab ${tabId} is not reachable`);
+  assertAgentPageUrl(page.url());
   let scope: Page | FrameLocator = page;
-  for (const selector of input.frame ?? []) scope = (scope as FrameLocator).frameLocator(selector);
+  for (const selector of input.frame ?? []) {
+    scope = scope.frameLocator(selector);
+    const protocol = await scope.locator(":root").evaluate((element) => element.ownerDocument.location?.protocol);
+    if (protocol === "chrome-extension:") throw new Error(EXTENSION_ISOLATION_ERROR);
+  }
   return { page, scope };
 }
 
@@ -100,9 +105,12 @@ export function createBrowserTools(host: BrowserToolsHost): ExtensionFactory {
       description: "Mirrors Playwright page.goto(url): navigates the tab and waits for load.",
       parameters: schema({ url: { type: "string", description: "Absolute URL." }, tab: TAB_PARAM }, ["url"]),
       async execute(_id, input: { url: string; tab?: string }) {
+        assertAgentPageUrl(input.url);
         const { page } = await resolveTarget(host, input);
         await page.goto(input.url, { waitUntil: "load" });
-        return text(`navigated to ${page.url()}`);
+        const url = page.url();
+        assertAgentPageUrl(url);
+        return text(`navigated to ${url}`);
       },
     });
 
@@ -114,9 +122,11 @@ export function createBrowserTools(host: BrowserToolsHost): ExtensionFactory {
       async execute(_id, input: ToolInput & { selector: string }) {
         const target = await resolveTarget(host, input);
         const link = locator(target, input.selector).first();
-        const href = await link.evaluate((element) => (element.closest("a[href]") ? element.closest("a[href]")!.getAttribute("href") : null));
+        const href = await link.evaluate((element) => element.closest<HTMLAnchorElement>("a[href]")?.href ?? null);
         if (!href) throw new Error(`${input.selector} is not inside a link; page_click_link only follows anchors`);
+        assertAgentPageUrl(href);
         await link.click();
+        assertAgentPageUrl(target.page.url());
         return text(`followed link ${href}`);
       },
     });
@@ -343,4 +353,10 @@ export function createBrowserTools(host: BrowserToolsHost): ExtensionFactory {
       },
     });
   };
+}
+
+const EXTENSION_ISOLATION_ERROR = "Chrome extension pages are isolated from Agent tools";
+
+function assertAgentPageUrl(url: string): void {
+  if (URL.parse(url)?.protocol === "chrome-extension:") throw new Error(EXTENSION_ISOLATION_ERROR);
 }

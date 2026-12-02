@@ -1,6 +1,7 @@
 import { forwardRef, useEffect, useEffectEvent, useImperativeHandle, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import type { AgentEvent, AgentMode, AgentState, ConversationDetail, TabSummary } from "../../shared/ipc";
 import { copyText, Markdown } from "./Markdown";
+import productLogo from "./assets/product-logo.png";
 
 interface Entry {
   key: number;
@@ -812,9 +813,7 @@ export const AgentPanel = forwardRef<
       </div>
       <div className="agent-composer">
         {newTabEmpty ? <div className="new-tab-mark" aria-hidden="true">
-          <svg viewBox="0 0 64 64" fill="none">
-            <path d="M10 38 22 26M25 52 39 38M30 12 44 26M46 42 54 34" />
-          </svg>
+          <img src={productLogo} alt="" width="72" height="72" />
         </div> : null}
         {showStatus ? <div className="agent-status-row"><span className="agent-status" role="status" aria-atomic="true">{statusText}</span></div> : null}
         {actionError ? <p className="agent-action-error" role="alert">{actionError}</p> : null}

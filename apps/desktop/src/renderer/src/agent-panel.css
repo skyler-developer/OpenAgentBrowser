@@ -69,9 +69,8 @@
   padding: 32px 0;
   gap: 30px;
 }
-.new-tab-mark { display: grid; place-items: center; height: 72px; color: var(--agent-accent); }
-.new-tab-mark svg { width: 64px; height: 64px; }
-.new-tab-mark path { stroke: currentColor; stroke-width: 10; stroke-linecap: round; stroke-linejoin: round; }
+.new-tab-mark { display: grid; place-items: center; height: 72px; }
+.new-tab-mark img { width: 72px; height: 72px; }
 .agent-panel.new-tab .agent-input { min-height: 164px; padding: 16px 18px 14px; border-radius: 28px; }
 .agent-panel.new-tab .agent-input textarea { flex: 1; min-height: 82px; max-height: min(260px, 32vh); font-size: 15px; line-height: 24px; }
 .agent-panel.new-tab .agent-bar { min-height: 40px; }

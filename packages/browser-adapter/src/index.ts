@@ -1,6 +1,6 @@
 // Browser access layer. The agent core only sees this module; Playwright stays behind it.
 
-import { chromium, type Browser, type FrameLocator, type Locator, type Page } from "playwright";
+import { chromium, type Browser, type CDPSession, type FrameLocator, type Locator, type Page } from "playwright";
 
 // Re-exported so the agent core can type its tools without importing Playwright itself.
 export type { FrameLocator, Locator, Page };
@@ -20,6 +20,7 @@ export interface ConnectOptions {
 
 export class BrowserAdapter {
   private readonly pagesByTargetId = new Map<string, Page>();
+  private readonly focusSessions = new Map<Page, CDPSession>();
   private tabsById = new Map<string, TabInfo>();
   private activeTabId: string | null = null;
 
@@ -27,8 +28,12 @@ export class BrowserAdapter {
 
   /** Connects to the shell over CDP and indexes every existing page by target id. */
   static async connect({ debuggingPort }: ConnectOptions): Promise<BrowserAdapter> {
-    const browser = await chromium.connectOverCDP({ endpointURL: `http://127.0.0.1:${debuggingPort}` });
+    // noDefaults: every page of the shell shares the default context, so Playwright's media emulation
+    // (prefers-color-scheme: light, reduced motion, forced colors) would otherwise restyle the shell UI
+    // and every tab as soon as the agent connects.
+    const browser = await chromium.connectOverCDP({ endpointURL: `http://127.0.0.1:${debuggingPort}`, noDefaults: true });
     const adapter = new BrowserAdapter(browser);
+    for (const context of browser.contexts()) context.on("page", (page) => void adapter.keepFocusable(page));
     await adapter.reindex();
     return adapter;
   }
@@ -58,11 +63,25 @@ export class BrowserAdapter {
     return this.pagesByTargetId.get(tab.targetId) ?? null;
   }
 
+  /** noDefaults also skips Playwright's focus emulation, which background tabs need for the rAF-driven
+   * actionability checks behind click/fill. The override lives on this session for the page's life. */
+  private async keepFocusable(page: Page): Promise<void> {
+    if (this.focusSessions.has(page)) return;
+    const session = await page.context().newCDPSession(page);
+    this.focusSessions.set(page, session);
+    page.on("close", () => {
+      this.focusSessions.delete(page);
+      void session.detach().catch(() => {});
+    });
+    await session.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+  }
+
   /** Rebuilds the target id -> Page index from the browser's current pages. */
   async reindex(): Promise<void> {
     this.pagesByTargetId.clear();
     for (const context of this.browser.contexts()) {
       for (const page of context.pages()) {
+        await this.keepFocusable(page);
         const session = await context.newCDPSession(page);
         const { targetInfo } = await session.send("Target.getTargetInfo");
         await session.detach();

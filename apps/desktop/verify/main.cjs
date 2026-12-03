@@ -13,7 +13,7 @@
 //
 // This file is verification code, not the product's shell.
 
-const { BrowserWindow, MessageChannelMain, WebContentsView, app, utilityProcess } = require("electron");
+const { BrowserWindow, MessageChannelMain, WebContentsView, app, nativeTheme, utilityProcess } = require("electron");
 const http = require("node:http");
 const { existsSync } = require("node:fs");
 const path = require("node:path");
@@ -136,7 +136,7 @@ async function main() {
     app.exit(3);
   }, WATCHDOG_MS);
 
-  child.postMessage({ type: "init", debuggingPort, files: { a: PAGE_A, b: PAGE_B } }, [port2]);
+  child.postMessage({ type: "init", debuggingPort, files: { a: PAGE_A, b: PAGE_B }, dark: nativeTheme.shouldUseDarkColors, reducedMotion: nativeTheme.shouldUseReducedMotion ?? false }, [port2]);
   // A worker that dies before reporting (e.g. a syntax error at load) must fail fast, not hit the watchdog.
   child.on("exit", (code) => {
     if (finished) return;

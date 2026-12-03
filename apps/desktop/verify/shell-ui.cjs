@@ -430,7 +430,13 @@ async function verifyThemePreference(js, settingsFile) {
     await until("theme settings restore focus", () => js((selector) =>
       !document.querySelector(".settings") && document.activeElement?.matches(selector), settingsButton));
   };
-  const theme = () => js((selector) => document.querySelector(selector).value, themeSelect);
+  const theme = () => js((selector) => document.querySelector(selector).dataset.value, themeSelect);
+  const pickTheme = async (preference) => {
+    await js((selector) => document.querySelector(selector).click(), themeSelect);
+    await until("theme dropdown opens", () => js((selector) => Boolean(document.querySelector(`${selector}-menu [role="option"]`)), themeSelect));
+    await js((selector, preference) =>
+      document.querySelector(`${selector}-menu [role="option"][data-value="${preference}"]`)?.click(), themeSelect, preference);
+  };
   const assertScheme = (scheme) => until(`${scheme} theme reaches the renderer`, () => js((scheme) =>
     matchMedia(`(prefers-color-scheme: ${scheme})`).matches &&
     getComputedStyle(document.documentElement).backgroundColor === (scheme === "dark" ? "rgb(31, 31, 35)" : "rgb(244, 244, 245)"), scheme));
@@ -439,16 +445,28 @@ async function verifyThemePreference(js, settingsFile) {
   assert.equal(await theme(), "system", "an existing profile without a theme follows the system");
   const systemScheme = await js(() => matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
 
+  // The themed dropdown consumes Escape itself so the settings surface stays open.
+  await js((selector) => document.querySelector(selector).click(), themeSelect);
+  await until("theme dropdown opens for keyboard escape", () => js((selector) => Boolean(document.querySelector(`${selector}-menu`)), themeSelect));
+  assert(await js(() => document.activeElement?.matches("#settings-theme-menu")), "the dropdown menu takes focus when opened");
+  await js(() => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
+  await until("escape closes only the dropdown", () => js((selector) =>
+    !document.querySelector(`${selector}-menu`) && document.querySelector(".settings") &&
+    document.activeElement?.matches(selector), themeSelect));
+
+  // Enter on the active option commits it and closes the menu.
+  await js((selector) => document.querySelector(selector).click(), themeSelect);
+  await until("theme dropdown opens for keyboard commit", () => js((selector) => Boolean(document.querySelector(`${selector}-menu`)), themeSelect));
+  await js(() => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
+  await until("enter commits and closes the dropdown", () => js((selector) =>
+    !document.querySelector(`${selector}-menu`) && document.activeElement?.matches(selector), themeSelect));
+
   for (const preference of ["light", "dark", "system", "dark"]) {
-    await js((selector, preference) => {
-      const input = document.querySelector(selector);
-      input.focus();
-      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(input, preference);
-      input.dispatchEvent(new Event("change", { bubbles: true }));
-    }, themeSelect, preference);
+    await pickTheme(preference);
     await until(`${preference} theme saved independently`, async () =>
       nativeTheme.themeSource === preference && await js((selector) =>
-        document.activeElement?.matches(selector) && document.querySelector("#settings-theme-status")?.textContent.includes("主题已保存"), themeSelect));
+        !document.querySelector(`${selector}-menu`) && document.activeElement?.matches(selector) &&
+        document.querySelector("#settings-theme-status")?.textContent.includes("主题已保存"), themeSelect));
     await assertScheme(preference === "system" ? systemScheme : preference);
     assert.equal(JSON.parse(await readFile(settingsFile, "utf8")).theme, preference);
   }
@@ -596,6 +614,8 @@ async function verifyShellUi(window, js) {
     document.querySelectorAll('textarea[aria-label="输入任务"]').length === 1 &&
     !document.querySelector(".chat-toggle") && document.querySelector(".sidebar").getBoundingClientRect().right === innerWidth),
   "the blank tab has one full-page composer and no sidebar composer or Chat toggle");
+  assert(await js(() => Boolean(document.querySelector('.agent-panel.new-tab.empty button[aria-label="新对话"]'))),
+    "the blank tab header always offers the new-conversation action");
 
   // The remaining panel checks exercise the ordinary sidebar rather than the full-page new tab.
   await js(() => window.oab.tabs.navigate("data:text/html,<title>Shell UI test</title>"));
@@ -616,6 +636,10 @@ async function verifyShellUi(window, js) {
   await click(history);
   await until("history drawer opens", () => js(() => Boolean(document.querySelector(".history-head button"))));
   assert(await js(() => document.querySelector(".agent-panel").inert), "the history drawer makes the underlying Agent panel inert");
+  assert(await js(() => document.querySelectorAll(".history-tabs .history-tab").length === 3 &&
+    Boolean(document.querySelector('.history-search input[aria-label="搜索历史记录"]')) &&
+    Boolean(document.querySelector(".history-live")) &&
+    Boolean(document.querySelector(".history-empty"))), "history shows mode filters, title search and an empty state");
   await until("history drawer takes focus", () => focused(".history-head button"));
   await key("Escape");
   await until("history drawer returns focus", () => focused(history));
@@ -717,6 +741,11 @@ async function verifyShellUi(window, js) {
   const settings = 'button[title="设置"]';
   const verticalTabs = () => appItems("View").find((item) => item.label === "Show Vertical Tabs");
   const bookmarksBar = () => appItems("Bookmarks").find((item) => item.label === "Show Bookmarks Bar");
+  // The strip is only rendered once a bookmark exists; the preference alone must not leave a blank band.
+  if (!bookmarksBar().checked) bookmarksBar().click();
+  await until("empty bookmarks bar stays hidden with the preference on", () => js(() => !document.querySelector(".bookmarks-bar")));
+  await js(() => window.oab.bookmarks.add("示例站点", "https://example.com/", ""));
+  await until("first bookmark reveals the bar", () => js(() => Boolean(document.querySelector(".bookmarks-bar"))));
   for (const vertical of [false, true]) {
     const layout = vertical ? "vertical" : "horizontal";
     if (verticalTabs().checked !== vertical) verticalTabs().click();

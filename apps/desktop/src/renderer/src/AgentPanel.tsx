@@ -763,9 +763,9 @@ export const AgentPanel = forwardRef<
         {variant === "newTab" && !newTabEmpty ? <h1 className="new-tab-title" title={conversationTitle}>{conversationTitle}</h1> : null}
         {variant === "sidebar" && mode === "local" ? <span className="badge-local">本机</span> : null}
         <span className="head-actions">
-          {!newTabEmpty ? <button className="nav" title="新对话" aria-label="新对话" onClick={() => void newConversation()} disabled={busy}>
+          <button className="nav" title="新对话" aria-label="新对话" onClick={() => void newConversation()} disabled={busy}>
             <PanelIcon name="new" />
-          </button> : null}
+          </button>
           <button className="nav" title="历史会话" aria-label="历史会话" onClick={(event) => onOpenHistory(event.currentTarget)} disabled={busy}>
             <PanelIcon name="history" />
           </button>

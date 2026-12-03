@@ -115,7 +115,9 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
   const railWidth = vertical ? (railCollapsed ? LAYOUT.railCollapsedWidth : LAYOUT.railWidth) : 0;
   const stripTop = vertical ? 0 : LAYOUT.tabStripHeight;
   const pageTop = vertical ? LAYOUT.stripHeight : LAYOUT.tabStripHeight + LAYOUT.stripHeight;
-  const band = showBookmarksBar ? 32 : 0;
+  // The strip only exists while it has bookmarks; an empty bar would be a blank band with a hint.
+  const bookmarksBarVisible = showBookmarksBar && bookmarks.length > 0;
+  const band = bookmarksBarVisible ? 32 : 0;
   // The new-tab page is drawn here while its native page view stays hidden (N1).
   const isNewTab = !active || active.url === "" || active.url === "about:blank";
   // Tabbit's new tab owns the whole page area, including its history drawer. The sidebar preference
@@ -348,7 +350,7 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
           </button> : null}
         </span>
       </div>
-      {showBookmarksBar ? <BookmarksBar bookmarks={bookmarks} railWidth={railWidth} top={stripTop + LAYOUT.stripHeight} /> : null}
+      {bookmarksBarVisible ? <BookmarksBar bookmarks={bookmarks} railWidth={railWidth} top={stripTop + LAYOUT.stripHeight} /> : null}
       {panelVisible && !newTabSurface ? (
           <div
             className="panel-resizer"

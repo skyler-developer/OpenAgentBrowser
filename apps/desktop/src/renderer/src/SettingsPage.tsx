@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
-import type { AgentMode, AppSettingsUpdate, AppSettingsView, SearchEngine, TabLayout, ThemePreference } from "../../shared/ipc";
+import type { AppSettingsUpdate, AppSettingsView, ThemePreference } from "../../shared/ipc";
 
+import { SettingsSelect } from "./SettingsSelect";
 import { PluginSettings } from "./installed-plugin-ui/PluginUi";
 import { ChromeExtensionSettings } from "./ChromeExtensions";
 
@@ -537,15 +538,18 @@ export function SettingsPage({ railWidth, onClose, productPluginOptions, plugins
                 <section className="settings-group" aria-labelledby="settings-model-group">
                   <div className="settings-group-heading"><h4 id="settings-model-group">模型与 API</h4><p>模型请求直接从本机发往所选提供商，不经过项目服务器。</p></div>
                   <SettingRow id="settings-provider" title="提供商" description="选择 DeepSeek，或接入 OpenAI 兼容接口。">
-                    <select id="settings-provider" aria-describedby="settings-provider-description" value={draft.provider.id === "deepseek" ? "deepseek" : "custom"} onChange={(event) => {
-                      const providerId = event.target.value;
-                      updateDraft({ provider: providerId === "deepseek"
+                    <SettingsSelect
+                      id="settings-provider"
+                      describedBy="settings-provider-description"
+                      value={draft.provider.id === "deepseek" ? "deepseek" : "custom"}
+                      options={[
+                        { value: "deepseek", label: "DeepSeek", description: "官方端点，填入 API Key 即可使用" },
+                        { value: "custom", label: "OpenAI 兼容（自定义）", description: "填写 Base URL 与模型 ID，接入任意兼容接口" },
+                      ]}
+                      onChange={(providerId) => updateDraft({ provider: providerId === "deepseek"
                         ? { id: "deepseek", name: "DeepSeek", model: draft.provider.model }
-                        : { id: "custom", name: "Custom (OpenAI compatible)", baseUrl: "", api: "openai-completions", model: draft.provider.model } });
-                    }} onBlur={() => void persist()}>
-                      <option value="deepseek">DeepSeek</option>
-                      <option value="custom">OpenAI 兼容（自定义）</option>
-                    </select>
+                        : { id: "custom", name: "Custom (OpenAI compatible)", baseUrl: "", api: "openai-completions", model: draft.provider.model } }, true)}
+                    />
                   </SettingRow>
                   {draft.provider.id !== "deepseek" ? (
                     <SettingRow id="settings-base-url" title="Base URL" description="填写兼容接口的根地址，例如 https://api.example.com/v1。">
@@ -592,10 +596,16 @@ export function SettingsPage({ railWidth, onClose, productPluginOptions, plugins
                 <section className="settings-group" aria-labelledby="settings-agent-group">
                   <div className="settings-group-heading"><h4 id="settings-agent-group">Agent</h4><p>这些默认值用于新任务，不会改变正在运行的任务。</p></div>
                   <SettingRow id="settings-default-mode" title="默认模式" description="对话模式只读；本机模式仍保留登录、支付和破坏性操作等终点动作限制。">
-                    <select id="settings-default-mode" aria-describedby="settings-default-mode-description" value={draft.defaultMode} onChange={(event) => updateDraft({ defaultMode: event.target.value as AgentMode }, true)}>
-                      <option value="chat">对话（只读）</option>
-                      <option value="local">本机</option>
-                    </select>
+                    <SettingsSelect
+                      id="settings-default-mode"
+                      describedBy="settings-default-mode-description"
+                      value={draft.defaultMode}
+                      options={[
+                        { value: "chat", label: "对话（只读）", description: "问答与搜索，只读浏览网页" },
+                        { value: "local", label: "本机", description: "可操作本机文件与浏览器，终点动作仍会拦截" },
+                      ]}
+                      onChange={(defaultMode) => updateDraft({ defaultMode }, true)}
+                    />
                   </SettingRow>
                   <SettingRow id="settings-workspace" title="交付目录" description="Agent 生成的文件保存在这里。任务发起时，此目录路径会作为工作目录信息提供给所选模型。" stacked>
                     <div className="settings-directory-editor">
@@ -613,28 +623,46 @@ export function SettingsPage({ railWidth, onClose, productPluginOptions, plugins
                 <section className="settings-group" aria-labelledby="settings-appearance-group">
                   <div className="settings-group-heading"><h4 id="settings-appearance-group">外观</h4></div>
                   <SettingRow id="settings-theme" title="主题" description="主题选择会立即生效，并保存到本机。">
-                    <select id="settings-theme" aria-describedby="settings-theme-description" value={pendingTheme ?? view.theme} onChange={(event) => void changeTheme(event.target.value as ThemePreference)}>
-                      <option value="system">跟随系统</option>
-                      <option value="light">浅色</option>
-                      <option value="dark">深色</option>
-                    </select>
+                    <SettingsSelect
+                      id="settings-theme"
+                      describedBy="settings-theme-description"
+                      value={pendingTheme ?? view.theme}
+                      options={[
+                        { value: "system", label: "跟随系统" },
+                        { value: "light", label: "浅色" },
+                        { value: "dark", label: "深色" },
+                      ]}
+                      onChange={(theme) => void changeTheme(theme)}
+                    />
                   </SettingRow>
                   <p className="settings-inline-status" id="settings-theme-status" role="status">{themeStatus}</p>
                 </section>
                 <section className="settings-group" aria-labelledby="settings-browser-group">
                   <div className="settings-group-heading"><h4 id="settings-browser-group">浏览器</h4></div>
                   <SettingRow id="settings-tab-layout" title="标签页布局" description="垂直布局下可按 ⌘⇧L 折叠为图标栏。">
-                    <select id="settings-tab-layout" aria-describedby="settings-tab-layout-description" value={draft.tabLayout} onChange={(event) => updateDraft({ tabLayout: event.target.value as TabLayout }, true)}>
-                      <option value="horizontal">水平标签栏</option>
-                      <option value="vertical">垂直标签栏</option>
-                    </select>
+                    <SettingsSelect
+                      id="settings-tab-layout"
+                      describedBy="settings-tab-layout-description"
+                      value={draft.tabLayout}
+                      options={[
+                        { value: "horizontal", label: "水平标签栏" },
+                        { value: "vertical", label: "垂直标签栏" },
+                      ]}
+                      onChange={(tabLayout) => updateDraft({ tabLayout }, true)}
+                    />
                   </SettingRow>
                   <SettingRow id="settings-search-engine" title="默认搜索引擎" description="用于地址栏输入和新标签页的搜索。">
-                    <select id="settings-search-engine" aria-describedby="settings-search-engine-description" value={draft.searchEngine} onChange={(event) => updateDraft({ searchEngine: event.target.value as SearchEngine }, true)}>
-                      <option value="google">Google</option>
-                      <option value="duckduckgo">DuckDuckGo</option>
-                      <option value="bing">Bing</option>
-                    </select>
+                    <SettingsSelect
+                      id="settings-search-engine"
+                      describedBy="settings-search-engine-description"
+                      value={draft.searchEngine}
+                      options={[
+                        { value: "google", label: "Google" },
+                        { value: "duckduckgo", label: "DuckDuckGo" },
+                        { value: "bing", label: "Bing" },
+                      ]}
+                      onChange={(searchEngine) => updateDraft({ searchEngine }, true)}
+                    />
                   </SettingRow>
                   <SettingRow id="settings-full-urls" title="始终显示完整 URL" description="在地址栏中显示协议等完整网址，与「显示」菜单同步。">
                     <SettingToggle id="settings-full-urls" checked={draft.alwaysShowFullUrls} onChange={(alwaysShowFullUrls) => updateDraft({ alwaysShowFullUrls }, true)} />

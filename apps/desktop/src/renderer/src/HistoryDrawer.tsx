@@ -1,24 +1,90 @@
-import { useEffect, useId, useRef, useState } from "react";
-import type { ConversationDetail, ConversationSummary, TaskOutcome } from "../../shared/ipc";
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import type { AgentMode, ConversationDetail, ConversationSummary, TaskOutcome } from "../../shared/ipc";
 
 const OUTCOME: Record<TaskOutcome, string> = { done: "完成", cancelled: "已停止", failed: "失败" };
 
+type ModeFilter = "all" | AgentMode;
+
+const FILTERS: ReadonlyArray<{ value: ModeFilter; label: string }> = [
+  { value: "all", label: "全部" },
+  { value: "chat", label: "对话" },
+  { value: "local", label: "本机" },
+];
+
+const DAY_MS = 86_400_000;
+
+/** Tabbit groups its history by date; the same buckets keep long lists scannable. */
+function bucketLabel(iso: string, now: number): string {
+  const today = new Date(now);
+  today.setHours(0, 0, 0, 0);
+  const start = today.getTime();
+  const time = new Date(iso).getTime();
+  if (time >= start) return "今天";
+  if (time >= start - DAY_MS) return "昨天";
+  if (time >= start - 6 * DAY_MS) return "近 7 天";
+  return "更早";
+}
+
+function formatTime(iso: string, now: number): string {
+  const time = new Date(iso).getTime();
+  const elapsed = Math.max(0, now - time);
+  if (elapsed < 60_000) return "刚刚";
+  if (elapsed < 3_600_000) return `${Math.floor(elapsed / 60_000)} 分钟前`;
+  if (elapsed < DAY_MS) return `${Math.floor(elapsed / 3_600_000)} 小时前`;
+  if (elapsed < 2 * DAY_MS) return "昨天";
+  if (elapsed < 7 * DAY_MS) return `${Math.floor(elapsed / DAY_MS)} 天前`;
+  const date = new Date(time);
+  return date.getFullYear() === new Date(now).getFullYear()
+    ? `${date.getMonth() + 1} 月 ${date.getDate()} 日`
+    : `${date.getFullYear()} 年 ${date.getMonth() + 1} 月 ${date.getDate()} 日`;
+}
+
+function outcomeLabel(outcome?: TaskOutcome): string {
+  return outcome ? OUTCOME[outcome] : "未完成";
+}
+
+function HistoryIcon({ name }: { name: "back" | "refresh" | "search" | "clear" }) {
+  const path = {
+    back: "M19 12H5m7-7-7 7 7 7",
+    refresh: "M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6",
+    search: "M16 16l4 4M18 11a7 7 0 1 1-14 0 7 7 0 0 1 14 0Z",
+    clear: "m6 6 12 12M18 6 6 18",
+  }[name];
+  return (
+    <svg className="panel-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d={path} />
+    </svg>
+  );
+}
+
+/** Task history, shaped like Tabbit's: back to the conversation, mode scope filter, title search,
+ * date-grouped rows of "状态点 + 标题 + 相对时间". */
 export function HistoryDrawer({ onClose, onOpenConversation }: { onClose: () => void; onOpenConversation: (conversation: ConversationDetail) => void }) {
   const titleId = useId();
   const [conversations, setConversations] = useState<ConversationSummary[] | null>(null);
+  const [filter, setFilter] = useState<ModeFilter>("all");
+  const [titleQuery, setTitleQuery] = useState("");
   const [openingId, setOpeningId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [retrySeq, setRetrySeq] = useState(0);
+  const [now, setNow] = useState(() => Date.now());
   const mounted = useRef(false);
   const dismissed = useRef(false);
   const openingLock = useRef(false);
   const closeRef = useRef<HTMLButtonElement>(null);
+
   useEffect(() => {
     mounted.current = true;
     dismissed.current = false;
     closeRef.current?.focus();
     return () => { mounted.current = false; };
+  }, []);
+
+  // Relative times stay honest while the drawer remains open.
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
   }, []);
 
   useEffect(() => {
@@ -31,7 +97,7 @@ export function HistoryDrawer({ onClose, onOpenConversation }: { onClose: () => 
       },
       () => {
         if (cancelled || dismissed.current) return;
-        setError("加载历史会话失败，请点击刷新列表重试。");
+        setError("加载历史会话失败。请点击刷新重试。");
         setLoading(false);
       },
     );
@@ -72,12 +138,36 @@ export function HistoryDrawer({ onClose, onOpenConversation }: { onClose: () => 
     }
   };
 
+  const needle = titleQuery.trim().toLowerCase();
+  const filtered = useMemo(
+    () => (conversations ?? []).filter((conversation) => (filter === "all" || conversation.mode === filter) && (!needle || conversation.title.toLowerCase().includes(needle))),
+    [conversations, filter, needle],
+  );
+  const groups = useMemo(() => {
+    const buckets = new Map<string, ConversationSummary[]>();
+    for (const conversation of filtered) {
+      const label = bucketLabel(conversation.updatedAt, now);
+      const bucket = buckets.get(label);
+      if (bucket) bucket.push(conversation);
+      else buckets.set(label, [conversation]);
+    }
+    return [...buckets.entries()];
+  }, [filtered, now]);
+
+  const hasConversations = (conversations?.length ?? 0) > 0;
+  const filteredOut = hasConversations && filtered.length === 0;
+  const resetFilters = () => {
+    setFilter("all");
+    setTitleQuery("");
+  };
+  const statusText = openingId ? "正在打开会话…" : loading ? "正在加载历史会话…" : error ? error : `${filtered.length} 个会话`;
+
   return (
     <div
       className="history"
       role="dialog"
       aria-labelledby={titleId}
-      onKeyDown={(event) => {
+      onKeyDown={(event: ReactKeyboardEvent<HTMLDivElement>) => {
         if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return;
         if (event.key === "Escape") {
           event.preventDefault();
@@ -87,40 +177,84 @@ export function HistoryDrawer({ onClose, onOpenConversation }: { onClose: () => 
       }}
     >
       <div className="history-head">
-        <span id={titleId}>历史会话</span>
-        <button ref={closeRef} className="nav" onClick={close} title="关闭历史会话（Esc）" aria-label="关闭历史会话">
-          <svg className="panel-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
-            <path d="m6 6 12 12M18 6 6 18" />
-          </svg>
+        <button ref={closeRef} className="nav history-back" onClick={close} title="返回对话（Esc）" aria-label="返回对话">
+          <HistoryIcon name="back" />
+        </button>
+        <span className="history-title" id={titleId}>历史会话</span>
+        <button className="nav" onClick={refresh} disabled={loading || openingId !== null} title="刷新列表" aria-label="刷新列表">
+          <HistoryIcon name="refresh" />
         </button>
       </div>
-      <div className="history-toolbar">
-        <span className="history-status" role="status" aria-atomic="true">
-          {openingId ? "正在打开会话…" : loading ? "正在加载历史会话…" : conversations ? `${conversations.length} 个会话` : "历史会话加载失败"}
-        </span>
-        <button className="chip" aria-disabled={loading || openingId !== null} onClick={refresh}>刷新列表</button>
+      <div className="history-filters">
+        <div className="history-tabs" role="group" aria-label="按模式筛选历史会话">
+          {FILTERS.map((option) => (
+            <button key={option.value} type="button" className="history-tab" aria-pressed={filter === option.value} onClick={() => setFilter(option.value)}>
+              {option.label}
+            </button>
+          ))}
+        </div>
+        <div className="history-search">
+          <HistoryIcon name="search" />
+          <input
+            value={titleQuery}
+            onChange={(event) => setTitleQuery(event.target.value)}
+            onKeyDown={(event) => {
+              // First Escape clears the filter; the next one closes the drawer.
+              if (event.key !== "Escape" || !titleQuery || event.nativeEvent.isComposing || event.keyCode === 229) return;
+              event.preventDefault();
+              event.stopPropagation();
+              setTitleQuery("");
+            }}
+            placeholder="搜索历史记录"
+            aria-label="搜索历史记录"
+            spellCheck={false}
+          />
+          {titleQuery ? (
+            <button type="button" className="history-clear" aria-label="清除搜索" onClick={() => setTitleQuery("")}>
+              <HistoryIcon name="clear" />
+            </button>
+          ) : null}
+        </div>
       </div>
-      {error ? <p className="history-error" role="alert">{error}</p> : null}
+      <p className="history-live" role="status" aria-atomic="true">{statusText}</p>
+      {error ? (
+        <div className="history-error-row">
+          <p className="history-error" role="alert">{error}</p>
+          <button className="chip" aria-disabled={loading || openingId !== null} onClick={refresh}>重试</button>
+        </div>
+      ) : null}
       <div className="history-body" role="region" aria-label="历史会话列表" tabIndex={0} aria-busy={loading || openingId !== null}>
         {!conversations && loading ? <div className="history-empty">正在读取本地会话记录，请稍候。</div> : null}
-        {conversations?.length === 0 ? <div className="history-empty">还没有历史会话。关闭此面板后，输入任务开始对话。</div> : null}
-        {conversations?.map((conversation) => (
-          <button
-            key={conversation.id}
-            className={`history-item ${openingId === conversation.id ? "opening" : ""}`}
-            title={conversation.title}
-            aria-disabled={loading || openingId !== null}
-            aria-busy={openingId === conversation.id}
-            onClick={() => void open(conversation.id)}
-          >
-            <span className="history-text">{conversation.title}</span>
-            <span className="history-line">
-              <span className={`history-outcome ${conversation.latestOutcome ?? "unfinished"}`} title="最后一轮的状态">
-                {conversation.latestOutcome ? OUTCOME[conversation.latestOutcome] : "未完成"}
-              </span>
-              <span>{conversation.turnCount} 轮 · {new Date(conversation.updatedAt).toLocaleString()}</span>
-            </span>
-          </button>
+        {conversations && !hasConversations ? <div className="history-empty">还没有历史会话。返回后输入任务，第一段对话会出现在这里。</div> : null}
+        {filteredOut ? (
+          <div className="history-empty">
+            <p>{needle ? "没有匹配的历史会话。" : "该模式下还没有会话。"}</p>
+            <button className="chip" onClick={resetFilters}>{needle ? "清除搜索" : "查看全部会话"}</button>
+          </div>
+        ) : null}
+        {groups.map(([label, items]) => (
+          <section className="history-group" key={label} aria-label={label}>
+            <h2 className="history-group-title">{label}</h2>
+            {items.map((conversation) => {
+              const outcome = outcomeLabel(conversation.latestOutcome);
+              const time = formatTime(conversation.updatedAt, now);
+              return (
+                <button
+                  key={conversation.id}
+                  className={`history-item ${openingId === conversation.id ? "opening" : ""}`}
+                  title={`${conversation.title}\n${outcome} · ${conversation.turnCount} 轮 · ${new Date(conversation.updatedAt).toLocaleString()}`}
+                  aria-label={`${conversation.title}，${outcome}，${conversation.turnCount} 轮，${time}`}
+                  aria-disabled={loading || openingId !== null}
+                  aria-busy={openingId === conversation.id}
+                  onClick={() => void open(conversation.id)}
+                >
+                  <span className={`history-dot ${conversation.latestOutcome ?? "unfinished"}`} aria-hidden />
+                  <span className="history-text">{conversation.title}</span>
+                  <span className="history-time">{time}</span>
+                </button>
+              );
+            })}
+          </section>
         ))}
       </div>
     </div>

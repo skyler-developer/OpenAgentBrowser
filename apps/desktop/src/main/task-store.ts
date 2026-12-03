@@ -64,6 +64,7 @@ export class TaskStore {
           title: task.text,
           updatedAt: task.startedAt,
           turnCount: 1,
+          mode: task.mode,
           latestOutcome: task.outcome,
         });
       }

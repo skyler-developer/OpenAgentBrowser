@@ -213,6 +213,8 @@ export interface ConversationSummary {
   title: string;
   updatedAt: string;
   turnCount: number;
+  /** Mode of the most recent turn, used to filter history by 对话 / 本机. */
+  mode: AgentMode;
   latestOutcome?: TaskOutcome;
 }
 

@@ -739,6 +739,7 @@ button {
 .nav, .chat-toggle, .close, .bookmark,
 .suggest-row, .suggest-remove, .zoom-panel button, .settings-nav button, .row button,
 .settings-button, .settings-icon-button, .settings-search-results button, .settings-switch,
+.settings-select-trigger, .settings-select-option,
 .history-row, .history-remove, .surface-state-action {
   transition: background-color var(--motion-fast) ease-out, color var(--motion-fast) ease-out,
     border-color var(--motion-fast) ease-out;
@@ -1006,6 +1007,73 @@ button {
 .settings-body .settings-textarea { width: 100%; height: auto; min-height: 116px; padding: 9px 10px; resize: vertical; font-family: ui-monospace, monospace; font-size: 12px; line-height: 20px; }
 .settings-badge { flex: none; padding: 1px 7px; border-radius: 999px; background: var(--surface-inset); font-size: 11px; line-height: 16px; font-weight: 500; }
 
+/* ---- settings: themed dropdown replacing the native select popup ---- */
+.settings-select { position: relative; width: 100%; }
+.settings-select-trigger {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 36px;
+  padding: 0 5px 0 10px;
+  border: 1px solid var(--control-line);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--fg);
+  text-align: left;
+  transition: background-color var(--motion-fast) ease-out, border-color var(--motion-fast) ease-out, color var(--motion-fast) ease-out;
+}
+.settings-select-trigger:not(:disabled):hover { background: var(--hover); }
+.settings-select-trigger:focus-visible { outline: 2px solid var(--accent-ink); outline-offset: 1px; border-color: var(--accent-ink); }
+.settings-select.open .settings-select-trigger { border-color: var(--accent-ink); color: var(--fg); }
+.settings-select-trigger:disabled { opacity: 0.65; cursor: default; }
+.settings-select-value { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.settings-select-caret { flex: none; display: grid; place-items: center; width: 22px; height: 22px; color: var(--muted); transition: transform var(--motion-fast) ease-out, color var(--motion-fast) ease-out; }
+.settings-select.open .settings-select-caret { transform: rotate(180deg); color: var(--accent-ink); }
+.settings-select-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 30;
+  width: max-content;
+  min-width: 100%;
+  max-width: min(380px, 100cqw);
+  max-height: 280px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+  box-shadow: var(--shadow-pop);
+  -webkit-app-region: no-drag;
+  animation: pop-in var(--motion-pop) var(--ease-enter) both;
+}
+/* The menu container holds focus for keyboard use; the active option is the position marker. */
+.settings-select-menu:focus,
+.settings-select-menu:focus-visible { outline: none; }
+.settings-select.up .settings-select-menu { top: auto; bottom: calc(100% + 6px); animation-name: pop-in-up; }
+.settings-select-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  color: var(--fg);
+  text-align: left;
+  transition: background-color var(--motion-fast) ease-out;
+}
+.settings-select-option:hover { background: var(--hover); }
+.settings-select-option.active { background: var(--pressed); }
+.settings-select-option[aria-selected="true"] { background: var(--accent-soft); }
+.settings-select-option-copy { flex: 1; min-width: 0; display: grid; gap: 1px; }
+.settings-select-option-copy strong { overflow: hidden; font-size: 13px; line-height: 20px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.settings-select-option[aria-selected="true"] .settings-select-option-copy strong { color: var(--accent-ink); }
+.settings-select-option-copy small { color: var(--muted); font-size: 12px; line-height: 17px; white-space: normal; }
+.settings-select-check { flex: none; display: grid; place-items: center; width: 16px; height: 20px; color: var(--accent-ink); }
+
 .settings-switch {
   position: relative;
   flex: none;
@@ -1148,7 +1216,8 @@ button {
   .setting-row { grid-template-columns: minmax(0, 1fr); gap: 10px; }
   .setting-control { justify-content: flex-start; }
   .setting-control > input:not(.settings-switch),
-  .setting-control > select { max-width: 360px; }
+  .setting-control > select,
+  .setting-control > .settings-select { max-width: 360px; }
 }
 
 @container (max-width: 520px) {
@@ -1178,6 +1247,10 @@ button {
 
 @keyframes pop-in {
   from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes pop-in-up {
+  from { opacity: 0; transform: translateY(4px); }
   to { opacity: 1; transform: none; }
 }
 @keyframes panel-content-in {

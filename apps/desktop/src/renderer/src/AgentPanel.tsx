@@ -36,6 +36,7 @@ const SEARCH_SUGGEST_DELAY_MS = 250;
 const ICON_PATH = {
   new: "M4 5h16v14H4zM12 8v8M8 12h8",
   history: "M3 12a9 9 0 1 0 2.6-6.4L3 8m0-4v4h4m5 0v4l3 2",
+  panelLeft: "M3 5.5A1.5 1.5 0 0 1 4.5 4h15A1.5 1.5 0 0 1 21 5.5v13a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5Zm6-1.5v16",
   search: "M16 16l4 4M18 11a7 7 0 1 1-14 0 7 7 0 0 1 14 0Z",
   expand: "M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5",
   collapse: "M9 4v5H4M20 9h-5V4M15 20v-5h5M4 15h5v5",
@@ -222,8 +223,8 @@ function fileBadge(name: string): string {
 // The sidebar follows the conversation tail only while the reader is at the bottom.
 export const AgentPanel = forwardRef<
   AgentPanelHandle,
-  { activeTab?: TabSummary; model: string; panelWidth: number; variant?: "sidebar" | "newTab"; onPanelWidthChange: (width: number) => void; onOpenHistory: (trigger: HTMLButtonElement) => void; onPromptSent: () => void; inert?: boolean }
->(function AgentPanel({ activeTab, model, panelWidth, variant = "sidebar", onPanelWidthChange, onOpenHistory, onPromptSent, inert = false }, ref) {
+  { activeTab?: TabSummary; model: string; panelWidth: number; variant?: "sidebar" | "newTab"; onPanelWidthChange: (width: number) => void; historyOpen: boolean; onToggleHistory: (trigger: HTMLButtonElement) => void; onPromptSent: () => void; inert?: boolean }
+>(function AgentPanel({ activeTab, model, panelWidth, variant = "sidebar", onPanelWidthChange, historyOpen, onToggleHistory, onPromptSent, inert = false }, ref) {
   const [entries, setEntries] = useState<Entry[]>([]);
   const [state, setState] = useState<AgentState | null>(null);
   const [actionPending, setActionPending] = useState<"submit" | "reset" | "mode" | "search" | null>(null);
@@ -758,17 +759,23 @@ export const AgentPanel = forwardRef<
   };
 
   return (
-    <div className={`agent-panel ${mode === "local" ? "local" : ""} ${variant === "newTab" ? "new-tab" : ""} ${newTabEmpty ? "empty" : ""}`} inert={inert}>
+    <div className={`agent-panel ${mode === "local" ? "local" : ""} ${variant === "newTab" ? "new-tab" : ""} ${newTabEmpty ? "empty" : ""} ${variant === "newTab" && historyOpen ? "history-open" : ""}`} inert={inert}>
       <div className="agent-head">
         {variant === "newTab" && !newTabEmpty ? <h1 className="new-tab-title" title={conversationTitle}>{conversationTitle}</h1> : null}
         {variant === "sidebar" && mode === "local" ? <span className="badge-local">本机</span> : null}
         <span className="head-actions">
+          {variant === "newTab" ? (
+            // Tabbit-shaped: the new-tab surface keeps history in a left column behind one toggle.
+            <button className={`nav ${historyOpen ? "on" : ""}`} title={historyOpen ? "收起历史会话" : "展开历史会话"} aria-label={historyOpen ? "收起历史会话" : "展开历史会话"} aria-expanded={historyOpen} aria-pressed={historyOpen} onClick={(event) => onToggleHistory(event.currentTarget)}>
+              <PanelIcon name="panelLeft" />
+            </button>
+          ) : null}
           <button className="nav" title="新对话" aria-label="新对话" onClick={() => void newConversation()} disabled={busy}>
             <PanelIcon name="new" />
           </button>
-          <button className="nav" title="历史会话" aria-label="历史会话" onClick={(event) => onOpenHistory(event.currentTarget)} disabled={busy}>
+          {variant === "sidebar" ? <button className="nav" title="历史会话" aria-label="历史会话" onClick={(event) => onToggleHistory(event.currentTarget)} disabled={busy}>
             <PanelIcon name="history" />
-          </button>
+          </button> : null}
           {!newTabEmpty ? <button ref={searchTriggerRef} className={`nav ${searchOpen ? "on" : ""}`} title="搜索对话" aria-label="搜索对话" aria-expanded={searchOpen} onClick={() => {
             if (searchOpen) closeSearch();
             else {

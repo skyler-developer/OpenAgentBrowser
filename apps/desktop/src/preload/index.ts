@@ -102,6 +102,7 @@ const shell: ShellApi = {
   popupTabMenu: (id, items) => ipcRenderer.invoke(IPC.SHELL_POPUP_TAB_MENU, id, items),
   popupProductMenu: (request) => ipcRenderer.invoke(IPC.SHELL_POPUP_PRODUCT_MENU, request),
   layout: () => ipcRenderer.invoke(IPC.SHELL_GET_LAYOUT),
+  performWindowControl: (action) => ipcRenderer.invoke(IPC.SHELL_WINDOW_CONTROL, action),
   setRailCollapsed: (collapsed) => ipcRenderer.invoke(IPC.SHELL_SET_RAIL_COLLAPSED, collapsed),
   onLayoutChanged: (listener) => on(IPC.SHELL_LAYOUT_CHANGED, listener),
   onFocusAddressBar: (listener) => on(IPC.SHELL_FOCUS_ADDRESS_BAR, listener),
@@ -124,6 +125,7 @@ const shell: ShellApi = {
     };
   },
   setPanelWidth: (width) => ipcRenderer.invoke(IPC.SHELL_SET_PANEL_WIDTH, width),
+  setHistoryColumnWidth: (width) => ipcRenderer.invoke(IPC.SHELL_SET_HISTORY_COLUMN_WIDTH, width),
   togglePanel: () => ipcRenderer.invoke(IPC.SHELL_TOGGLE_PANEL),
 };
 

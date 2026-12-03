@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { LAYOUT } from "../../shared/ipc";
+import type { CSSProperties } from "react";
 import type { BookmarkEntry, LayoutState, TabLayout, TabSummary } from "../../shared/ipc";
 import { AddressBar } from "./AddressBar";
 import { AgentPanel, type AgentPanelHandle } from "./AgentPanel";
 import { BookmarksBar } from "./BookmarksBar";
+import { TrafficLights } from "./TrafficLights";
 import { ChromeExtensionActions } from "./ChromeExtensions";
 import { DownloadsIndicator, DownloadsPage } from "./Downloads";
 import { FindBar } from "./FindBar";
@@ -57,7 +59,9 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
   const [railCollapsed, setRailCollapsed] = useState(false);
   const [showFullUrls, setShowFullUrls] = useState(false);
   const [showBookmarksBar, setShowBookmarksBar] = useState(false);
+  const [fullScreen, setFullScreen] = useState(false);
   const [panelWidth, setPanelWidth] = useState(360);
+  const [historyColumnWidth, setHistoryColumnWidth] = useState(300);
   const [panelVisible, setPanelVisible] = useState(true);
   const [chromeExtensionsAvailable, setChromeExtensionsAvailable] = useState(false);
   const [pluginsRequest, setPluginsRequest] = useState(0);
@@ -150,7 +154,9 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
       setRailCollapsed(state.railCollapsed);
       setShowFullUrls(state.showFullUrls);
       setShowBookmarksBar(state.showBookmarksBar);
+      setFullScreen(state.fullScreen);
       setPanelWidth(state.panelWidth);
+      setHistoryColumnWidth(state.historyColumnWidth);
       setChromeExtensionsAvailable(state.chromeExtensionsAvailable);
       panelVisibleRef.current = state.panelVisible;
       setPanelVisible(state.panelVisible);
@@ -160,6 +166,8 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
       setRailCollapsed(state.railCollapsed);
       setShowFullUrls(state.showFullUrls);
       setShowBookmarksBar(state.showBookmarksBar);
+      setFullScreen(state.fullScreen);
+      setHistoryColumnWidth(state.historyColumnWidth);
       if (!drag.current) setPanelWidth(state.panelWidth);
       setChromeExtensionsAvailable(state.chromeExtensionsAvailable);
       if (!state.panelVisible && panelVisibleRef.current) {
@@ -312,6 +320,7 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
       ) : (
         <ProductUiSlot registry={productUi} region="window.topTabs" className="top-tabs-slot" viewProps={{ ...tabViewProps, orientation: "horizontal" }} />
       )}
+      {fullScreen ? <TrafficLights /> : null}
       <div className="topbar" style={{ left: railWidth, top: stripTop }}>
         <AddressBar active={active} showFullUrls={showFullUrls} bookmarked={Boolean(currentBookmark)} onToggleBookmark={toggleBookmark} />
         <span className="strip-actions">
@@ -415,10 +424,13 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
           />
       ) : null}
       {/* Keep the task subscription alive even when the user collapses the panel. */}
-      <aside id="agent-sidebar" className={`sidebar ${newTabSurface ? "new-tab-surface" : ""}`} hidden={!panelVisible && !newTabSurface} aria-label="AI 助手" style={newTabSurface ? undefined : { width: panelWidth }}>
-        <AgentPanel ref={panel} variant={newTabSurface ? "newTab" : "sidebar"} inert={(!panelVisible && !newTabSurface) || overlay === "taskHistory"} model={model} activeTab={active} panelWidth={panelWidth} onPanelWidthChange={(width) => { setPanelWidth(width); void window.oab.shell.setPanelWidth(width); }} onOpenHistory={(trigger) => openOverlay("taskHistory", trigger)} onPromptSent={() => { if (overlayRef.current === "taskHistory") closeOverlay(false); }} />
+      <aside id="agent-sidebar" className={`sidebar ${newTabSurface ? "new-tab-surface" : ""}`} hidden={!panelVisible && !newTabSurface} aria-label="AI 助手" style={newTabSurface ? { "--history-column-width": `${historyColumnWidth}px` } as CSSProperties : { width: panelWidth }}>
+        <AgentPanel ref={panel} variant={newTabSurface ? "newTab" : "sidebar"} inert={(!panelVisible && !newTabSurface) || (overlay === "taskHistory" && !newTabSurface)} model={model} activeTab={active} panelWidth={panelWidth} onPanelWidthChange={(width) => { setPanelWidth(width); void window.oab.shell.setPanelWidth(width); }} historyOpen={overlay === "taskHistory"} onToggleHistory={(trigger) => { if (overlayRef.current === "taskHistory") closeOverlay(); else openOverlay("taskHistory", trigger); }} onPromptSent={() => { if (overlayRef.current === "taskHistory") closeOverlay(false); }} />
         {(panelVisible || newTabSurface) && overlay === "taskHistory" ? (
           <HistoryDrawer
+            variant={newTabSurface ? "column" : "overlay"}
+            width={historyColumnWidth}
+            onResize={(width) => { setHistoryColumnWidth(width); void window.oab.shell.setHistoryColumnWidth(width); }}
             onClose={() => closeOverlay()}
             onOpenConversation={(conversation) => {
               panel.current?.continueConversation(conversation);

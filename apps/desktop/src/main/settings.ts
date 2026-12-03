@@ -6,6 +6,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { safeStorage } from "electron";
 import type { AgentMode, ModelProviderSettings, SearchEngine, TabLayout, ThemePreference } from "../shared/ipc";
+import { HISTORY_COLUMN_WIDTH, clampHistoryColumnWidth } from "../shared/history-column";
 
 export interface AppSettings {
   provider: ModelProviderSettings;
@@ -26,6 +27,8 @@ export interface AppSettings {
   theme: ThemePreference;
   /** Agent sidebar width in CSS pixels (matrix A1); the page area is laid out beside it. */
   panelWidth: number;
+  /** New-tab history column width in CSS pixels; user-resizable by dragging its edge. */
+  historyColumnWidth: number;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -41,6 +44,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   tabLayout: "horizontal",
   theme: "system",
   panelWidth: 360,
+  historyColumnWidth: HISTORY_COLUMN_WIDTH.default,
 };
 
 export function isThemePreference(value: unknown): value is ThemePreference {
@@ -60,6 +64,7 @@ export class SettingsStore {
       provider: { ...DEFAULT_SETTINGS.provider, ...(parsed.provider ?? {}) },
       blockedSites: parsed.blockedSites ?? [],
       theme: isThemePreference(parsed.theme) ? parsed.theme : DEFAULT_SETTINGS.theme,
+      historyColumnWidth: clampHistoryColumnWidth(parsed.historyColumnWidth),
     };
   }
 

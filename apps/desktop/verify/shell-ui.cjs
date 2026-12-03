@@ -616,6 +616,35 @@ async function verifyShellUi(window, js) {
   "the blank tab has one full-page composer and no sidebar composer or Chat toggle");
   assert(await js(() => Boolean(document.querySelector('.agent-panel.new-tab.empty button[aria-label="新对话"]'))),
     "the blank tab header always offers the new-conversation action");
+  // Tabbit-shaped history on the new-tab surface: one toggle opens a left column; the composer stays usable.
+  await js(() => document.querySelector('.agent-head button[aria-label="展开历史会话"]').click());
+  await until("history column opens on the blank tab", () => js(() => Boolean(document.querySelector(".history-column"))));
+  assert(await js(() => !document.querySelector(".agent-panel").inert && document.querySelector(".history-column").getBoundingClientRect().width === 300 &&
+    document.querySelector('.agent-head button[aria-label="收起历史会话"]').getAttribute("aria-pressed") === "true"),
+    "the new-tab history column keeps the composer usable and marks the toggle");
+  const columnWidth = () => js(() => document.querySelector(".history-column").getBoundingClientRect().width);
+  const keyOn = (selector, key) => js((selector, key) => document.querySelector(selector).dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })), selector, key);
+  await js(() => document.querySelector(".history-resizer").focus());
+  await keyOn(".history-resizer", "ArrowRight");
+  await until("ArrowRight widens the column by 16px", async () => await columnWidth() === 316);
+  await keyOn(".history-resizer", "End");
+  await until("End reaches the 480px maximum", async () => await columnWidth() === 480 && await js(() => getComputedStyle(document.querySelector(".agent-panel")).paddingLeft === "480px"));
+  await keyOn(".history-resizer", "Home");
+  await until("Home reaches the 240px minimum", async () => await columnWidth() === 240);
+  assert(await js(() => { const column = document.querySelector(".history-column"); return column.scrollWidth <= column.clientWidth; }), "the column never scrolls sideways");
+  const grip = await js(() => { const r = document.querySelector(".history-resizer").getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + 200 }; });
+  const gripDebugger = window.webContents.debugger;
+  gripDebugger.attach("1.3");
+  try {
+    await gripDebugger.sendCommand("Input.dispatchMouseEvent", { type: "mousePressed", ...grip, button: "left", buttons: 1, clickCount: 1 });
+    await gripDebugger.sendCommand("Input.dispatchMouseEvent", { type: "mouseMoved", x: grip.x + 120, y: grip.y, button: "left", buttons: 1 });
+    await gripDebugger.sendCommand("Input.dispatchMouseEvent", { type: "mouseReleased", x: grip.x + 120, y: grip.y, button: "left", buttons: 0, clickCount: 1 });
+  } finally { gripDebugger.detach(); }
+  await until("dragging the edge follows the pointer", async () => await columnWidth() === 360);
+  await until("the column width persists in settings", async () => JSON.parse(await readFile(join(app.getPath("userData"), "settings.json"), "utf8")).historyColumnWidth === 360);
+  await js(() => document.querySelector('.agent-head button[aria-label="收起历史会话"]').click());
+  await until("history column closes and returns focus to the toggle", () => js(() => !document.querySelector(".history-column") &&
+    document.activeElement?.matches('.agent-head button[aria-label="展开历史会话"]')));
 
   // The remaining panel checks exercise the ordinary sidebar rather than the full-page new tab.
   await js(() => window.oab.tabs.navigate("data:text/html,<title>Shell UI test</title>"));
@@ -815,6 +844,23 @@ async function verifyShellUi(window, js) {
     await verifyAgentScrolling(window, js);
   } finally { window.webContents.debugger.detach(); }
   console.log("PASS: omnibox site button and native popup stacking, shell focus, keyboard tab switch and resize, light/dark, both tab layouts, bookmarks bar, sidebar 280/360/560, native view alignment and visibility, downloads, Find IME guard, reduced motion and Agent Markdown/tool detail scrolling");
+  await verifyFullScreenLights(window, js);
+}
+
+// Native macOS fullscreen hides the system traffic lights; the strip draws stand-ins and the title
+// goes blank so the revealed title bar carries no app name.
+async function verifyFullScreenLights(window, js) {
+  if (process.platform !== "darwin") return;
+  const before = window.getTitle();
+  window.setFullScreen(true);
+  await until("stand-in traffic lights in fullscreen", async () => window.isFullScreen() &&
+    await js(() => document.querySelectorAll(".window-lights .light").length === 3));
+  assert.equal(window.getTitle(), "", "the window title is blank in native fullscreen");
+  assert(await js(() => document.querySelector(".window-lights").getBoundingClientRect().left === 12), "the stand-ins sit at the native traffic-light position");
+  await js(() => document.querySelector('.window-lights .light[aria-label="退出全屏"]').click());
+  await until("stand-in lights leave with fullscreen", async () => !window.isFullScreen() && await js(() => !document.querySelector(".window-lights")));
+  assert.equal(window.getTitle(), before, "the window title is restored after fullscreen");
+  console.log("PASS: native macOS fullscreen draws stand-in traffic lights and restores the window title");
 }
 
 async function verifyNavigationError(page, js) {

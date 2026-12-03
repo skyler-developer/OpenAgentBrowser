@@ -1262,3 +1262,14 @@ button {
 @media (prefers-reduced-motion: reduce) {
   :root { --motion-fast: 0ms; --motion-pop: 0ms; --motion-panel: 0ms; }
 }
+
+/* ---- stand-in traffic lights for native macOS fullscreen (the system hides the real ones) ---- */
+.window-lights { position: absolute; top: 14px; left: 12px; z-index: 11; display: flex; gap: 8px; -webkit-app-region: no-drag; }
+.window-lights .light { display: grid; place-items: center; width: 12px; height: 12px; padding: 0; border-radius: 50%; box-shadow: inset 0 0 0 0.5px rgb(0 0 0 / 0.18); color: transparent; transition: color var(--motion-fast) ease-out, filter var(--motion-fast) ease-out; }
+.window-lights .light svg { width: 8px; height: 8px; }
+.window-lights:hover .light { color: rgb(0 0 0 / 0.56); }
+.window-lights .light:active { filter: brightness(0.86); }
+.window-lights .light.close { background: #ff5f57; }
+.window-lights .light.minimize { background: #febc2e; }
+.window-lights .light.toggleFullScreen { background: #28c840; }
+.window-lights .light:focus-visible { outline: 2px solid var(--accent-ink); outline-offset: 3px; }

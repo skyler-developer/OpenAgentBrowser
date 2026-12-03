@@ -27,6 +27,7 @@ import { ChromeExtensionHost } from "./chrome-extensions";
 import { DownloadManager } from "./downloads";
 import { HistoryStore } from "./history-store";
 import { SettingsStore, isThemePreference, loadDevEnv, type AppSettings } from "./settings";
+import { clampHistoryColumnWidth } from "../shared/history-column";
 import { HOME_URL, TabManager, type PageContextMenu } from "./tabs";
 import { TaskStore } from "./task-store";
 import { buildAppMenu } from "./menu";
@@ -94,6 +95,7 @@ export class ShellApp {
   private nextPermissionId = 1;
   /** Debounces panel-width persistence: a drag sends a width every frame. */
   private panelWidthSaveTimer: NodeJS.Timeout | null = null;
+  private historyColumnWidthSaveTimer: NodeJS.Timeout | null = null;
   private readonly pendingPermissions = new Map<number, { webContentsId: number; origin: string; permission: PermissionKind; callback: (granted: boolean) => void }>();
   /** Distinguishes the network log directories of successive windows (tab ids restart at tab-1 in each). */
   private windowSeq = 0;
@@ -281,6 +283,8 @@ export class ShellApp {
       panelVisible: shell.panelVisible,
       panelWidth: this.settings.panelWidth,
       chromeExtensionsAvailable: !shell.temporary,
+      fullScreen: IS_MAC && shell.win.isFullScreen(),
+      historyColumnWidth: this.settings.historyColumnWidth,
     };
   }
 
@@ -309,7 +313,8 @@ export class ShellApp {
         additionalArguments: temporary ? [] : ["--oab-extension-actions"],
       },
     });
-    win.setTitle(temporary ? `${APP_NAME} — 临时窗口` : APP_NAME);
+    const windowTitle = () => (temporary ? `${APP_NAME} — 临时窗口` : APP_NAME);
+    win.setTitle(windowTitle());
     const shellRecord: Shell = { win, tabs: null as unknown as TabManager, agent: null as unknown as AgentProcess, railCollapsed: false, panelVisible: true, temporary };
     const networkLog = new NetworkLog(join(this.userData, "network", `w-${++this.windowSeq}`));
     let closing = false;
@@ -333,6 +338,11 @@ export class ShellApp {
       newTabOverride: () => temporary ? null : this.chromeExtensions?.newTabOverride() ?? null,
     });
     shellRecord.tabs = tabs;
+    // macOS hides the native traffic lights in native fullscreen. The renderer draws stand-ins in
+    // the strip's clearance, and a blank title keeps the revealed title bar free of the app name.
+    const syncFullScreen = () => win.webContents.send(IPC.SHELL_LAYOUT_CHANGED, this.layoutState(shellRecord));
+    win.on("enter-full-screen", () => { win.setTitle(""); syncFullScreen(); });
+    win.on("leave-full-screen", () => { win.setTitle(windowTitle()); syncFullScreen(); });
     win.on("resize", () => {
       shellRecord.siteInfo?.close();
       tabs.layout();
@@ -947,6 +957,18 @@ export class ShellApp {
       s.panelVisible = !s.panelVisible;
       s.tabs.layout();
       s.win.webContents.send(IPC.SHELL_LAYOUT_CHANGED, this.layoutState(s));
+    }));
+    ipcMain.handle(IPC.SHELL_SET_HISTORY_COLUMN_WIDTH, perWindow((_s, width) => {
+      this.settings.historyColumnWidth = clampHistoryColumnWidth(width);
+      if (this.historyColumnWidthSaveTimer) clearTimeout(this.historyColumnWidthSaveTimer);
+      this.historyColumnWidthSaveTimer = setTimeout(() => this.settingsStore.save(this.settings), 300);
+    }));
+    ipcMain.handle(IPC.SHELL_WINDOW_CONTROL, perWindow((s, action) => {
+      const value = String(action);
+      if (value === "close") s.win.close();
+      else if (value === "minimize") s.win.minimize();
+      else if (value === "toggleFullScreen") s.win.setFullScreen(!s.win.isFullScreen());
+      else throw new Error(`unknown window control: ${value}`);
     }));
 
     ipcMain.handle(IPC.AGENT_STATE, perWindow((s) => s.agent.currentState()));

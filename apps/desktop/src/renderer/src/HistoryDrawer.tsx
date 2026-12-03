@@ -1,5 +1,8 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import type { PointerEvent as ReactPointerEvent } from "react";
+import { HISTORY_COLUMN_WIDTH } from "../../shared/history-column";
 import type { AgentMode, ConversationDetail, ConversationSummary, TaskOutcome } from "../../shared/ipc";
+import productLogo from "./assets/product-logo.png";
 
 const OUTCOME: Record<TaskOutcome, string> = { done: "完成", cancelled: "已停止", failed: "失败" };
 
@@ -57,9 +60,17 @@ function HistoryIcon({ name }: { name: "back" | "refresh" | "search" | "clear" }
   );
 }
 
-/** Task history, shaped like Tabbit's: back to the conversation, mode scope filter, title search,
- * date-grouped rows of "状态点 + 标题 + 相对时间". */
-export function HistoryDrawer({ onClose, onOpenConversation }: { onClose: () => void; onOpenConversation: (conversation: ConversationDetail) => void }) {
+/** Task history, shaped like Tabbit's: mode scope filter, title search, date-grouped rows of
+ * "状态点 + 标题 + 相对时间". `overlay` covers the narrow sidebar and returns via a back button;
+ * `column` is the left column of the new-tab surface, dismissed from the panel's toggle. */
+export function HistoryDrawer({ variant, width, onResize, onClose, onOpenConversation }: {
+  variant: "overlay" | "column";
+  /** Current column width in CSS pixels; the parent owns and persists it. */
+  width: number;
+  onResize: (width: number) => void;
+  onClose: () => void;
+  onOpenConversation: (conversation: ConversationDetail) => void;
+}) {
   const titleId = useId();
   const [conversations, setConversations] = useState<ConversationSummary[] | null>(null);
   const [filter, setFilter] = useState<ModeFilter>("all");
@@ -73,13 +84,44 @@ export function HistoryDrawer({ onClose, onOpenConversation }: { onClose: () => 
   const dismissed = useRef(false);
   const openingLock = useRef(false);
   const closeRef = useRef<HTMLButtonElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const columnResize = useRef<{ pointerId: number; startX: number; startWidth: number } | null>(null);
+  const stepWidth = (next: number) => onResize(Math.max(HISTORY_COLUMN_WIDTH.min, Math.min(HISTORY_COLUMN_WIDTH.max, next)));
+
+  // Edge drag: track the pointer until release; the width follows the pointer's horizontal travel.
+  const onResizePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || columnResize.current) return;
+    columnResize.current = { pointerId: event.pointerId, startX: event.clientX, startWidth: width };
+    event.currentTarget.setPointerCapture(event.pointerId);
+    event.preventDefault();
+  };
+  const onResizePointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = columnResize.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    stepWidth(drag.startWidth + event.clientX - drag.startX);
+  };
+  const onResizePointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (columnResize.current?.pointerId !== event.pointerId) return;
+    columnResize.current = null;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+  };
+  const onResizeKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    const step = event.shiftKey ? 64 : 16;
+    if (event.key === "ArrowLeft") stepWidth(width - step);
+    else if (event.key === "ArrowRight") stepWidth(width + step);
+    else if (event.key === "Home") stepWidth(HISTORY_COLUMN_WIDTH.min);
+    else if (event.key === "End") stepWidth(HISTORY_COLUMN_WIDTH.max);
+    else return;
+    event.preventDefault();
+    event.stopPropagation();
+  };
 
   useEffect(() => {
     mounted.current = true;
     dismissed.current = false;
-    closeRef.current?.focus();
+    (variant === "column" ? searchRef.current : closeRef.current)?.focus({ preventScroll: true });
     return () => { mounted.current = false; };
-  }, []);
+  }, [variant]);
 
   // Relative times stay honest while the drawer remains open.
   useEffect(() => {
@@ -164,7 +206,7 @@ export function HistoryDrawer({ onClose, onOpenConversation }: { onClose: () => 
 
   return (
     <div
-      className="history"
+      className={`history history-${variant}`}
       role="dialog"
       aria-labelledby={titleId}
       onKeyDown={(event: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -177,10 +219,12 @@ export function HistoryDrawer({ onClose, onOpenConversation }: { onClose: () => 
       }}
     >
       <div className="history-head">
-        <button ref={closeRef} className="nav history-back" onClick={close} title="返回对话（Esc）" aria-label="返回对话">
-          <HistoryIcon name="back" />
-        </button>
-        <span className="history-title" id={titleId}>历史会话</span>
+        {variant === "column" ? <img className="history-mark" src={productLogo} alt="" width="24" height="24" aria-hidden="true" /> : (
+          <button ref={closeRef} className="nav history-back" onClick={close} title="返回对话（Esc）" aria-label="返回对话">
+            <HistoryIcon name="back" />
+          </button>
+        )}
+        <span className="history-title" id={titleId}>{variant === "column" ? "最近" : "历史会话"}</span>
         <button className="nav" onClick={refresh} disabled={loading || openingId !== null} title="刷新列表" aria-label="刷新列表">
           <HistoryIcon name="refresh" />
         </button>
@@ -196,6 +240,7 @@ export function HistoryDrawer({ onClose, onOpenConversation }: { onClose: () => 
         <div className="history-search">
           <HistoryIcon name="search" />
           <input
+            ref={searchRef}
             value={titleQuery}
             onChange={(event) => setTitleQuery(event.target.value)}
             onKeyDown={(event) => {
@@ -216,6 +261,25 @@ export function HistoryDrawer({ onClose, onOpenConversation }: { onClose: () => 
           ) : null}
         </div>
       </div>
+      {variant === "column" ? (
+        <div
+          className="history-resizer"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="调整历史栏宽度"
+          aria-valuenow={width}
+          aria-valuemin={HISTORY_COLUMN_WIDTH.min}
+          aria-valuemax={HISTORY_COLUMN_WIDTH.max}
+          aria-valuetext={`${width} 像素`}
+          title="拖拽调整宽度（← → 微调，Shift 加速）"
+          tabIndex={0}
+          onPointerDown={onResizePointerDown}
+          onPointerMove={onResizePointerMove}
+          onPointerUp={onResizePointerUp}
+          onPointerCancel={onResizePointerUp}
+          onKeyDown={onResizeKeyDown}
+        />
+      ) : null}
       <p className="history-live" role="status" aria-atomic="true">{statusText}</p>
       {error ? (
         <div className="history-error-row">

@@ -323,6 +323,10 @@ export interface LayoutState {
   showFullUrls: boolean;
   /** The bookmarks bar band (H5) is visible; page views start below it. */
   showBookmarksBar: boolean;
+  /** Native macOS fullscreen: the system hides the real traffic lights, so the strip draws stand-ins. Never set elsewhere. */
+  fullScreen: boolean;
+  /** New-tab history column width in CSS pixels, clamped to the platform limits by the main process. */
+  historyColumnWidth: number;
   /** The agent sidebar (A1/A6) is visible; hidden means the page area widens. */
   panelVisible: boolean;
   /** Agent sidebar width in CSS pixels; mirrors the main process's contentBounds. */
@@ -345,6 +349,8 @@ export interface ShellApi {
   /** A bounded native menu for trusted product UI providers; no plugin-specific interpretation. */
   popupProductMenu(request: ProductMenuRequest): Promise<string | null>;
   layout(): Promise<LayoutState>;
+  /** Close, minimize or toggle native fullscreen for the focused window (the fullscreen stand-in lights). */
+  performWindowControl(action: "close" | "minimize" | "toggleFullScreen"): Promise<void>;
   setRailCollapsed(collapsed: boolean): Promise<void>;
   onLayoutChanged(listener: (state: LayoutState) => void): () => void;
   /** Cmd-L from the menu: focuses the address bar in the focused window's renderer. */
@@ -370,6 +376,8 @@ export interface ShellApi {
   onFindStep(listener: (forward: boolean) => void): () => void;
   /** Drag the sidebar's left edge (A1): resize and remember the width. */
   setPanelWidth(width: number): Promise<void>;
+  /** Resizes the new-tab history column; the main process clamps and persists it. */
+  setHistoryColumnWidth(width: number): Promise<void>;
   /** Cmd-\ or the View menu: show/hide the agent sidebar (A6). */
   togglePanel(): Promise<void>;
 }
@@ -469,6 +477,8 @@ export const IPC = {
   SHELL_FIND_PREVIOUS: "shell:find-previous",
   SHELL_SET_PANEL_WIDTH: "shell:set-panel-width",
   SHELL_TOGGLE_PANEL: "shell:toggle-panel",
+  SHELL_WINDOW_CONTROL: "shell:window-control",
+  SHELL_SET_HISTORY_COLUMN_WIDTH: "shell:set-history-column-width",
 } as const;
 
 export type { AgentSettings };

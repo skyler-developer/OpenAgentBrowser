@@ -112,7 +112,12 @@ a rounded composer and an upward mode menu. The mode menu supports arrow/Home/En
 restoration and outside-click dismissal. 新对话 stays available in every header state, including the
 empty new tab. The history drawer uses the same structure: back to the conversation, an 全部/对话/本机
 scope filter, title search, and date-grouped rows (今天/昨天/近 7 天/更早) carrying a status dot and a
-relative time instead of cards. The fourth header action switches between the existing 360
+relative time instead of cards. On the new-tab surface the drawer is a left column behind one header
+toggle (the composer stays usable beside it); its edge drags between 240 and 480px (capped at 45% of
+the surface) and the width persists in settings; the narrow sidebar keeps the full overlay with a
+back button. In native macOS fullscreen the system hides the traffic lights
+until the menu bar reveals; the shell draws stand-in lights in the strip's clearance and blanks
+the window title for that duration (Tabbit parity without native code). The fourth header action switches between the existing 360
 and 560px widths through the same `panelWidth` state and main-process bounds contract as dragging;
 it does not introduce another docking layout. Cloud tasks, sharing and other unavailable actions are
 not rendered as decorative buttons.

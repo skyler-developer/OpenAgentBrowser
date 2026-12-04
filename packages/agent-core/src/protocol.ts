@@ -9,6 +9,42 @@ export type AgentMode = "chat" | "local";
 /** The terminal-action categories the local mode still hands back to the user. */
 export type TerminalCategory = "login" | "password" | "payment" | "captcha" | "destructive-command";
 
+/** Response protocol family a custom provider speaks; the only two first-class formats (ExecPlan 模型供应商目录). */
+export type CustomApi = "openai-completions" | "anthropic-messages";
+
+/** How an anthropic-messages custom endpoint authenticates: `x-api-key` (default) or `Authorization: Bearer`. */
+export type CustomAuthStyle = "x-api-key" | "bearer";
+
+/** One user-defined model of a custom provider. Unset fields fall back to defaults at registration. */
+export interface CustomModelConfig {
+  id: string;
+  name?: string;
+  /** Positive integers; defaults and limits are enforced where the config is validated. */
+  contextWindow?: number;
+  maxTokens?: number;
+  /** Input modalities; defaults to `["text"]`. */
+  input?: ("text" | "image")[];
+}
+
+/** A user-defined provider; the persisted counterpart of pi's `registerProvider` input. */
+export interface CustomProviderConfig {
+  id: string;
+  name: string;
+  baseUrl: string;
+  api: CustomApi;
+  /** anthropic-messages only; openai-completions always uses Bearer. */
+  authStyle?: CustomAuthStyle;
+  models: CustomModelConfig[];
+}
+
+/** The slice of a custom provider the worker needs to register it with pi, plus the model list. */
+export interface CustomProviderRuntime {
+  baseUrl: string;
+  api: CustomApi;
+  authStyle?: CustomAuthStyle;
+  models: readonly CustomModelConfig[];
+}
+
 export interface ModelProviderSettings {
   /** Provider id; a built-in pi provider (e.g. "deepseek") or a custom one with `baseUrl`. */
   id: string;
@@ -19,7 +55,47 @@ export interface ModelProviderSettings {
   api?: string;
   /** Model id sent to the provider. */
   model: string;
+  /** Present only for custom providers: everything the worker needs to register it with pi. */
+  custom?: CustomProviderRuntime;
 }
+
+/** One chat model of the built-in catalog, mapped to a bounded, cloneable DTO. No price, auth or headers. */
+export interface ModelCatalogModel {
+  id: string;
+  name: string;
+  /** pi API family, e.g. "anthropic-messages"; informational only. */
+  api: string;
+  input: ("text" | "image")[];
+  reasoning: boolean;
+  contextWindow: number;
+  maxTokens: number;
+}
+
+/** One admissible built-in provider with its chat models. */
+export interface ModelCatalogProvider {
+  id: string;
+  name: string;
+  models: ModelCatalogModel[];
+}
+
+/** A model-list fetch against a custom endpoint. Only ever issued by an explicit user action. */
+export interface DiscoverModelsRequest {
+  api: CustomApi;
+  baseUrl: string;
+  /** Optional; local endpoints may run without one. */
+  apiKey?: string;
+  /** Existing custom provider whose stored key may be reused after the main process verifies that
+   * the endpoint still matches its saved configuration. Never sent as a provider request field. */
+  providerId?: string;
+  /** anthropic-messages only: use Bearer instead of x-api-key. */
+  authStyle?: CustomAuthStyle;
+}
+
+/** Result of a model-list fetch. `unsupported` is a normal outcome, not an error (many compatible
+ * endpoints implement no list API). Messages never contain the key, auth headers or URL userinfo. */
+export type DiscoverModelsResult =
+  | { status: "ok"; models: string[] }
+  | { status: "unsupported" | "unauthorized" | "invalid" | "network"; message: string };
 
 /** Everything the agent needs from the shell's settings. Sent on init and whenever settings change. */
 export interface AgentSettings {
@@ -59,19 +135,45 @@ export interface AgentPrompt {
   text: string;
   /** The mode this prompt runs under; fixed when the prompt is sent. */
   mode: AgentMode;
-  /** Conversation file to continue (from the task history). Omit to continue the current conversation. */
-  resume?: string;
+  /** Session file of the conversation to continue. Omit for a brand-new conversation. */
+  conversation?: string;
+  /** True when continuing a conversation loaded from history: the prompt gets the continuation note. */
+  continued?: boolean;
 }
 
+/** Releases every conversation that is not running a prompt (ADR 0013). */
 export interface AgentReset {
   type: "reset";
 }
 
+/** Aborts the prompt with this id; other conversations keep running. */
 export interface AgentCancel {
   type: "cancel";
+  id: number;
 }
 
-export type HostToAgent = AgentInit | AgentSettingsUpdate | AgentTabsUpdate | AgentPrompt | AgentReset | AgentCancel;
+/** Asks the worker for the offline built-in catalog. The response is cached by the main process. */
+export interface AgentCatalogList {
+  type: "modelCatalog.list";
+  requestId: number;
+}
+
+/** Asks the worker to fetch a custom endpoint's model list; supersedes any earlier discover request. */
+export interface AgentCatalogDiscover {
+  type: "modelCatalog.discover";
+  requestId: number;
+  request: DiscoverModelsRequest;
+}
+
+export type HostToAgent =
+  | AgentInit
+  | AgentSettingsUpdate
+  | AgentTabsUpdate
+  | AgentPrompt
+  | AgentReset
+  | AgentCancel
+  | AgentCatalogList
+  | AgentCatalogDiscover;
 
 export type AgentEvent =
   | { kind: "tool"; phase: "start" | "end"; callId: string; tool: string; input?: string; /** Tool result summary, end events only (A3 detail). */ output?: string; isError?: boolean; durationMs?: number }
@@ -86,6 +188,9 @@ export type AgentEvent =
   | { kind: "file"; path: string }
   /** Token usage of one assistant turn, for the panel's usage badge (A4). */
   | { kind: "usage"; input: number; output: number; cacheRead: number; cacheWrite: number }
+  /** The model this task actually runs with; emitted by the shell once per prompt, before it
+   * reaches the worker, so the panel can show the real model even before the first reply. */
+  | { kind: "model"; providerId: string; providerName: string; modelId: string; modelName: string }
   /** The conversation file this task runs in, so the task record can point back to it. */
   | { kind: "session"; sessionFile: string; mode: AgentMode }
   | { kind: "done"; id: number; text: string; sessionFile: string }
@@ -96,4 +201,8 @@ export type AgentEvent =
 export type AgentToHost =
   | { type: "ready" }
   | { type: "tabs.request" }
-  | { type: "event"; event: AgentEvent };
+  | { type: "modelCatalog.result"; requestId: number; providers: ModelCatalogProvider[] }
+  | { type: "modelCatalog.failure"; requestId: number; message: string }
+  | { type: "modelCatalog.discoverResult"; requestId: number; result: DiscoverModelsResult }
+  /** `id` is the prompt the event belongs to (ADR 0013); null only outside any prompt. */
+  | { type: "event"; id: number | null; event: AgentEvent };

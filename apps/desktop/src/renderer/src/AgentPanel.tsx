@@ -1,37 +1,12 @@
-import { forwardRef, useCallback, useEffect, useEffectEvent, useImperativeHandle, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import type { AgentEvent, AgentMode, AgentState, ConversationDetail, TabSummary } from "../../shared/ipc";
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import type { AgentMode, AgentState, ConversationDetail, ModelSelectionUpdate, TabSummary } from "../../shared/ipc";
 import { copyText, Markdown } from "./Markdown";
+import { conversations } from "./conversations";
+import { formatTokens, MODE_LABEL, OUTCOME_LABEL, toolDetail, type Entry } from "./agent-entries";
+import { resolveModelName, useModelCatalog } from "./ModelCatalogClient";
+import { ModelSwitcher, type ModelSelectionView } from "./ModelSwitcher";
 import productLogo from "./assets/product-logo.png";
 
-interface Entry {
-  key: number;
-  kind: "user" | "agent" | "tool" | "handoff" | "mode" | "file" | "result" | "blocked";
-  text: string;
-  running?: boolean;
-  incomplete?: boolean;
-  error?: boolean;
-  /** For file entries: the path to reveal. */
-  path?: string;
-  /** Tool entries: raw tool name + arguments for the expanded detail (A3). */
-  tool?: string;
-  input?: string;
-  output?: string;
-  /** Tool rows: finished duration (ms) for group totals. */
-  durationMs?: number;
-  /** Tool rows: start timestamp for the live elapsed timer while running. */
-  startedAt?: number;
-  /** Agent rows: text is still streaming in; the caret shows and the final `message` replaces it. */
-  streaming?: boolean;
-}
-
-export interface AgentPanelHandle {
-  /** Enter a stored conversation and resume its session on the next prompt. */
-  continueConversation(conversation: ConversationDetail): void;
-  /** Focus after the parent has dismissed any overlay. */
-  focusComposer(): void;
-}
-
-const MODE_LABEL: Record<AgentMode, string> = { chat: "对话", local: "本机" };
 const SEARCH_MODIFIER = navigator.platform.startsWith("Mac") ? "Meta" : "Control";
 const SEARCH_SUGGEST_DELAY_MS = 250;
 const MODE_MENU_EXIT_MS = 120;
@@ -61,140 +36,6 @@ function PanelIcon({ name }: { name: keyof typeof ICON_PATH | "stop" }) {
   );
 }
 
-const OUTCOME_LABEL = { done: "完成", cancelled: "已停止", failed: "失败" } as const;
-
-/** Friendly one-line summaries for the tool-step blocks (A3). */
-const TOOL_LABEL: Record<string, string> = {
-  browser_navigate: "打开网页",
-  browser_click: "点击页面元素",
-  browser_type: "填写内容",
-  browser_extract_text: "读取网页内容",
-  browser_screenshot: "网页截图",
-  web_search: "网页搜索",
-  bash: "执行命令",
-  read: "读取文件",
-  write: "写入文件",
-  list_tabs: "查看标签页",
-};
-
-/** Shared tool-detail block: friendly name, raw tool name, arguments and (end events) the result.
- * `{}` / `[]` from a no-argument tool reads as "(无参数)" instead of a confusing empty object. */
-function toolDetail(tool: string | undefined, input: string | undefined, output?: string): string {
-  const empty = !input || /^\s*(\{\s*\}|\[\s*\])\s*$/.test(input);
-  const lines = [`${TOOL_LABEL[tool ?? ""] ?? tool ?? ""}（${tool ?? ""}）`, `参数：${empty ? "（无参数）" : input}`];
-  if (output) lines.push(`结果：${output}`);
-  return lines.join("\n");
-}
-
-/** Compact token totals for the footer: 12.3k in / 0.8k out. */
-function formatTokens(count: number): string {
-  if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(1)}M`;
-  if (count >= 1_000) return `${(count / 1_000).toFixed(1)}k`;
-  return String(count);
-}
-
-interface TaskCounters {
-  startedAt: number;
-  tools: number;
-  files: number;
-}
-
-/** One summary line per task: outcome, elapsed time (when known), tool calls, files produced.
- * `startedAt` stays 0 for prompts sent outside the panel (e.g. straight through the agent API). */
-function outcomeLine(outcome: keyof typeof OUTCOME_LABEL, task: TaskCounters): string {
-  const parts: string[] = [];
-  if (task.startedAt > 0) parts.push(`${((Date.now() - task.startedAt) / 1000).toFixed(1)}s`);
-  parts.push(`${task.tools} 次工具调用`);
-  if (task.files) parts.push(`${task.files} 个文件`);
-  return `${OUTCOME_LABEL[outcome]} · ${parts.join(" · ")}`;
-}
-
-/** Turns an agent event into panel entries and updates the task counters. */
-function entriesFor(event: AgentEvent, key: { current: number }, task: TaskCounters): Entry[] {
-  switch (event.kind) {
-    case "handoff":
-      return [{ key: ++key.current, kind: "handoff", text: `${event.reason} 请你亲手完成这一步，然后告诉 Agent 继续。` }];
-    case "blocked":
-      return [{ key: ++key.current, kind: "blocked", text: `${event.host} 在「AI 不可访问的网站」名单里，已拒绝。` }];
-    case "file":
-      task.files += 1;
-      return [{ key: ++key.current, kind: "file", text: event.path.split("/").pop() ?? event.path, path: event.path }];
-    case "tool": {
-      // The row keeps a friendly summary; the raw tool call lives in the always-present detail node
-      // (CSS-hidden when collapsed) so the row stays verifiable and the expansion has real content.
-      if (event.phase === "start") {
-        task.tools += 1;
-        return [{ key: ++key.current, kind: "tool", text: TOOL_LABEL[event.tool] ?? event.tool, running: true, tool: event.tool, input: event.input, startedAt: Date.now() }];
-      }
-      return [
-        {
-          key: ++key.current,
-          kind: "tool",
-          text: `${TOOL_LABEL[event.tool] ?? event.tool} · ${event.durationMs ?? 0} ms${event.isError ? " · 失败" : ""}`,
-          error: event.isError,
-          tool: event.tool,
-          output: event.output,
-          durationMs: event.durationMs,
-        },
-      ];
-    }
-    case "message":
-      return [{ key: ++key.current, kind: "agent", text: event.text.trim() }];
-    case "error":
-      return [
-        { key: ++key.current, kind: "agent", text: event.message, error: true },
-        { key: ++key.current, kind: "result", text: outcomeLine("failed", task), error: true },
-      ];
-    case "done":
-      return [{ key: ++key.current, kind: "result", text: outcomeLine("done", task) }];
-    case "cancelled":
-      return [{ key: ++key.current, kind: "result", text: outcomeLine("cancelled", task) }];
-    case "text_delta":
-    case "usage":
-    case "session":
-      return [];
-  }
-}
-
-/** Replay retained turns in order. Each turn already shows its outcome, so omit closing result rows. */
-function replayEntries(conversation: ConversationDetail) {
-  const key = { current: 0 };
-  const usage = { input: 0, output: 0 };
-  const entries: Entry[] = [];
-  for (const turn of conversation.turns) {
-    const counters: TaskCounters = { startedAt: 0, tools: 0, files: 0 };
-    const inputs = new Map<string, string | undefined>();
-    entries.push(
-      { key: ++key.current, kind: "user", text: turn.text },
-      {
-        key: ++key.current,
-        kind: "mode",
-        text: `${MODE_LABEL[turn.mode]} · ${turn.outcome ? OUTCOME_LABEL[turn.outcome] : "未完成"} · ${new Date(turn.startedAt).toLocaleString()}`,
-      },
-    );
-    for (const event of turn.events) {
-      if (event.kind === "usage") {
-        usage.input += event.input;
-        usage.output += event.output;
-        continue;
-      }
-      if (event.kind === "session" || event.kind === "done" || event.kind === "cancelled") continue;
-      if (event.kind === "tool") {
-        if (event.phase === "start") {
-          inputs.set(event.callId, event.input);
-        } else {
-          entries.push(...entriesFor(event, key, counters).map((entry) => ({ ...entry, input: inputs.get(event.callId) })));
-        }
-        continue;
-      }
-      entries.push(...entriesFor(event, key, counters).filter((entry) => entry.kind !== "result"));
-    }
-  }
-  if (!conversation.sessionFile) {
-    entries.push({ key: ++key.current, kind: "mode", text: "该任务没有保存会话记录，新的提问会开启新对话。" });
-  }
-  return { entries, usage, lastKey: key.current };
-}
 
 type Block = { kind: "single"; entry: Entry } | { kind: "tools"; key: number; entries: Entry[] };
 
@@ -224,12 +65,27 @@ function fileBadge(name: string): string {
   return ext ? ext.toUpperCase().slice(0, 4) : "文件";
 }
 
+export interface AgentPanelHandle {
+  /** Enter a stored conversation and resume its session on the next prompt. */
+  continueConversation(conversation: ConversationDetail): void;
+  /** Shows a conversation that is still in memory (e.g. running in the background). */
+  showConversation(id: string): void;
+  /** Focus after the parent has dismissed any overlay. */
+  focusComposer(): void;
+}
+
 // The sidebar follows the conversation tail only while the reader is at the bottom.
 export const AgentPanel = forwardRef<
   AgentPanelHandle,
-  { activeTab?: TabSummary; model: string; panelWidth: number; variant?: "sidebar" | "newTab"; onPanelWidthChange: (width: number) => void; historyOpen: boolean; onToggleHistory: (trigger: HTMLButtonElement) => void; onPromptSent: () => void; inert?: boolean }
->(function AgentPanel({ activeTab, model, panelWidth, variant = "sidebar", onPanelWidthChange, historyOpen, onToggleHistory, onPromptSent, inert = false }, ref) {
-  const [entries, setEntries] = useState<Entry[]>([]);
+  { activeTab?: TabSummary; modelView: ModelSelectionView | null; onModelSave: (patch: ModelSelectionUpdate) => Promise<void>; onOpenSettings: (trigger: HTMLElement | null) => void; panelWidth: number; variant?: "sidebar" | "newTab"; onPanelWidthChange: (width: number) => void; historyOpen: boolean; onToggleHistory: (trigger: HTMLButtonElement) => void; onPromptSent: () => void; inert?: boolean }
+>(function AgentPanel({ activeTab, modelView, onModelSave, onOpenSettings, panelWidth, variant = "sidebar", onPanelWidthChange, historyOpen, onToggleHistory, onPromptSent, inert = false }, ref) {
+  // Entries and usage come from the conversation on screen; other conversations keep recording
+  // in the store while the panel shows this one (ADR 0013).
+  const active = useSyncExternalStore(conversations.subscribe, conversations.active);
+  const activeId = useSyncExternalStore(conversations.subscribe, conversations.activeId);
+  const entries = active.entries;
+  const runningList = useSyncExternalStore(conversations.subscribe, conversations.running);
+  const background = useMemo(() => runningList.filter((item) => !item.active), [runningList]);
   const [state, setState] = useState<AgentState | null>(null);
   const [actionPending, setActionPending] = useState<"submit" | "reset" | "mode" | "search" | null>(null);
   const [stopPending, setStopPending] = useState(false);
@@ -245,7 +101,10 @@ export const AgentPanel = forwardRef<
   const [composerActionsDismissed, setComposerActionsDismissed] = useState(false);
   const [composerComposing, setComposerComposing] = useState(false);
   const [completions, setCompletions] = useState<{ tabId: string; draft: string; rows: string[] } | null>(null);
-  const [usage, setUsage] = useState({ input: 0, output: 0 });
+  const usage = active.usage;
+  const catalog = useModelCatalog();
+  // Footer placeholder before a task announces its actual model: the current default selection.
+  const defaultModelName = modelView ? resolveModelName(catalog.providers, modelView.customProviders, modelView.selectedModel) : "";
   const [expanded, setExpanded] = useState<ReadonlySet<number>>(new Set());
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -255,15 +114,8 @@ export const AgentPanel = forwardRef<
   const [modeOpen, setModeOpen] = useState(false);
   const [modeClosing, setModeClosing] = useState(false);
   const [copiedKey, setCopiedKey] = useState<number | null>(null);
-  const key = useRef(0);
-  const pendingStarts = useRef(new Map<string, number>());
-  // Key of the agent row that streamed text is accumulating into, or null before the first delta.
-  const streamingKey = useRef<number | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const atBottomRef = useRef(true);
-  const task = useRef<TaskCounters>({ startedAt: 0, tools: 0, files: 0 });
-  /** The next prompt resumes the selected file, or starts fresh if it was never saved. */
-  const resumeRef = useRef<string | null | undefined>(undefined);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const bingActionRef = useRef<HTMLButtonElement>(null);
   const searchTriggerRef = useRef<HTMLButtonElement>(null);
@@ -300,24 +152,49 @@ export const AgentPanel = forwardRef<
     return () => cancelAnimationFrame(frame);
   }, [variant, inert]);
 
+  /** Conversation-independent view state is reset whenever another conversation comes on screen. */
+  const resetViewState = (status: string) => {
+    setStatus(status);
+    setActionError("");
+    setStopPending(false);
+    stopLock.current = false;
+    setExpanded(new Set());
+    setGroupOverrides(new Map());
+    setCopiedKey(null);
+    setSearchOpen(false);
+    setQuery("");
+    setCompletions(null);
+    atBottomRef.current = true;
+    setAtBottom(true);
+  };
+
+  // Switching tabs puts a different conversation on screen (ADR 0014); it starts with clean view
+  // state, like the imperative switches below. Focus is not touched: the user just picked a tab.
+  const shownId = useRef(activeId);
+  useEffect(() => {
+    if (shownId.current === activeId) return;
+    shownId.current = activeId;
+    resetViewState("");
+  }, [activeId]);
+
   useImperativeHandle(ref, () => ({
     focusComposer() { setFocusSeq((seq) => seq + 1); },
     continueConversation(conversation) {
-      resumeRef.current = conversation.sessionFile ?? null;
-      const replayed = replayEntries(conversation);
-      key.current = replayed.lastKey;
-      pendingStarts.current.clear();
-      setEntries(replayed.entries);
+      conversations.loadFromHistory(conversation);
+      // Claim the id here so the activeId effect below does not clear the status text just set.
+      shownId.current = conversations.activeId();
       const outcome = conversation.turns.at(-1)?.outcome;
-      setStatus(outcome ? OUTCOME_LABEL[outcome] : "历史会话 · 未完成");
-      setActionError("");
-      setUsage(replayed.usage);
-      setExpanded(new Set());
-      setGroupOverrides(new Map());
-      setSearchOpen(false);
-      setQuery("");
-      atBottomRef.current = true;
-      setAtBottom(true);
+      resetViewState(outcome ? OUTCOME_LABEL[outcome] : "历史会话 · 未完成");
+      setFocusSeq((seq) => seq + 1);
+    },
+    /** Shows a conversation that is still in memory, typically one running in the background. */
+    showConversation(id) {
+      const snapshot = conversations.get(id);
+      if (!snapshot) return;
+      conversations.activate(id);
+      // Claim the id here so the activeId effect below does not clear the status text just set.
+      shownId.current = id;
+      resetViewState(snapshot.running ? "任务执行中" : snapshot.outcome ? OUTCOME_LABEL[snapshot.outcome] : "");
       setFocusSeq((seq) => seq + 1);
     },
   }));
@@ -360,61 +237,10 @@ export const AgentPanel = forwardRef<
       },
       () => { if (!cancelled) setActionError("无法读取权限模式，请重试读取。"); },
     );
-    const offEvent = window.oab.agent.onEvent((event: AgentEvent) => {
-      if (event.kind === "handoff") setStatus("需要接管");
-      if (event.kind === "done" || event.kind === "cancelled" || event.kind === "error") {
-        setStatus(event.kind === "done" ? "完成" : event.kind === "cancelled" ? "已停止" : "失败");
-        stopLock.current = false;
-        setStopPending(false);
-        pendingStarts.current.clear();
-        streamingKey.current = null;
-        setEntries((current) => current.map((entry) => {
-          if (entry.running) return { ...entry, running: false, incomplete: true, text: `${entry.text} · 未收到完成结果` };
-          return entry.streaming ? { ...entry, streaming: false } : entry;
-        }));
-      }
-      if (event.kind === "text_delta") {
-        // First delta opens an agent row; later ones append to it, so the reply grows in place.
-        const openKey = streamingKey.current;
-        if (openKey === null) {
-          const entry: Entry = { key: ++key.current, kind: "agent", text: event.delta, streaming: true };
-          streamingKey.current = entry.key;
-          setEntries((current) => [...current, entry]);
-        } else {
-          setEntries((current) => current.map((entry) => entry.key === openKey ? { ...entry, text: entry.text + event.delta } : entry));
-        }
-        return;
-      }
-      if (event.kind === "message") {
-        // The finished text supersedes what streamed in; without a streamed row it is a plain append.
-        const openKey = streamingKey.current;
-        streamingKey.current = null;
-        if (openKey !== null) {
-          setEntries((current) => current.map((entry) => entry.key === openKey ? { ...entry, text: event.text.trim(), streaming: false } : entry));
-          return;
-        }
-      }
-      if (event.kind === "usage") {
-        setUsage((current) => ({ input: current.input + event.input, output: current.output + event.output }));
-        return;
-      }
-      if (event.kind === "tool" && event.phase === "end") {
-        const startKey = pendingStarts.current.get(event.callId);
-        pendingStarts.current.delete(event.callId);
-        if (startKey !== undefined) {
-          // Replace the "running" row in place so each call is one line; keep the start's detail.
-          const ended = entriesFor(event, { current: 0 }, { startedAt: 0, tools: 0, files: 0 })[0]!;
-          setEntries((current) =>
-            current.map((entry) =>
-              entry.key === startKey ? { ...entry, text: ended.text, running: false, error: ended.error, output: ended.output, durationMs: ended.durationMs } : entry,
-            ),
-          );
-          return;
-        }
-      }
-      const next = entriesFor(event, key, task.current);
-      if (event.kind === "tool" && event.phase === "start") pendingStarts.current.set(event.callId, next[0]!.key);
-      if (next.length) setEntries((current) => [...current, ...next]);
+    // Entries are recorded by the conversation store for every conversation; the panel only reacts
+    // to the conversation on screen (ADR 0013).
+    const offEvent = window.oab.agent.onEvent((taskId, event) => {
+      if (event.kind === "handoff" && conversations.owns(taskId)) setStatus("需要接管");
     });
     return () => {
       cancelled = true;
@@ -424,6 +250,18 @@ export const AgentPanel = forwardRef<
       offEvent();
     };
   }, [initialRetry]);
+
+  // A conversation that stopped (finished, cancelled or failed) while buffered events were replayed
+  // still has to release Stop and show its outcome.
+  const wasRunning = useRef(active.running);
+  useEffect(() => {
+    if (wasRunning.current && !active.running) {
+      stopLock.current = false;
+      setStopPending(false);
+      setStatus(active.outcome ? OUTCOME_LABEL[active.outcome] : "");
+    }
+    wasRunning.current = active.running;
+  }, [active.running, active.outcome]);
 
   // Live elapsed time for running tool rows.
   useEffect(() => {
@@ -490,8 +328,9 @@ export const AgentPanel = forwardRef<
     }
   }, [searchOpen, inert]);
 
-  const running = state === "running";
-  const busy = running || actionPending !== null || state === null || !modeReady;
+  // "Running" is per conversation: another one may keep working in the background.
+  const running = active.running;
+  const busy = actionPending !== null || state === null || !modeReady;
   const draft = input.trim();
   const showComposerActions = variant === "newTab" && Boolean(draft) && !composerActionsDismissed;
   const tabId = activeTab?.id;
@@ -584,47 +423,24 @@ export const AgentPanel = forwardRef<
     void switchMode(next);
   };
 
-  const newConversation = async (fromNewTab = false) => {
-    if (busy || actionLock.current) return;
-    actionLock.current = true;
-    setActionPending("reset");
-    setActionError("");
-    try {
-      await window.oab.agent.reset();
-      if (!mounted.current) return;
-      setEntries([]);
-      streamingKey.current = null;
-      if (fromNewTab || variant === "newTab") setInput((draft) => draft === input ? "" : draft);
-      setUsage({ input: 0, output: 0 });
-      setExpanded(new Set());
-      setGroupOverrides(new Map());
-      resumeRef.current = undefined;
-      setStatus("");
-      setQuery("");
-      setSearchOpen(false);
-      atBottomRef.current = true;
-      setAtBottom(true);
-      if (!fromNewTab) setFocusSeq((seq) => seq + 1);
-    } catch { if (mounted.current) setActionError("新建对话失败，当前对话已保留，请重试。"); }
-    finally {
-      actionLock.current = false;
-      if (mounted.current) setActionPending(null);
-    }
+  // A new conversation only switches the panel to an empty one; whatever is running keeps going
+  // in the background and stays reachable from the history list (ADR 0013).
+  const newConversation = () => {
+    if (!active.running && !active.entries.length && !input && !active.sessionFile) return;
+    conversations.startDraft();
+    resetViewState("");
+    if (variant === "newTab") setInput((draft) => draft === input ? "" : draft);
+    setFocusSeq((seq) => seq + 1);
   };
-
-  const onNewTab = useEffectEvent(() => {
-    // Consume creation once. A tab opened while busy must not reset the conversation later.
-    if (busy || actionLock.current || (!entries.length && !input)) return;
-    void newConversation(true);
-  });
-  useEffect(() => window.oab.tabs.onNewTab(() => onNewTab()), []);
 
   const stop = async () => {
     if (!running || stopLock.current) return;
+    const taskId = active.taskId;
+    if (!taskId) return;
     stopLock.current = true;
     setStopPending(true);
     setActionError("");
-    try { await window.oab.agent.cancel(); }
+    try { await window.oab.agent.cancel(taskId); }
     catch {
       stopLock.current = false;
       if (mounted.current) {
@@ -637,37 +453,38 @@ export const AgentPanel = forwardRef<
 
   const submit = () => {
     const text = input.trim();
-    if (!text || busy || actionLock.current) return;
+    if (!text || busy || actionLock.current || active.running) return;
+    if (conversations.sessionRunningElsewhere(active.sessionFile)) {
+      setActionError("该会话正在另一个标签中执行任务，请等待完成或先停止后再发送。输入已保留。");
+      return;
+    }
     actionLock.current = true;
     setActionPending("submit");
     setActionError("");
     setStatus("");
     setQuery("");
     setSearchOpen(false);
-    const resume = resumeRef.current;
-    resumeRef.current = undefined;
-    const previousEntries = entries;
-    const previousUsage = usage;
-    const userEntry: Entry = { key: ++key.current, kind: "user", text };
-    setEntries((current) => resume === null ? [userEntry] : [...current, userEntry]);
-    if (resume === null) setUsage({ input: 0, output: 0 });
+    // A conversation with a file continues it (with the history note only on its first prompt after
+    // being loaded from the task list); anything else starts a new conversation.
+    const { sessionFile, continued } = active;
+    const conversationId = conversations.beginPrompt(text);
     setInput("");
-    task.current = { startedAt: Date.now(), tools: 0, files: 0 };
     atBottomRef.current = true;
     setAtBottom(true);
     // The history drawer covers the panel; it must not hide the running task or its Stop button.
     onPromptSent();
-    void window.oab.agent.prompt(text, resume).catch(() => {
-      if (!mounted.current) return;
-      resumeRef.current = resume;
-      setEntries((current) => resume === null ? [...previousEntries, ...current.filter((entry) => entry.key !== userEntry.key)] : current.filter((entry) => entry.key !== userEntry.key));
-      if (resume === null) setUsage(previousUsage);
-      setInput((draft) => draft ? `${text}\n\n${draft}` : text);
-      setActionError("任务提交失败，输入已保留，请重试。");
-    }).finally(() => {
-      actionLock.current = false;
-      if (mounted.current) setActionPending(null);
-    });
+    void window.oab.agent.prompt(text, sessionFile ? { conversation: sessionFile, ...(continued ? { continued: true } : {}) } : {})
+      .then((taskId) => conversations.attach(conversationId, taskId))
+      .catch(() => {
+        conversations.failPrompt(conversationId);
+        if (!mounted.current || conversations.activeId() !== conversationId) return;
+        setInput((draft) => draft ? `${text}\n\n${draft}` : text);
+        setActionError("任务提交失败，输入已保留，请重试。");
+      })
+      .finally(() => {
+        actionLock.current = false;
+        if (mounted.current) setActionPending(null);
+      });
   };
 
   const searchBing = (term = draft) => {
@@ -767,7 +584,11 @@ export const AgentPanel = forwardRef<
                 <button className="message-action" title={copiedKey === entry.key ? "已复制" : "复制回答"} aria-label={copiedKey === entry.key ? "已复制" : "复制回答"} onClick={() => void copyAnswer(entry)}>
                   <PanelIcon name={copiedKey === entry.key ? "check" : "copy"} />
                 </button>
-                <span className="message-model">由 {model || "未配置模型"} AI 生成</span>
+                {/* Each reply retains its own model across later turns; only legacy rows without
+                    metadata use the conversation/default placeholder. */}
+                <span className="message-model" title={(entry.model ?? active.model) ? `${(entry.model ?? active.model)!.providerName} · ${(entry.model ?? active.model)!.modelId}` : undefined}>
+                  由 {(entry.model ?? active.model)?.modelName ?? (defaultModelName || "未配置模型")} AI 生成
+                </span>
               </div>
             ) : null}
           </div>
@@ -817,10 +638,11 @@ export const AgentPanel = forwardRef<
   };
 
   return (
-    <div className={`agent-panel ${mode === "local" ? "local" : ""} ${variant === "newTab" ? "new-tab" : ""} ${newTabEmpty ? "empty" : ""} ${variant === "newTab" && historyOpen ? "history-open" : ""}`} inert={inert}>
+    <div className={`agent-panel ${mode === "local" ? "local" : ""} ${variant === "newTab" ? "new-tab" : ""} ${newTabEmpty ? "empty" : ""} ${variant === "newTab" && historyOpen ? "history-column-open" : ""}`} inert={inert}>
       <div className="agent-head">
-        {variant === "newTab" && !newTabEmpty ? <h1 className="new-tab-title" title={conversationTitle}>{conversationTitle}</h1> : null}
         {variant === "sidebar" && mode === "local" ? <span className="badge-local">本机</span> : null}
+        {/* The new-tab surface keeps its actions in the top-left corner in every state, so they come
+            before the conversation title rather than being pushed to the right. */}
         <span className="head-actions">
           {variant === "newTab" ? (
             // Tabbit-shaped: the new-tab surface keeps history in a left column behind one toggle.
@@ -828,10 +650,10 @@ export const AgentPanel = forwardRef<
               <PanelIcon name="panelLeft" />
             </button>
           ) : null}
-          <button className="nav" title="新对话" aria-label="新对话" onClick={() => void newConversation()} disabled={busy}>
+          <button className="nav" title="新对话" aria-label="新对话" onClick={() => newConversation()} disabled={!active.running && !active.entries.length && !input && !active.sessionFile}>
             <PanelIcon name="new" />
           </button>
-          {variant === "sidebar" ? <button className="nav" title="历史会话" aria-label="历史会话" onClick={(event) => onToggleHistory(event.currentTarget)} disabled={busy}>
+          {variant === "sidebar" ? <button className="nav" title="历史会话" aria-label="历史会话" onClick={(event) => onToggleHistory(event.currentTarget)}>
             <PanelIcon name="history" />
           </button> : null}
           {!newTabEmpty ? <button ref={searchTriggerRef} className={`nav ${searchOpen ? "on" : ""}`} title="搜索对话" aria-label="搜索对话" aria-expanded={searchOpen} onClick={() => {
@@ -847,6 +669,7 @@ export const AgentPanel = forwardRef<
             <PanelIcon name={panelWidth >= 520 ? "collapse" : "expand"} />
           </button> : null}
         </span>
+        {variant === "newTab" && !newTabEmpty ? <h1 className="new-tab-title" title={conversationTitle}>{conversationTitle}</h1> : null}
       </div>
       {searchOpen ? (
         <div className="agent-search" onKeyDown={(event) => {
@@ -869,7 +692,13 @@ export const AgentPanel = forwardRef<
           </span>
         </div>
       ) : null}
-      <div className="agent-thread">
+      <div className="agent-thread" data-task-id={active.taskId ?? undefined}>
+        {background.length && !historyOpen ? (
+          <div className="background-note" role="status">
+            <span>{background.length} 个会话在后台回复</span>
+            <button type="button" className="background-switch" onClick={(event) => onToggleHistory(event.currentTarget)}>查看</button>
+          </div>
+        ) : null}
         <div className="agent-log" role="region" aria-label="对话内容" tabIndex={0} ref={listRef} onScroll={onScroll}>
           {needle && visible.length === 0 ? (
             <div className="agent-no-match">
@@ -1036,9 +865,7 @@ export const AgentPanel = forwardRef<
               ) : null}
             </div>
             <div className="agent-foot">
-              <span className="agent-model" title={model ? `${model}（设置页可改）` : "未配置模型"}>
-                {model || "未配置模型"}
-              </span>
+              <ModelSwitcher id="agent-model-switcher" view={modelView} onOpenSettings={onOpenSettings} onSave={onModelSave} onError={setActionError} />
               {usage.input + usage.output > 0 ? (
                 <span className="agent-tokens" title="本对话累计 token">
                   {formatTokens(usage.input)} in / {formatTokens(usage.output)} out

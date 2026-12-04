@@ -2,10 +2,11 @@
 const assert = require("node:assert/strict");
 const { execFile } = require("node:child_process");
 const { copyFile, mkdtemp, mkdir, readFile, rm, writeFile } = require("node:fs/promises");
+const { readFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { promisify } = require("node:util");
-const { app, BrowserWindow, Menu, nativeTheme } = require("electron");
+const { app, BrowserWindow, ipcMain, Menu, nativeTheme } = require("electron");
 
 async function until(label, predicate) {
   const end = Date.now() + 5000;
@@ -22,7 +23,37 @@ async function launchShell(profile) {
   await import("../out/main/index.js");
   await until("browser shell", () => BrowserWindow.getAllWindows().length > 0);
   const window = BrowserWindow.getAllWindows()[0];
+  // Focus assertions need the shell to be the key window even when another app is in front.
+  window.show(); window.focus(); app.focus({ steal: true });
+  // Verifies fail with a bare "Script failed to execute" when a renderer script throws; surface
+  // the console so failures name the actual error instead.
+  window.webContents.on("console-message", (_event, _level, message) => { if (message.includes("error") || message.includes("Error")) console.log(`[renderer] ${message}`); });
   const js = (fn, ...args) => window.webContents.executeJavaScript(`(${fn})(...${JSON.stringify(args)})`);
+  // This harness never runs a real agent utility process (its CDP endpoint is not up by the time the
+  // shell starts), and the model settings page reads the provider catalog from that process. Stub
+  // the catalog IPC with a representative DTO slice; the real catalog is covered by
+  // tools/model-catalog.test.mjs and verify:agent.
+  ipcMain.removeHandler("settings:model-catalog");
+  ipcMain.handle("settings:model-catalog", () => ({
+    providers: [
+      {
+        id: "deepseek",
+        name: "DeepSeek",
+        models: [
+          { id: "deepseek-flash", name: "DeepSeek Flash", api: "openai-completions", input: ["text"], reasoning: false, contextWindow: 128000, maxTokens: 8192 },
+          { id: "deepseek-chat", name: "DeepSeek Chat", api: "openai-completions", input: ["text"], reasoning: false, contextWindow: 128000, maxTokens: 8192 },
+        ],
+      },
+      {
+        id: "anthropic",
+        name: "Anthropic",
+        models: [
+          { id: "claude-sonnet-4", name: "Claude Sonnet 4", api: "anthropic-messages", input: ["text", "image"], reasoning: true, contextWindow: 200000, maxTokens: 16384 },
+          { id: "claude-haiku-4", name: "Claude Haiku 4", api: "anthropic-messages", input: ["text", "image"], reasoning: true, contextWindow: 200000, maxTokens: 8192 },
+        ],
+      },
+    ],
+  }));
   return { window, js };
 }
 
@@ -39,9 +70,11 @@ async function main() {
     await verifyBundledVerticalTabs(js);
     await verifyThemePreference(js, settingsFile);
     await verifySettingsExperience(window, js, settingsFile);
+    await verifyModelSwitcher(window, js, settingsFile);
     await verifyShellUi(window, js);
     await verifyThemeRestart(settingsFile);
     await verifyNewTabWindow(window, js);
+    await verifyPagePopups(window, js);
     await verifyLastTabClosesWindow(window, js);
   } finally {
     nativeTheme.themeSource = sourceTheme;
@@ -81,18 +114,122 @@ async function verifySettingsExperience(window, js, settingsFile) {
     await js(() => document.querySelector(".settings-save-state")?.textContent === "所有更改已保存"));
 
   await openSection("AI 与 Agent");
-  await setInput("#settings-model", "deepseek-chat");
-  await until("edited text is marked dirty before commit", () => js(() => document.querySelector(".settings-save-state")?.textContent === "有未保存的更改"));
+  await until("model settings ready with the default provider", () => js(() => Boolean(document.querySelector('#settings-provider[data-value="deepseek"]'))));
+
+  // Searchable provider select: Escape closes and returns focus; keyboard search + Enter selects.
+  await click("#settings-provider");
+  await until("provider catalog loads into the menu", () => js(() => Boolean(document.querySelector('#settings-provider-menu [data-value="anthropic"]'))));
+  // Regression: hover caused by programmatic scrolling must not select a new active row, which
+  // previously scrolled the list again and produced a stationary-pointer auto-scroll loop.
+  const hoverStateBefore = await js(() => ({
+    active: document.querySelector("#settings-provider-menu [role='option'].active")?.getAttribute("data-value"),
+    scrollTop: document.querySelector("#settings-provider-list")?.scrollTop,
+  }));
+  await js(() => document.querySelector('#settings-provider-menu [data-value="anthropic"]')?.dispatchEvent(new MouseEvent("mouseover", { bubbles: true })));
+  await js(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.deepEqual(await js(() => ({
+    active: document.querySelector("#settings-provider-menu [role='option'].active")?.getAttribute("data-value"),
+    scrollTop: document.querySelector("#settings-provider-list")?.scrollTop,
+  })), hoverStateBefore, "hover is visual only and never drives list scrolling");
+  await key("Escape");
+  await until("Escape closes the provider menu and returns focus", () => js(() => !document.querySelector("#settings-provider-menu") && document.activeElement?.id === "settings-provider"));
+  await click("#settings-provider");
+  await setInput('input[aria-label="搜索供应商"]', "anthropic");
+  await until("provider search narrows the list", () => js(() => document.querySelectorAll('#settings-provider-menu [role="option"]').length === 1));
   await key("Enter");
-  await until("Enter commits model settings", async () => JSON.parse(await readFile(settingsFile, "utf8")).provider.model === "deepseek-chat" &&
-    await js(() => document.querySelector(".settings-save-state")?.textContent === "所有更改已保存"));
-  await setInput("#settings-model", "deepseek-flash");
+  await until("provider switch saves a default model for the provider", async () => {
+    const saved = JSON.parse(await readFile(settingsFile, "utf8")).selectedModel;
+    return saved.providerId === "anthropic" && typeof saved.modelId === "string" && saved.modelId.length > 0 &&
+      await js((modelId) => document.querySelector(".settings-save-state")?.textContent === "所有更改已保存" && document.querySelector("#settings-model")?.dataset.value === modelId, saved.modelId);
+  });
+  const firstAnthropicModel = JSON.parse(await readFile(settingsFile, "utf8")).selectedModel.modelId;
+
+  // Searchable model select: move down and pick another model with the keyboard only.
+  await click("#settings-model");
+  await until("model menu lists catalog models with metadata", () => js(() => {
+    const options = [...document.querySelectorAll("#settings-model-menu [role='option']")];
+    return options.length > 1 && options.every((option) => option.querySelector("small") && option.querySelector(".settings-select-option-meta"));
+  }));
+  await key("ArrowDown");
   await key("Enter");
-  await until("model setting restored", async () => JSON.parse(await readFile(settingsFile, "utf8")).provider.model === "deepseek-flash");
-  await setInput("#settings-model", "");
+  await until("model change saves immediately", async () => {
+    const saved = JSON.parse(await readFile(settingsFile, "utf8")).selectedModel;
+    return saved.providerId === "anthropic" && saved.modelId !== firstAnthropicModel &&
+      await js(() => document.querySelector(".settings-save-state")?.textContent === "所有更改已保存");
+  });
+
+  // Switching providers restores the remembered model (modelByProvider), both directions.
+  await click("#settings-provider");
+  await js(() => document.querySelector('#settings-provider-menu [data-value="deepseek"]').click());
+  await until("switching back restores the remembered deepseek model", async () => {
+    const saved = JSON.parse(await readFile(settingsFile, "utf8"));
+    return saved.selectedModel.providerId === "deepseek" && saved.selectedModel.modelId === "deepseek-flash" && saved.modelByProvider.anthropic !== firstAnthropicModel;
+  });
+
+  // Custom provider lifecycle: manual add (no network), per-provider key, blocked default delete, removal.
+  await click("#settings-provider");
+  await until("provider menu offers the add action", () => js(() => Boolean(document.querySelector("#settings-provider-footer-option"))));
+  await js(() => document.querySelector("#settings-provider-footer-option").click());
+  await until("custom provider dialog opens", () => js(() => Boolean(document.querySelector(".settings-modal"))));
+  await key("Escape");
+  await until("Escape closes the dialog and returns focus", () => js(() => !document.querySelector(".settings-modal") && document.activeElement?.id === "settings-provider"));
+  await js(() => document.querySelector("#settings-custom-providers .settings-subsection-heading button")?.click());
+  await until("custom provider dialog opens from the section", () => js(() => Boolean(document.querySelector(".settings-modal"))));
+  await setInput("#custom-provider-name", "验证用本地端点");
+  await setInput("#custom-provider-base-url", "http://127.0.0.1:9/v1");
+  await js(() => [...document.querySelectorAll(".settings-modal button")].find((button) => button.textContent === "手动添加模型")?.click());
+  await until("manual model row appears", () => js(() => Boolean(document.querySelector(".custom-model-id"))));
+  await setInput(".custom-model-id", "verify-model");
+  await js(() => [...document.querySelectorAll(".settings-modal button")].find((button) => button.textContent === "保存供应商")?.click());
+  await until("custom provider is saved and selected with its model", async () => {
+    const saved = JSON.parse(await readFile(settingsFile, "utf8"));
+    return saved.customProviders?.length === 1 &&
+      saved.customProviders[0].baseUrl === "http://127.0.0.1:9/v1" &&
+      saved.customProviders[0].models.some((model) => model.id === "verify-model") &&
+      saved.selectedModel.providerId === saved.customProviders[0].id &&
+      saved.selectedModel.modelId === "verify-model" &&
+      await js(() => Boolean(document.querySelector("#settings-custom-providers .settings-custom-provider-row")));
+  });
+
+  // Per-provider key: save never claims verification, a stored key never echoes back, then clear.
+  await setInput("#settings-api-key", "oab-verify-key");
+  await js(() => [...document.querySelectorAll(".settings-key-editor button")].find((button) => button.textContent.includes("保存 Key"))?.click());
+  await until("key save reports storage without claiming verification", () => js(() => {
+    const notice = document.querySelector('[data-setting-row="settings-api-key"] .settings-notice')?.textContent ?? "";
+    return notice.length > 0 && !notice.includes("验证成功") && (notice.includes("已加密保存") || notice.includes("钥匙串不可用"));
+  }));
+  if (await js(() => (document.querySelector('[data-setting-row="settings-api-key"] .settings-notice')?.textContent ?? "").includes("已加密保存"))) {
+    assert(await js(() => document.querySelector("#settings-api-key").value === ""), "a saved key never echoes back");
+    await js(() => [...document.querySelectorAll(".settings-key-editor button")].find((button) => button.textContent.includes("清除 Key"))?.click());
+    await until("clearing the key reports it", () => js(() => (document.querySelector('[data-setting-row="settings-api-key"] .settings-notice')?.textContent ?? "").includes("已清除")));
+  }
+
+  // Deleting the provider that is the current default is blocked with an actionable message.
+  await js(() => [...document.querySelectorAll("#settings-custom-providers .settings-custom-provider-actions button")].find((button) => button.textContent === "删除")?.click());
+  await until("deleting the default provider is blocked", () => js(() => (document.querySelector("#settings-custom-providers .settings-notice")?.textContent ?? "").includes("先切换到其他供应商")));
+  await click("#settings-provider");
+  await js(() => document.querySelector('#settings-provider-menu [data-value="deepseek"]').click());
+  await until("default switched back to deepseek", async () => (JSON.parse(await readFile(settingsFile, "utf8")).selectedModel.providerId) === "deepseek");
+  await js(() => [...document.querySelectorAll("#settings-custom-providers .settings-custom-provider-actions button")].find((button) => button.textContent === "删除")?.click());
+  await until("delete confirmation focuses the safe choice", () => js(() => Boolean(document.querySelector("#settings-custom-providers .settings-confirm")) && document.activeElement?.textContent === "取消"));
+  await key("Escape");
+  await until("Escape dismisses only the inline confirmation", () => js(() => !document.querySelector("#settings-custom-providers .settings-confirm") && Boolean(document.querySelector(".settings")) && document.activeElement?.textContent === "删除"));
+  await js(() => [...document.querySelectorAll("#settings-custom-providers .settings-custom-provider-actions button")].find((button) => button.textContent === "删除")?.click());
+  await until("confirmation reopens", () => js(() => Boolean(document.querySelector("#settings-custom-providers .settings-confirm"))));
+  await js(() => [...document.querySelectorAll("#settings-custom-providers .settings-confirm button")].find((button) => button.textContent === "确认删除")?.click());
+  await until("custom provider removed and the default is intact", async () => {
+    const saved = JSON.parse(await readFile(settingsFile, "utf8"));
+    // The remembered modelByProvider entry survives because the main process merges (never prunes)
+    // that map on save; the renderer re-validates remembered models on provider switch.
+    return (saved.customProviders ?? []).length === 0 && saved.selectedModel.providerId === "deepseek";
+  });
+
+  // Recoverable validation error on close: an empty deliverables directory keeps the page open.
+  const originalWorkspaceDir = JSON.parse(await readFile(settingsFile, "utf8")).workspaceDir;
+  await setInput("#settings-workspace", "");
   await click('button[aria-label="Close settings"]');
-  await until("invalid settings stay open with a recoverable error", () => js(() => Boolean(document.querySelector(".settings")) && document.querySelector(".settings-save-error")?.textContent.includes("请输入模型 ID")));
-  await setInput("#settings-model", "deepseek-flash");
+  await until("invalid settings stay open with a recoverable error", () => js(() => Boolean(document.querySelector(".settings")) && document.querySelector(".settings-save-error")?.textContent.includes("交付目录不能为空")));
+  await setInput("#settings-workspace", originalWorkspaceDir);
   await key("Enter");
   await until("validation error clears after correction", () => js(() => !document.querySelector(".settings-save-error") && document.querySelector(".settings-save-state")?.textContent === "所有更改已保存"));
 
@@ -158,7 +295,152 @@ async function verifySettingsExperience(window, js, settingsFile) {
   window.setContentSize(1180, 690);
   await click('button[aria-label="Close settings"]');
   await until("settings close after all edits are saved", () => js(() => !document.querySelector(".settings") && document.activeElement?.matches('button[title="设置"]')));
-  console.log("PASS: settings search, keyboard navigation, immediate switch saves, text commit, destructive confirmation, light/dark and narrow layouts");
+  console.log("PASS: settings search, keyboard navigation, immediate switch saves, searchable provider/model selects with remembered models, per-provider key save/clear, custom provider add/block/delete, recoverable validation, text commit, destructive confirmation, light/dark and narrow layouts");
+}
+
+// The composer's model quick switcher (ExecPlan 模型供应商目录 阶段 E): it lists only runnable
+// models and opens upward with search and keyboard support, saves through settings.save, keeps the
+// previous selection on a failed save, opens the settings page from its pinned footer, and shows
+// the model each task actually announced instead of the current default. The prompt handler is
+// stubbed, so no real model or key is involved.
+async function verifyModelSwitcher(window, js, settingsFile) {
+  const { chmod } = require("node:fs/promises");
+  const { ipcMain } = require("electron");
+  const click = (selector) => js((selector) => document.querySelector(selector)?.click(), selector);
+  const key = (key) => js((key) => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })), key);
+  const setInput = (selector, value) => js((selector, value) => {
+    const input = document.querySelector(selector);
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.focus();
+  }, selector, value);
+  const readSettings = async () => JSON.parse(await readFile(settingsFile, "utf8"));
+  const switcher = () => js(() => ({ label: document.querySelector("#agent-model-switcher")?.textContent ?? "", value: document.querySelector("#agent-model-switcher")?.dataset.value ?? "" }));
+  const footer = () => js(() => document.querySelector(".message-model")?.textContent ?? "");
+
+  // Two custom endpoints make the menu deterministic without depending on the OS keychain: custom
+  // providers are always listed, key or not, so switching between them needs no stored key.
+  // Reopening the settings overlay afterwards makes the shell re-read the selection it shows.
+  await js(() => window.oab.settings.save({ customProviders: [
+    { id: "custom-a", name: "验证网关甲", baseUrl: "http://127.0.0.1:9/v1", api: "openai-completions", models: [{ id: "model-a", name: "Alpha Model" }] },
+    { id: "custom-b", name: "验证网关乙", baseUrl: "http://127.0.0.1:9/v1", api: "openai-completions", models: [{ id: "model-b", name: "Beta Model" }] },
+  ] }));
+  await click('button[title="设置"]');
+  await until("settings reopens so the shell refreshes its model view", () => js(() => Boolean(document.querySelector('.settings[role="dialog"]'))));
+  await click('button[aria-label="Close settings"]');
+  await until("settings closes again and restores its trigger focus", () => js(() => !document.querySelector(".settings") && document.activeElement?.matches('button[title="设置"]')));
+
+  window.setContentSize(1280, 800);
+  await js(() => window.oab.tabs.create());
+  await until("new-tab composer shows the model switcher", () => js(() => Boolean(document.querySelector(".agent-panel.new-tab.empty #agent-model-switcher"))));
+  assert.equal((await switcher()).label, "DeepSeek Flash", "the trigger shows the default model's short name");
+
+  // The menu lists only runnable models: the keyless default stays with an explicit badge, the
+  // custom endpoint appears, the note explains the timing, and the manage action stays pinned.
+  await click("#agent-model-switcher");
+  await until("switcher menu lists the runnable models with the pinned actions", () => js(() => {
+    const menu = document.querySelector("#agent-model-switcher-menu");
+    if (!menu) return false;
+    const options = [...menu.querySelectorAll("[role='option']")];
+    const selected = options.find((option) => option.dataset.value === "deepseek\ndeepseek-flash");
+    const alpha = options.find((option) => option.dataset.value === "custom-a\nmodel-a");
+    const beta = options.find((option) => option.dataset.value === "custom-b\nmodel-b");
+    return Boolean(selected && alpha && beta) &&
+      selected.querySelector(".settings-chip")?.textContent === "未设置 Key" &&
+      selected.getAttribute("aria-selected") === "true" &&
+      menu.textContent.includes("用于之后发送的消息") &&
+      [...menu.querySelectorAll("button")].some((button) => button.textContent === "管理供应商与 Key…");
+  }));
+  await until("the search field takes focus when the menu opens", () => js(() => document.querySelector("#agent-model-switcher-menu input") === document.activeElement));
+  assert(await js(() => {
+    const menu = document.querySelector("#agent-model-switcher-menu").getBoundingClientRect();
+    const trigger = document.querySelector("#agent-model-switcher").getBoundingClientRect();
+    return menu.bottom <= trigger.top;
+  }), "the menu opens above the trigger");
+  await key("Escape");
+  await until("Escape closes the switcher and returns focus", () => js(() => !document.querySelector("#agent-model-switcher-menu") && document.activeElement?.id === "agent-model-switcher"));
+
+  // Keyboard-only switch: search narrows, Enter picks, and the save reaches settings.json with the
+  // remembered model for the provider.
+  await click("#agent-model-switcher");
+  await setInput('input[aria-label="搜索模型"]', "beta");
+  await until("search narrows the switcher to one model", () => js(() => document.querySelectorAll("#agent-model-switcher-menu [role='option']").length === 1));
+  await key("Enter");
+  await until("keyboard selection saves the new default", async () => {
+    const saved = await readSettings();
+    return saved.selectedModel.providerId === "custom-b" && saved.selectedModel.modelId === "model-b" &&
+      saved.modelByProvider["custom-b"] === "model-b" && (await switcher()).label === "Beta Model";
+  });
+
+  // A failed save keeps the previous selection on screen and in the file, with a retryable error.
+  await chmod(settingsFile, 0o444);
+  await click("#agent-model-switcher");
+  await js(() => [...document.querySelectorAll("#agent-model-switcher-menu [role='option']")].find((option) => option.dataset.value === "custom-a\nmodel-a").click());
+  await until("a failed save reports a retryable error and keeps the selection", async () => {
+    const saved = await readSettings();
+    return await js(() => (document.querySelector(".agent-action-error")?.textContent ?? "").includes("模型切换保存失败")) &&
+      (await switcher()).label === "Beta Model" && saved.selectedModel.providerId === "custom-b";
+  });
+  await chmod(settingsFile, 0o644);
+  await click("#agent-model-switcher");
+  await js(() => [...document.querySelectorAll("#agent-model-switcher-menu [role='option']")].find((option) => option.dataset.value === "custom-a\nmodel-a").click());
+  await until("retrying the same selection saves it", async () => {
+    const saved = await readSettings();
+    return saved.selectedModel.providerId === "custom-a" && saved.selectedModel.modelId === "model-a" &&
+      (await switcher()).label === "Alpha Model";
+  });
+  await until("the successful retry clears the error report", () => js(() => !document.querySelector(".agent-action-error")));
+
+  // The pinned footer opens the settings page; closing it returns focus to the switcher trigger.
+  await click("#agent-model-switcher");
+  await js(() => [...document.querySelectorAll("#agent-model-switcher-menu button")].find((button) => button.textContent === "管理供应商与 Key…").click());
+  await until("the manage action opens the settings page", () => js(() => Boolean(document.querySelector('.settings[role="dialog"] #settings-provider'))));
+  await click('button[aria-label="Close settings"]');
+  await until("closing settings returns focus to the switcher trigger", () => js(() => !document.querySelector(".settings") && document.activeElement?.id === "agent-model-switcher"));
+
+  // The message footer shows the model the task actually announced (the `model` event), not the
+  // current default; each tab's conversation keeps its own model (ADR 0014).
+  ipcMain.removeHandler("agent:prompt");
+  let promptSeq = 0;
+  ipcMain.handle("agent:prompt", () => {
+    const taskId = `model-${++promptSeq}`;
+    // Emitted with the task established and before the panel learns the task id, like the shell.
+    window.webContents.send("agent:event", taskId, { kind: "model", providerId: "anthropic", providerName: "Anthropic", modelId: `claude-${taskId}`, modelName: `任务模型 ${taskId}` });
+    window.webContents.send("agent:event", taskId, { kind: "message", text: `${taskId} 的回答` });
+    window.webContents.send("agent:event", taskId, { kind: "done", id: promptSeq, text: `${taskId} 的回答`, sessionFile: "" });
+    return Promise.resolve(taskId);
+  });
+  const listTabs = () => js(async () => await window.oab.tabs.list());
+  const submit = async (text) => {
+    await js((text) => {
+      const field = document.querySelector("textarea[aria-label='输入任务']");
+      field.focus();
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(field, text);
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    }, text);
+    await until("send button enables", () => js(() => !document.querySelector("button.send[aria-label='发送']").disabled));
+    await js(() => document.querySelector("button.send[aria-label='发送']").click());
+  };
+  const firstTab = (await listTabs()).find((tab) => tab.active).id;
+  await submit("第一个会话的模型");
+  await until("the footer shows the model the task announced, not the default", async () =>
+    (await footer()).includes("任务模型 model-1") && (await switcher()).label === "Alpha Model");
+  assert(await js(() => document.querySelectorAll(".agent-log .entry").length === 3), "the model event renders no entry of its own");
+
+  await js(() => window.oab.tabs.create());
+  await until("second blank tab starts a fresh conversation", () => js(() => Boolean(document.querySelector(".agent-panel.new-tab.empty textarea[aria-label='输入任务']"))));
+  const secondTab = (await listTabs()).find((tab) => tab.active).id;
+  await submit("第二个会话的模型");
+  await until("the second conversation announces its own model", async () => (await footer()).includes("任务模型 model-2"));
+  await js((id) => window.oab.tabs.activate(id), firstTab);
+  await until("switching tabs keeps the first conversation's model", async () => (await footer()).includes("任务模型 model-1"));
+  await js((id) => window.oab.tabs.activate(id), secondTab);
+  await until("switching back keeps the second conversation's model", async () => (await footer()).includes("任务模型 model-2"));
+  // Leave the active tab as the later verifies expect it: a blank tab with an empty conversation.
+  // The other tabs stay (Ctrl-Tab cycling needs more than one).
+  await js(() => window.oab.tabs.create());
+  await until("a fresh blank tab is active", () => js(() => Boolean(document.querySelector(".agent-panel.new-tab.empty textarea[aria-label='输入任务']"))));
+  console.log("PASS: model switcher opens upward with search, keyboard, failure recovery and the settings entry; tasks show their actual model and parallel conversations never cross");
 }
 
 async function verifyNewTabWindow(window, js) {
@@ -251,7 +533,14 @@ async function verifyNewTabComposerActions(window, js) {
   assert(await js((selector) => document.activeElement.matches(selector) && document.activeElement.value.length > 0, selector), "Escape returns focus and keeps the draft");
 
   const prompts = [];
-  window.webContents.ipc.handle("agent:prompt", (_event, text) => { prompts.push(text); });
+  let promptSeq = 0;
+  // Prompts resolve to a task id and finish at once (ADR 0013), so the conversation can take the next one.
+  window.webContents.ipc.handle("agent:prompt", (_event, text) => {
+    prompts.push(text);
+    const taskId = `composer-${++promptSeq}`;
+    setTimeout(() => window.webContents.send("agent:event", taskId, { kind: "done", id: promptSeq, text: "ok", sessionFile: "" }), 0);
+    return taskId;
+  });
   const protocol = window.contentView.children.find((view) => view.webContents !== window.webContents && view.webContents).webContents.session.protocol;
   const searches = [];
   protocol.handle("https", (request) => {
@@ -264,6 +553,8 @@ async function verifyNewTabComposerActions(window, js) {
     assert.deepEqual(await actionLabels(), ["发送对话", "Microsoft Bing 搜索"], "IME confirmation does not submit the draft");
     await js(() => document.querySelector(".composer-action:first-child").click());
     await until("chat action dispatches the prompt and clears the options", async () => prompts.length === 1 && (await actionLabels()).length === 0);
+    // A conversation takes one prompt at a time; wait for the stubbed task to settle before the next.
+    await until("first prompt settles", () => js(() => !document.querySelector(".agent-thread")?.dataset.taskId));
     await setDraft("用回车发送");
     await key("Enter");
     await until("plain Enter still dispatches a prompt", () => prompts.length === 2);
@@ -414,6 +705,84 @@ async function verifyLastTabClosesWindow(window, js) {
   await until("closing the last tab follows Electron's normal application shutdown path", () =>
     windowAllClosed && window.isDestroyed() && BrowserWindow.getAllWindows().length === 0);
   console.log("PASS: closing every tab closes the window and triggers application shutdown");
+}
+
+// A page's target=_blank / window.open must become a tab beside the opener, never a second window,
+// and must keep the opener link that deny-and-reopen would drop.
+async function verifyPagePopups(window, js) {
+  const windows = BrowserWindow.getAllWindows().length;
+  await js(() => window.oab.tabs.create());
+  const opener = window.contentView.children.filter((view) => view.webContents && view.webContents !== window.webContents).at(-1);
+  const requests = [];
+  const protocol = opener.webContents.session.protocol;
+  protocol.handle("https", (request) => {
+    const url = new URL(request.url);
+    if (url.hostname !== "popups.example") return new Response("not found", { status: 404 });
+    if (url.pathname === "/popup-target") {
+      requests.push(url.href);
+      const close = url.searchParams.has("close") ? "setTimeout(() => window.close(), 0);" : "";
+      return new Response(`<!doctype html><meta charset=utf-8><title>Popup target</title><p id=method>${request.method}</p><script>${close}</script>`,
+        { headers: { "Content-Type": "text/html" } });
+    }
+    return new Response(readFileSync(join(__dirname, "pages", "popups.html")),
+      { headers: { "Content-Type": "text/html" } });
+  });
+  const tabs = () => js(() => window.oab.tabs.list());
+  const views = () => window.contentView.children.filter((view) => view.webContents && view.webContents !== window.webContents);
+  const activeView = async () => {
+    const active = (await tabs()).find((tab) => tab.active);
+    return views().find((view) => view.webContents.id === active.webContentsId);
+  };
+  const opened = async (label) => {
+    const before = await tabs();
+    return until(label, async () => {
+      const list = await tabs();
+      const active = list.find((tab) => tab.active);
+      return list.length === before.length + 1 && active?.url === "https://popups.example/popup-target" &&
+        list.indexOf(active) === list.findIndex((tab) => tab.id === before.find((tab) => tab.active).id) + 1 &&
+        views().some((view) => view.webContents.id === active.webContentsId && view.getVisible());
+    }).then(() => tabs());
+  };
+  try {
+    await opener.webContents.loadURL("https://popups.example/");
+    await until("opener page loaded", () => opener.webContents.executeJavaScript("Boolean(document.getElementById('post'))"));
+    const openerUrl = opener.webContents.getURL();
+
+    await opener.webContents.executeJavaScript("document.getElementById('scripted').click()");
+    const scripted = await opened("window.open becomes the tab after the opener");
+    const popup = await activeView();
+    assert.equal(await popup.webContents.executeJavaScript("window.opener?.location.href"), openerUrl, "the popup keeps its window.opener");
+    assert.equal(BrowserWindow.getAllWindows().length, windows, "no second window is created");
+    await popup.webContents.executeJavaScript("window.close()");
+    await until("window.close() in the popup closes its tab", async () => (await tabs()).length === scripted.length - 1);
+
+    await opener.webContents.executeJavaScript("document.getElementById('link').click()");
+    const linked = await opened("a target=_blank link becomes the active tab after the opener");
+    assert.equal(await (await activeView()).webContents.executeJavaScript("window.opener"), null, "a default (noopener) link stays noopener");
+    await js((id) => window.oab.tabs.close(id), linked.find((tab) => tab.active).id);
+
+    await opener.webContents.executeJavaScript("document.getElementById('post').click()");
+    const posted = await opened("a POST form targeting a new tab becomes a tab");
+    assert.equal(await (await activeView()).webContents.executeJavaScript("document.getElementById('method').textContent"), "POST", "the POST body reaches the new tab");
+    await js((id) => window.oab.tabs.close(id), posted.find((tab) => tab.active).id);
+
+    await opener.webContents.executeJavaScript("document.getElementById('blank-popup').click()");
+    await until("a popup the opener writes into becomes the active tab", async () => (await tabs()).length === linked.length &&
+      (await tabs()).find((tab) => tab.active)?.url === "about:blank");
+    const blank = await activeView();
+    assert(blank?.getVisible(), "a page-written about:blank popup shows as a page, not as the new-tab page");
+    assert.equal(await blank.webContents.executeJavaScript("document.getElementById('written')?.textContent"), "written by opener");
+
+    await opener.webContents.executeJavaScript("document.getElementById('self-close').click()");
+    await until("a popup that closes itself leaves the rail", async () => requests.some((url) => url.includes("close=1")) && (await tabs()).length === linked.length);
+    assert.equal(BrowserWindow.getAllWindows().length, windows, "no second window is created");
+    console.log("PASS: page-opened links and popups open as tabs beside the opener with opener, POST and close intact");
+  } finally {
+    protocol.unhandle("https");
+    const remaining = await tabs();
+    await js((id) => window.oab.tabs.closeOthers(id), remaining.find((tab) => tab.id === remaining[0].id).id);
+    await opener.webContents.loadFile(join(__dirname, "pages", "tab-a.html"));
+  }
 }
 
 async function verifyThemePreference(js, settingsFile) {
@@ -876,26 +1245,141 @@ async function verifyShellUi(window, js) {
   } finally { window.webContents.debugger.detach(); }
   console.log("PASS: omnibox site button and native popup stacking, shell focus, keyboard tab switch and resize, light/dark, both tab layouts, bookmarks bar, sidebar 280/360/560, native view alignment and visibility, downloads, Find IME guard, reduced motion and Agent Markdown/tool detail scrolling");
   await verifyFullScreenLights(window, js);
-  await verifyStreamingReply(window, js);
+  await verifyParallelConversations(window, js, until);
 }
 
-// Streamed replies: deltas grow one agent row in place and the final `message` settles it.
-async function verifyStreamingReply(window, js) {
+// Parallel conversations (ADR 0013): events are routed by task id, so two conversations can run at
+// once without mixing, a new conversation moves the running one to the background, and the history
+// list switches back to a running conversation. The real prompt handler is replaced with a fake that
+// returns task ids, so no model or key is involved.
+async function verifyParallelConversations(window, js, until) {
+  const { ipcMain } = require("electron");
+  let seq = 0;
+  ipcMain.removeHandler("agent:prompt");
+  ipcMain.handle("agent:prompt", () => Promise.resolve(`synthetic-${++seq}`));
   // A fresh blank tab guarantees the full-page panel (and its event subscription) is mounted.
   await js(() => window.oab.tabs.create());
-  await until("streaming test tab ready", () => js(() => Boolean(document.querySelector(".agent-panel.new-tab.empty"))));
-  const agentEvent = (event) => window.webContents.send("agent:event", event);
-  const reply = () => js(() => {
-    const rows = [...document.querySelectorAll(".entry.agent")];
-    return { count: rows.length, streaming: rows.filter((row) => row.classList.contains("streaming")).length, text: rows.at(-1)?.querySelector(".md")?.textContent.trim() };
-  });
-  agentEvent({ kind: "text_delta", delta: "你好" });
-  await until("first delta opens a streaming row", async () => JSON.stringify(await reply()) === JSON.stringify({ count: 1, streaming: 1, text: "你好" }));
-  agentEvent({ kind: "text_delta", delta: "，世界" });
-  await until("next delta appends to the same row", async () => JSON.stringify(await reply()) === JSON.stringify({ count: 1, streaming: 1, text: "你好，世界" }));
-  agentEvent({ kind: "message", text: "你好，世界" });
-  await until("the final message settles the row", async () => JSON.stringify(await reply()) === JSON.stringify({ count: 1, streaming: 0, text: "你好，世界" }));
-  console.log("PASS: streamed reply text grows one agent row in place and settles on the final message");
+  await until("parallel test tab ready", () => js(() => Boolean(document.querySelector(".agent-panel.new-tab.empty textarea[aria-label='输入任务']"))));
+  const send = (taskId, event) => window.webContents.send("agent:event", taskId, event);
+  const thread = () => js(() => ({
+    taskId: document.querySelector(".agent-thread").dataset.taskId ?? null,
+    text: [...document.querySelectorAll(".entry.agent:not(.error) .md")].map((node) => node.textContent.trim()),
+    background: document.querySelector(".background-note")?.textContent ?? "",
+  }));
+  const submit = async (text) => {
+    await js((text) => {
+      const field = document.querySelector("textarea[aria-label='输入任务']");
+      field.focus();
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(field, text);
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    }, text);
+    await until("send button enables", () => js(() => !document.querySelector("button.send[aria-label='发送']").disabled));
+    await js(() => document.querySelector("button.send[aria-label='发送']").click());
+    await until("prompt attaches to its task", async () => /^synthetic-\d+$/.test((await thread()).taskId ?? ""));
+    return (await thread()).taskId;
+  };
+  const a = await submit("第一个会话");
+  await js(() => document.querySelector('button[aria-label="新对话"]').click());
+  await until("new conversation opens an empty thread", async () => { const t = await thread(); return t.taskId === null && t.text.length === 0 && t.background.includes("1 个会话在后台回复"); });
+  const b = await submit("第二个会话");
+  assert.notEqual(a, b, "each conversation gets its own task");
+  send(a, { kind: "text_delta", delta: "A 的" });
+  send(b, { kind: "text_delta", delta: "B 的" });
+  send(a, { kind: "text_delta", delta: "回复" });
+  send(b, { kind: "text_delta", delta: "回复" });
+  send(a, { kind: "message", text: "A 的回复" });
+  send(b, { kind: "message", text: "B 的回复" });
+  await until("only the active conversation's text is on screen", async () => JSON.stringify((await thread()).text) === JSON.stringify(["B 的回复"]));
+  assert(await js(() => !document.querySelector(".agent-log").textContent.includes("A 的回复")), "the background conversation never leaks into the active thread");
+  await js(() => document.querySelector('.agent-head button[aria-label="展开历史会话"]').click());
+  await until("history lists the running conversations", () => js(() => {
+    const rows = [...document.querySelectorAll(".history-column .history-item.live")];
+    return rows.length === 2 && rows.some((row) => row.textContent.includes("第一个会话")) && rows.some((row) => row.textContent.includes("当前"));
+  }));
+  await js(() => [...document.querySelectorAll(".history-column .history-item.live")].find((row) => row.textContent.includes("第一个会话")).click());
+  await until("switching back shows the first conversation intact", async () => { const t = await thread(); return t.taskId === a && JSON.stringify(t.text) === JSON.stringify(["A 的回复"]); });
+  // Picking a live conversation closes the history column, like picking a stored one.
+  send(b, { kind: "done", id: 2, text: "B 的回复", sessionFile: "b.jsonl" });
+  send(a, { kind: "text_delta", delta: "仍在" });
+  send(a, { kind: "message", text: "仍在继续" });
+  await until("the active conversation keeps streaming", async () => JSON.stringify((await thread()).text) === JSON.stringify(["A 的回复", "仍在继续"]));
+  await js(() => document.querySelector('.agent-head button[aria-label="展开历史会话"]').click());
+  const liveTitles = () => js(() => [...document.querySelectorAll(".history-column .history-item.live")].map((row) => row.textContent));
+  await until("the finished conversation leaves the running list", async () => { const rows = await liveTitles(); return rows.length === 1 && rows[0].includes("第一个会话"); });
+  send(a, { kind: "done", id: 1, text: "仍在继续", sessionFile: "a.jsonl" });
+  await until("nothing is left running", async () => (await liveTitles()).length === 0 && !(await thread()).background);
+  await js(() => document.querySelector('.agent-head button[aria-label="收起历史会话"]').click());
+  await until("history column closes", () => js(() => !document.querySelector(".history-column")));
+  // Sending from the new-tab surface keeps the history column open and the header actions in place.
+  await js(() => document.querySelector('.agent-head button[aria-label="展开历史会话"]').click());
+  await until("history column reopens", () => js(() => Boolean(document.querySelector(".history-column"))));
+  const toggleRect = () => js(() => { const r = document.querySelector('.agent-head button[aria-label="收起历史会话"]').getBoundingClientRect(); return [Math.round(r.left), Math.round(r.top)]; });
+  const before = await toggleRect();
+  await submit("第三条");
+  send("synthetic-3", { kind: "done", id: 3, text: "ok", sessionFile: "c.jsonl" });
+  assert(await js(() => Boolean(document.querySelector(".history-column"))), "sending leaves the history column open");
+  assert.deepEqual(await toggleRect(), before, "the header actions keep their top-left position after sending");
+  // Regression: the thread centers its conversation column with side padding, the composer shares it
+  // via width + align-self. A global `.history-open` style once collapsed the thread to its content
+  // width and pushed the conversation to the left edge of the drawer.
+  assert(await js(() => {
+    const log = document.querySelector(".agent-log");
+    const style = getComputedStyle(log);
+    const rect = log.getBoundingClientRect();
+    const composer = document.querySelector(".agent-composer").getBoundingClientRect();
+    const left = rect.left + parseFloat(style.paddingLeft);
+    const right = rect.right - parseFloat(style.paddingRight);
+    return Math.abs(left - composer.left) <= 1 && Math.abs(right - composer.right) <= 1;
+  }), "with the history column open, the conversation column aligns with the composer");
+  // The title anchors to the panel's padding box; it must shift by half the column to stay
+  // centered in the remaining conversation area. Poll: the padding transition runs 360ms.
+  await until("with the history column open, the conversation title centers in the remaining area", () => js(() => {
+    const title = document.querySelector(".new-tab-title").getBoundingClientRect();
+    const column = document.querySelector(".history-column").getBoundingClientRect();
+    const panel = document.querySelector(".agent-panel").getBoundingClientRect();
+    return Math.abs((title.left + title.right) / 2 - (column.right + panel.right) / 2) <= 1;
+  }));
+  console.log("PASS: parallel conversations route events by task, run in the background and switch via history; sending keeps the column open, the header in place, the conversation aligned with the composer and the title centered");
+  await verifyPerTabConversations(window, js, until);
+}
+
+// Conversations belong to tabs (ADR 0014): a blank tab that never sent a conversation keeps its
+// default state, and switching tabs swaps the panel to each tab's own conversation.
+async function verifyPerTabConversations(window, js, until) {
+  const { ipcMain } = require("electron");
+  ipcMain.removeHandler("agent:prompt");
+  ipcMain.handle("agent:prompt", () => Promise.resolve("synthetic-per-tab"));
+  const list = () => js(async () => (await window.oab.tabs.list()).map((tab) => ({ id: tab.id, active: tab.active })));
+  await js(() => window.oab.tabs.create());
+  const home = (await list()).find((tab) => tab.active).id;
+  await js(() => window.oab.tabs.create());
+  const chat = (await list()).find((tab) => tab.active).id;
+  await until("second blank tab starts a fresh conversation", () => js(() => Boolean(document.querySelector(".agent-panel.new-tab.empty"))));
+  const send = (taskId, event) => window.webContents.send("agent:event", taskId, event);
+  await js((text) => {
+    const field = document.querySelector("textarea[aria-label='输入任务']");
+    field.focus();
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(field, text);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  }, "标签页自己的会话");
+  await until("send button enables", () => js(() => !document.querySelector("button.send[aria-label='发送']").disabled));
+  await js(() => document.querySelector("button.send[aria-label='发送']").click());
+  send("synthetic-per-tab", { kind: "text_delta", delta: "B 页的" });
+  send("synthetic-per-tab", { kind: "text_delta", delta: "回复" });
+  send("synthetic-per-tab", { kind: "message", text: "B 页的回复" });
+  await until("the conversation appears on its own tab", () => js(() => document.querySelector(".agent-log").textContent.includes("B 页的回复")));
+  // Switch back to the blank tab that never sent anything: it must stay in its default state.
+  await js((id) => window.oab.tabs.activate(id), home);
+  await until("the untouched tab keeps its default state", () => js(() => Boolean(document.querySelector(".agent-panel.new-tab.empty")) &&
+    !document.querySelector(".agent-log").textContent.includes("B 页的回复")));
+  assert(await js(() => document.querySelector(".agent-thread").dataset.taskId === undefined), "the untouched tab shows no task");
+  // Switching back to the second tab shows its own conversation, not a fresh draft.
+  await js((id) => window.oab.tabs.activate(id), chat);
+  await until("the conversation returns with its tab", () => js(() => document.querySelector(".agent-log").textContent.includes("B 页的回复") &&
+    document.querySelector(".agent-thread").dataset.taskId === "synthetic-per-tab"));
+  send("synthetic-per-tab", { kind: "done", id: 9, text: "B 页的回复", sessionFile: "per-tab.jsonl" });
+  await until("the conversation settles", () => js(() => !document.querySelector(".background-note")));
+  console.log("PASS: conversations belong to tabs - an untouched blank tab keeps its default state and each tab shows its own conversation");
 }
 
 // Native macOS fullscreen hides the system traffic lights; the strip draws stand-ins and the title
@@ -973,7 +1457,7 @@ async function verifyAgentScrolling(window, js) {
     "```text", ...Array.from({ length: 40 }, (_, i) => `Line ${i + 1}`), "```", "",
     ...Array.from({ length: 45 }, (_, i) => `Conversation line ${i + 1}`),
   ].join("\n");
-  const send = (event) => window.webContents.send("agent:event", event);
+  const send = (event) => window.webContents.send("agent:event", null, event);
   send({ kind: "message", text });
   send({ kind: "tool", phase: "start", callId: "scroll-test", tool: "bash", input: "{}" });
   send({ kind: "tool", phase: "end", callId: "scroll-test", tool: "bash", durationMs: 100, output: "Tool result line\n".repeat(40) });
@@ -1053,7 +1537,7 @@ async function verifyAgentScrolling(window, js) {
   }
 }
 
-const watchdog = setTimeout(() => { console.error("shell UI verification timed out"); app.exit(1); }, 45_000);
+const watchdog = setTimeout(() => { console.error("shell UI verification timed out"); app.exit(1); }, 60_000);
 const run = process.argv[2] === "--check-restored-theme" ? verifyRestoredTheme(process.argv[3]) : main();
 run.then(() => { clearTimeout(watchdog); app.exit(0); }).catch((error) => {
   console.error(error);

@@ -21,9 +21,12 @@ import {
   createSiteBlocklist,
   createTerminalActionGate,
   createDeliverableTools,
+  discoverModels,
+  listModelCatalog,
+  salvageInterruptedReply,
   withNetworkLog,
 } from "./index.js";
-import type { AgentEvent, AgentMode, AgentSettings, AgentToHost, HostToAgent } from "./protocol.js";
+import type { AgentEvent, AgentMode, AgentSettings, AgentToHost, DiscoverModelsRequest, HostToAgent } from "./protocol.js";
 
 /** The subset of Electron's MessagePortMain / parentPort that this worker relies on, declared structurally. */
 export interface PortLike {
@@ -53,17 +56,33 @@ export function startAgentWorker(parentPort: ParentPortLike): void {
 
 async function run(port: PortLike, debuggingPort: number, initialSettings: AgentSettings, agentDir: string, networkDir: string): Promise<void> {
   const send = (message: AgentToHost) => port.postMessage(message);
-  const event = (e: AgentEvent) => send({ type: "event", event: e });
   const adapter = await BrowserAdapter.connect({ debuggingPort });
   mkdirSync(agentDir, { recursive: true });
 
   let settings = initialSettings;
-  // One conversation per mode; a conversation is a file-backed pi session.
-  const conversations = new Map<AgentMode, { session: AgentSession; sessionFile: string }>();
+  // One conversation = one file-backed pi session, kept in memory while in use (ADR 0013). Every
+  // event a session raises is tagged with the prompt that is running in it, so the shell can route it.
+  interface Conversation {
+    session: AgentSession;
+    sessionManager: SessionManager;
+    sessionFile: string;
+    mode: AgentMode;
+    promptId: number | null;
+    lastUsed: number;
+    /** Settings revision the session was created under; a change releases the conversation when idle. */
+    configVersion: number;
+    deltaBuffer: string;
+    deltaTimer: NodeJS.Timeout | null;
+  }
+  const conversations = new Map<string, Conversation>();
   const sessionStarts = new Map<string, number>();
   // Args of tool calls by call id, for the file events of the write tool.
   const starts = new Map<string, unknown>();
-  let cancelRequested = false;
+  const cancelled = new Set<number>();
+  // Bumped on every settings push; running prompts keep their snapshot, the next prompt uses the new one.
+  let configVersion = 0;
+  // Catalog/discover requests are answered independently of prompts; a new discover aborts the previous one.
+  const pendingDiscovers = new Map<number, AbortController>();
 
   // The shell pushes the tab registry on every change; a tool that needs it can also ask for a fresh copy.
   let tabsArrived: (() => void) | null = null;
@@ -73,15 +92,17 @@ async function run(port: PortLike, debuggingPort: number, initialSettings: Agent
       send({ type: "tabs.request" });
     });
 
-  function extensions(mode: AgentMode) {
+  const event = (e: AgentEvent, promptId: number | null = null) => send({ type: "event", id: promptId, event: e });
+
+  function extensions(mode: AgentMode, emit: (e: AgentEvent) => void) {
     const tools = createBrowserTools({ adapter, refreshTabs: requestTabs });
-    const blocklist = createSiteBlocklist({ blockedSites: () => settings.blockedSites, onBlocked: ({ host }) => event({ kind: "blocked", callId: "", host }) });
+    const blocklist = createSiteBlocklist({ blockedSites: () => settings.blockedSites, onBlocked: ({ host }) => emit({ kind: "blocked", callId: "", host }) });
     if (mode === "chat") return [tools, blocklist];
     return [
       tools,
       blocklist,
-      createDeliverableTools({ workspaceDir: settings.workspaceDir, onFile: (path) => event({ kind: "file", path }) }),
-      createTerminalActionGate({ adapter, onHandoff: (info) => event({ kind: "handoff", callId: "", ...info }) }),
+      createDeliverableTools({ workspaceDir: settings.workspaceDir, onFile: (path) => emit({ kind: "file", path }) }),
+      createTerminalActionGate({ adapter, onHandoff: (info) => emit({ kind: "handoff", callId: "", ...info }) }),
       createCodemodeExtension({ mode: "on" }),
     ];
   }
@@ -90,85 +111,129 @@ async function run(port: PortLike, debuggingPort: number, initialSettings: Agent
     return mode === "local" ? [...BROWSER_TOOL_NAMES, ...COMPUTER_TOOL_NAMES, ...DELIVERABLE_TOOL_NAMES, "codemode"] : [...CHAT_TOOL_NAMES];
   }
 
-  /** Opens (or resumes) the conversation for a mode and wires its events. */
-  async function openConversation(mode: AgentMode, resume?: string): Promise<{ session: AgentSession; sessionFile: string }> {
-    const existing = conversations.get(mode);
-    if (existing && !resume) return existing;
-    existing?.session.dispose();
+  function dispose(conversation: Conversation) {
+    if (conversation.deltaTimer) clearTimeout(conversation.deltaTimer);
+    conversation.session.dispose();
+    conversations.delete(conversation.sessionFile);
+  }
+
+  /** Ends every conversation that is not running a prompt; in-flight ones keep their configuration. */
+  function releaseIdleConversations() {
+    for (const conversation of [...conversations.values()]) if (conversation.promptId === null) dispose(conversation);
+  }
+
+  // Text deltas are forwarded in ~30 Hz batches: one MessagePort message and one re-render per token
+  // would be wasteful, and the final `message` event still carries the authoritative text.
+  const flushDeltas = (conversation: Conversation) => {
+    if (conversation.deltaTimer) clearTimeout(conversation.deltaTimer);
+    conversation.deltaTimer = null;
+    if (!conversation.deltaBuffer) return;
+    event({ kind: "text_delta", delta: conversation.deltaBuffer }, conversation.promptId);
+    conversation.deltaBuffer = "";
+  };
+  const queueDelta = (conversation: Conversation, delta: string) => {
+    conversation.deltaBuffer += delta;
+    if (!conversation.deltaTimer) conversation.deltaTimer = setTimeout(() => flushDeltas(conversation), 33);
+  };
+
+  /** Opens a conversation by session file, or creates one. Reuses the in-memory session when the
+   * mode matches; a different mode reloads the same file with that mode's tools. A conversation that
+   * is currently running a prompt refuses a second one: reusing it would overwrite `promptId` and
+   * reroute the running task's events to the new prompt. Opens of the same file are serialized: during
+   * the session-creation window the conversation is not in the map yet, and two concurrent opens
+   * would each build a session writing the same file. */
+  const openingByFile = new Map<string, Promise<Conversation>>();
+  async function open(mode: AgentMode, conversationFile?: string): Promise<Conversation> {
+    // A prompt arriving for the same file during the creation window waits for the first open to
+    // finish; the first caller's continuation sets its promptId before this one resumes, so the
+    // running-task check below rejects it instead of racing a second session onto the file.
+    const pending = conversationFile ? openingByFile.get(conversationFile) : undefined;
+    if (pending) await pending.catch(() => {});
+    const existing = conversationFile ? conversations.get(conversationFile) : undefined;
+    if (existing && existing.promptId !== null) {
+      throw new Error("该会话正在执行上一个任务，请等它结束或先停止后再发送");
+    }
+    if (existing && existing.mode === mode) {
+      existing.lastUsed = Date.now();
+      return existing;
+    }
+    if (existing) dispose(existing);
     const cwd = mode === "local" ? settings.workspaceDir : join(agentDir, "chat-cwd");
     mkdirSync(cwd, { recursive: true });
     const sessionDir = join(agentDir, "sessions", mode);
     mkdirSync(sessionDir, { recursive: true });
-    const sessionManager = resume ? SessionManager.open(resume, sessionDir, cwd) : SessionManager.create(cwd, sessionDir);
-    const session = await createBrowserAgentSession({
-      cwd,
-      agentDir,
-      provider: settings.provider,
-      apiKey: settings.apiKey,
-      systemPrompt: withNetworkLog(mode === "local" ? LOCAL_PROMPT : CHAT_PROMPT, networkDir),
-      extensions: extensions(mode),
-      tools: toolNames(mode),
+    const sessionManager = conversationFile ? SessionManager.open(conversationFile, sessionDir, cwd) : SessionManager.create(cwd, sessionDir);
+    const conversation = {
+      session: null as unknown as AgentSession,
       sessionManager,
-    });
-    const sessionFile = sessionManager.getSessionFile() ?? "";
-    // Text deltas are forwarded in ~30 Hz batches: one MessagePort message and one re-render per token
-    // would be wasteful, and the final `message` event still carries the authoritative text.
-    let deltaBuffer = "";
-    let deltaTimer: NodeJS.Timeout | null = null;
-    const flushDeltas = () => {
-      if (deltaTimer) clearTimeout(deltaTimer);
-      deltaTimer = null;
-      if (!deltaBuffer) return;
-      event({ kind: "text_delta", delta: deltaBuffer });
-      deltaBuffer = "";
-    };
-    const queueDelta = (delta: string) => {
-      deltaBuffer += delta;
-      if (!deltaTimer) deltaTimer = setTimeout(flushDeltas, 33);
-    };
-    session.subscribe((e) => {
-      if (e.type === "tool_execution_start" && e.toolCallId && e.toolName) {
-        sessionStarts.set(e.toolCallId, Date.now());
-        const started = e as { args?: unknown };
-        event({ kind: "tool", phase: "start", callId: e.toolCallId, tool: e.toolName, input: summarise(started.args) });
-        if (e.toolName === "write") starts.set(e.toolCallId, started.args);
-      } else if (e.type === "tool_execution_end" && e.toolCallId && e.toolName) {
-        const started = sessionStarts.get(e.toolCallId);
-        event({ kind: "tool", phase: "end", callId: e.toolCallId, tool: e.toolName, output: summariseResult((e as { result?: unknown }).result), isError: Boolean(e.isError), durationMs: started ? Date.now() - started : undefined });
-        // pi's built-in write tool is how markdown and HTML deliverables get produced.
-        const writeArgs = starts.get(e.toolCallId) as { path?: unknown } | undefined;
-        if (e.toolName === "write" && !e.isError && typeof writeArgs?.path === "string") {
-          event({ kind: "file", path: resolve(settings.workspaceDir, writeArgs.path) });
+      sessionFile: sessionManager.getSessionFile() || conversationFile || "",
+      mode,
+      promptId: null,
+      lastUsed: Date.now(),
+      configVersion,
+      deltaBuffer: "",
+      deltaTimer: null,
+    } as Conversation;
+    const emit = (e: AgentEvent) => event(e, conversation.promptId);
+    const openSession = async () => {
+      conversation.session = await createBrowserAgentSession({
+        cwd,
+        agentDir,
+        provider: settings.provider,
+        apiKey: settings.apiKey,
+        systemPrompt: withNetworkLog(mode === "local" ? LOCAL_PROMPT : CHAT_PROMPT, networkDir),
+        extensions: extensions(mode, emit),
+        tools: toolNames(mode),
+        sessionManager,
+      });
+      conversation.session.subscribe((e) => {
+        if (e.type === "tool_execution_start" && e.toolCallId && e.toolName) {
+          sessionStarts.set(e.toolCallId, Date.now());
+          const started = e as { args?: unknown };
+          emit({ kind: "tool", phase: "start", callId: e.toolCallId, tool: e.toolName, input: summarise(started.args) });
+          if (e.toolName === "write") starts.set(e.toolCallId, started.args);
+        } else if (e.type === "tool_execution_end" && e.toolCallId && e.toolName) {
+          const startedAt = sessionStarts.get(e.toolCallId);
+          emit({ kind: "tool", phase: "end", callId: e.toolCallId, tool: e.toolName, output: summariseResult((e as { result?: unknown }).result), isError: Boolean(e.isError), durationMs: startedAt ? Date.now() - startedAt : undefined });
+          // pi's built-in write tool is how markdown and HTML deliverables get produced.
+          const writeArgs = starts.get(e.toolCallId) as { path?: unknown } | undefined;
+          if (e.toolName === "write" && !e.isError && typeof writeArgs?.path === "string") {
+            emit({ kind: "file", path: resolve(settings.workspaceDir, writeArgs.path) });
+          }
+        } else if (e.type === "message_update" && (e as { assistantMessageEvent?: { type: string; delta?: string } }).assistantMessageEvent?.type === "text_delta") {
+          queueDelta(conversation, (e as { assistantMessageEvent: { delta: string } }).assistantMessageEvent.delta);
+        } else if (e.type === "message_end" && e.message?.role === "assistant") {
+          flushDeltas(conversation);
+          const text = (e.message.content as { type: string; text?: string }[] | undefined)
+            ?.filter((c) => c.type === "text")
+            .map((c) => c.text ?? "")
+            .join("");
+          if (text) emit({ kind: "message", text });
+          // Assistant messages carry the provider's token counts; the panel shows a running total (A4).
+          const usage = e.message.usage;
+          if (usage) {
+            emit({ kind: "usage", input: usage.input, output: usage.output, cacheRead: usage.cacheRead, cacheWrite: usage.cacheWrite });
+          }
         }
-      } else if (e.type === "message_update" && (e as { assistantMessageEvent?: { type: string; delta?: string } }).assistantMessageEvent?.type === "text_delta") {
-        queueDelta((e as { assistantMessageEvent: { delta: string } }).assistantMessageEvent.delta);
-      } else if (e.type === "message_end" && e.message?.role === "assistant") {
-        flushDeltas();
-        const text = (e.message.content as { type: string; text?: string }[] | undefined)
-          ?.filter((c) => c.type === "text")
-          .map((c) => c.text ?? "")
-          .join("");
-        if (text) event({ kind: "message", text });
-        // Assistant messages carry the provider's token counts; the panel shows a running total (A4).
-        const usage = e.message.usage;
-        if (usage) {
-          event({ kind: "usage", input: usage.input, output: usage.output, cacheRead: usage.cacheRead, cacheWrite: usage.cacheWrite });
-        }
-      }
-    });
-    const entry = { session, sessionFile };
-    conversations.set(mode, entry);
-    return entry;
+      });
+      conversations.set(conversation.sessionFile, conversation);
+      return conversation;
+    };
+    if (!conversationFile) return openSession();
+    const opened = openSession();
+    openingByFile.set(conversationFile, opened);
+    try {
+      return await opened;
+    } finally {
+      openingByFile.delete(conversationFile);
+    }
   }
 
-
-  /** Settings changed: drop open conversations so the next prompt uses the new provider, key and blocklist. */
-  function applySettings(next: AgentSettings): void {
-    settings = next;
-    for (const [mode, conversation] of conversations) {
-      conversation.session.dispose();
-      conversations.delete(mode);
-    }
+  // Idle sessions are released after half an hour; a conversation reopened later reloads from its file.
+  setInterval(releaseStaleConversations, 10 * 60_000).unref();
+  function releaseStaleConversations() {
+    const cutoff = Date.now() - 30 * 60_000;
+    for (const conversation of [...conversations.values()]) if (conversation.promptId === null && conversation.lastUsed < cutoff) dispose(conversation);
   }
 
   port.on("message", (message: { data: unknown }) => {
@@ -178,39 +243,71 @@ async function run(port: PortLike, debuggingPort: number, initialSettings: Agent
       tabsArrived?.();
       tabsArrived = null;
     } else if (msg.type === "settings") {
-      applySettings(msg.settings);
+      settings = msg.settings;
+      configVersion++;
+      releaseIdleConversations();
     } else if (msg.type === "reset") {
-      for (const [mode, conversation] of conversations) {
-        conversation.session.dispose();
-        conversations.delete(mode);
-      }
+      releaseIdleConversations();
     } else if (msg.type === "cancel") {
-      cancelRequested = true;
-      for (const conversation of conversations.values()) void conversation.session.abort();
+      cancelled.add(msg.id);
+      for (const conversation of conversations.values()) if (conversation.promptId === msg.id) void conversation.session.abort();
+    } else if (msg.type === "modelCatalog.list") {
+      void listModelCatalog()
+        .then((providers) => send({ type: "modelCatalog.result", requestId: msg.requestId, providers }))
+        .catch((error) => send({ type: "modelCatalog.failure", requestId: msg.requestId, message: String((error as Error)?.message ?? error) }));
+    } else if (msg.type === "modelCatalog.discover") {
+      answerDiscover(msg.requestId, msg.request);
     } else if (msg.type === "prompt") {
       void (async () => {
-        cancelRequested = false;
+        let conversation: Conversation | null = null;
         try {
-          // Resuming is explicit per prompt: a resumed conversation becomes the current one for its mode.
-          const { session, sessionFile } = await openConversation(msg.mode, msg.resume);
+          conversation = await open(msg.mode, msg.conversation);
+          conversation.promptId = msg.id;
+          conversation.sessionFile ||= conversation.sessionManager.getSessionFile() || "";
           // Associate every turn before execution, even when reusing an open session and the prompt fails.
-          if (sessionFile) event({ kind: "session", sessionFile, mode: msg.mode });
-          const promptText = msg.resume ? `${msg.text}\n\n(Note: this continues an earlier conversation. Page state may have changed; call list_tabs before acting on a tab.)` : msg.text;
-          await session.prompt(promptText);
+          if (conversation.sessionFile) event({ kind: "session", sessionFile: conversation.sessionFile, mode: msg.mode }, msg.id);
+          // pi drops stopped replies from the next request's context; put the partial text back.
+          await salvageInterruptedReply(conversation.session);
+          const promptText = msg.continued ? `${msg.text}\n\n(Note: this continues an earlier conversation. Page state may have changed; call list_tabs before acting on a tab.)` : msg.text;
+          await conversation.session.prompt(promptText);
+          flushDeltas(conversation);
           // pi resolves prompt() even when the model call failed; surface that instead of an empty "done".
-          const last = session.messages.findLast((m) => m.role === "assistant");
+          const last = conversation.session.messages.findLast((m) => m.role === "assistant");
           const failure = last && last.stopReason === "error" ? last.errorMessage || "model request failed" : null;
-          if (cancelRequested) event({ kind: "cancelled", id: msg.id, sessionFile });
-          else if (failure) event({ kind: "error", id: msg.id, message: failure });
-          else event({ kind: "done", id: msg.id, text: (session.getLastAssistantText() ?? "").trim(), sessionFile });
+          if (cancelled.has(msg.id)) event({ kind: "cancelled", id: msg.id, sessionFile: conversation.sessionFile }, msg.id);
+          else if (failure) event({ kind: "error", id: msg.id, message: failure }, msg.id);
+          else event({ kind: "done", id: msg.id, text: (conversation.session.getLastAssistantText() ?? "").trim(), sessionFile: conversation.sessionFile }, msg.id);
         } catch (error) {
-          event({ kind: "error", id: msg.id, message: String((error as Error)?.message ?? error) });
+          event({ kind: "error", id: msg.id, message: String((error as Error)?.message ?? error) }, msg.id);
+        } finally {
+          // The cancel marker only matters while the prompt runs; prompt ids are never reused.
+          cancelled.delete(msg.id);
+          if (conversation) {
+            flushDeltas(conversation);
+            conversation.promptId = null;
+            conversation.lastUsed = Date.now();
+            // The prompt ran on its own config snapshot; if settings changed meanwhile, drop the
+            // session so the next message reopens the same file with the new model.
+            if (conversation.configVersion !== configVersion) dispose(conversation);
+          }
         }
       })();
     }
   });
   port.start();
   send({ type: "ready" });
+
+  /** Fetches a custom endpoint's model list. Every request is answered, including superseded ones
+   * (their fetch is aborted and reported as cancelled), so no requester is left waiting. */
+  function answerDiscover(requestId: number, request: DiscoverModelsRequest): void {
+    for (const controller of pendingDiscovers.values()) controller.abort();
+    const controller = new AbortController();
+    pendingDiscovers.set(requestId, controller);
+    void discoverModels(request, { signal: controller.signal })
+      .then((result) => send({ type: "modelCatalog.discoverResult", requestId, result }))
+      .catch((error) => send({ type: "modelCatalog.discoverResult", requestId, result: { status: "network", message: String((error as Error)?.message ?? error) } }))
+      .finally(() => pendingDiscovers.delete(requestId));
+  }
 }
 
 /** Tool results can embed base64 screenshots; keep the detail readable by replacing long data blobs. */

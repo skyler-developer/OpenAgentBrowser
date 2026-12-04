@@ -16,10 +16,19 @@ export class TaskStore {
     return join(this.userData, "tasks", id);
   }
 
-  begin(input: { text: string; mode: AgentMode }): TaskMeta {
+  begin(input: { text: string; mode: AgentMode; providerId?: string; providerName?: string; modelId?: string; modelName?: string }): TaskMeta {
     const startedAt = new Date();
     const id = `${startedAt.toISOString().replace(/[:.]/g, "-")}-${process.pid.toString(36)}`;
-    const meta: TaskMeta = { id, startedAt: startedAt.toISOString(), text: input.text, mode: input.mode };
+    const meta: TaskMeta = {
+      id,
+      startedAt: startedAt.toISOString(),
+      text: input.text,
+      mode: input.mode,
+      providerId: input.providerId,
+      providerName: input.providerName,
+      modelId: input.modelId,
+      modelName: input.modelName,
+    };
     mkdirSync(this.dir(id), { recursive: true });
     writeFileSync(join(this.dir(id), "task.json"), JSON.stringify(meta));
     return meta;
@@ -66,6 +75,8 @@ export class TaskStore {
           turnCount: 1,
           mode: task.mode,
           latestOutcome: task.outcome,
+          providerName: task.providerName,
+          modelName: task.modelName,
         });
       }
     }

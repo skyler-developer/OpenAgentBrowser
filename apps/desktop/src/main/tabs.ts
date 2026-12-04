@@ -11,9 +11,10 @@ import type { NetworkLog, TabNetworkLog } from "./network-log";
 interface Tab {
   id: string;
   view: WebContentsView;
-  targetId: string;
   /** API traffic of this page, written under the window's network log directory (ADR 0008). */
   log: TabNetworkLog;
+  /** CDP target id; empty until Chromium has answered, which is when the agent may list the tab. */
+  targetId: string;
   /** True from navigation commit until the page finishes loading. */
   loading: boolean;
   navigationError?: NavigationError;
@@ -21,6 +22,8 @@ interface Tab {
   /** The tab is currently playing audio (drives the speaker indicator). */
   audible: boolean;
   pinned: boolean;
+  /** Opened by the page itself (window.open / target=_blank), so its about:blank is page content. */
+  fromPage: boolean;
 }
 
 /** A closed tab, kept so Shift-Cmd-T can reopen it. */
@@ -54,8 +57,6 @@ export interface TabManagerOptions {
   networkLog: NetworkLog;
   /** Closes the owning window after its final tab is gone, matching Chrome. */
   onEmpty: () => void;
-  /** A new blank tab was opened in the foreground. */
-  onNewTab: (id: string) => void;
   /** Chrome extension API tracking is restricted to the persistent main session by the shell. */
   onExtensionTabCreated?: (contents: WebContents) => void;
   onExtensionTabActivated?: (contents: WebContents) => void;
@@ -96,20 +97,29 @@ export class TabManager {
 
   async create(url: string, options?: { atIndex?: number; activate?: boolean }): Promise<TabSummary> {
     const initialUrl = url === HOME_URL ? this.options.newTabOverride?.() ?? url : url;
-    const id = `tab-${++this.seq}`;
     const view = new WebContentsView({ webPreferences: { partition: this.options.partition } });
+    const tab = this.register(view, initialUrl, options?.atIndex ?? this.order.length, false);
+    await this.identify(tab);
+    this.loadUrl(tab, initialUrl);
+    if (options?.activate !== false) this.activate(tab.id);
+    else this.notify();
+    return this.summary(tab);
+  }
+
+  /** Wires a fresh page view into the rail. The caller decides what loads in it: `create` loads a URL,
+   * a page-initiated popup is navigated by Chromium once it receives the webContents. */
+  private register(view: WebContentsView, initialUrl: string, atIndex: number, fromPage: boolean): Tab {
+    const id = `tab-${++this.seq}`;
     this.options.contentView.addChildView(view);
     view.setBounds(this.options.bounds());
-    const targetId = await targetIdOf(view.webContents);
     // Recording starts before the first load so that a page's startup requests are captured too.
     const log = this.options.networkLog.attach(view.webContents, id);
     log.start();
-    const tab: Tab = { id, view, targetId, log, loading: true, favicon: null, audible: false, pinned: false };
+    const tab: Tab = { id, view, targetId: "", log, loading: true, favicon: null, audible: false, pinned: false, fromPage };
     // Mute Site applies to tabs opened later on the same site, not just the ones open now.
     if (this.mutedSites.has(hostOf(initialUrl))) view.webContents.setAudioMuted(true);
     this.tabs.set(id, tab);
-    const index = options?.atIndex ?? this.order.length;
-    this.order.splice(index, 0, id);
+    this.order.splice(atIndex, 0, id);
     view.webContents.on("page-title-updated", () => {
       this.notify();
       this.onVisitIfLoaded(tab);
@@ -206,13 +216,38 @@ export class TabManager {
       });
       if (choice === 0) event.preventDefault();
     });
+    // Chrome gives what a page launches with window.open / target=_blank a tab beside the opener.
+    // With no handler Electron would create an unmanaged BrowserWindow instead.
+    view.webContents.setWindowOpenHandler((details) => this.openFromPage(tab, details));
     this.options.onExtensionTabCreated?.(view.webContents);
-    this.loadUrl(tab, initialUrl);
-    if (options?.activate !== false) {
-      this.activate(id);
-      if (initialUrl === HOME_URL) this.options.onNewTab(id);
-    } else this.notify();
-    return this.summary(tab);
+    return tab;
+  }
+
+  /** Resolves the tab's CDP target id, then tells the agent process, which lists the tab from then on.
+   * One debugger fits a page: the network log holds it while recording, and a page it could not attach
+   * to is asked through a short session of its own. */
+  private async identify(tab: Tab): Promise<void> {
+    tab.targetId = tab.view.webContents.debugger.isAttached()
+      ? await tab.log.targetId()
+      : await targetIdOf(tab.view.webContents);
+    this.notify();
+  }
+
+  /** A page opening a link or a popup: a tab right after the opener, in front unless the click asked
+   * for a background tab. `createWindow` hands Chromium this view's webContents, which keeps what
+   * `deny` plus create(url) loses: window.opener, window.close() from the popup, and POST form targets.
+   * Chrome opens Shift-click in a new window; it gets a foreground tab here like the other kinds. */
+  private openFromPage(opener: Tab, details: Electron.HandlerDetails): Electron.WindowOpenHandlerResponse {
+    const disposition = details.disposition;
+    if (disposition !== "default" && disposition !== "foreground-tab" && disposition !== "background-tab" && disposition !== "new-window") {
+      return { action: "deny" };
+    }
+    const view = new WebContentsView({ webPreferences: { partition: this.options.partition } });
+    const tab = this.register(view, details.url, this.order.indexOf(opener.id) + 1, true);
+    void this.identify(tab).catch(() => { /* The page closed before Chromium answered; it is already gone from the rail. */ });
+    if (disposition === "background-tab") this.notify();
+    else this.activate(tab.id);
+    return { action: "allow", outlivesOpener: true, createWindow: () => view.webContents };
   }
 
   activate(id: string | null): void {
@@ -453,7 +488,7 @@ export class TabManager {
     // targets; background pages and action popups are not TabManager tabs in the first place.
     return this.order.filter((id) => {
       const tab = this.tabs.get(id)!;
-      return [this.displayUrl(tab), tab.view.webContents.getURL()]
+      return tab.targetId !== "" && [this.displayUrl(tab), tab.view.webContents.getURL()]
         .every((url) => URL.parse(url)?.protocol !== "chrome-extension:");
     }).map((id) => {
       const tab = this.tabs.get(id)!;
@@ -487,10 +522,11 @@ export class TabManager {
   }
 
   /** One rule for view visibility: only the active tab shows, and the new-tab page is drawn by the
-   * renderer (its page view stays hidden so React can own the area, matrix N1). */
+   * renderer (its page view stays hidden so React can own the area, matrix N1). A page-opened popup
+   * on about:blank is content the opener wrote, not the new-tab page. */
   private applyVisibility(): void {
     for (const [tabId, tab] of this.tabs) {
-      const visible = !this.hidden && tabId === this.activeId && !tab.navigationError && !isNewTabPage(tab.view.webContents.getURL());
+      const visible = !this.hidden && tabId === this.activeId && !tab.navigationError && (tab.fromPage || !isNewTabPage(tab.view.webContents.getURL()));
       tab.view.setVisible(visible);
     }
   }
@@ -558,7 +594,8 @@ function hostOf(url: string): string {
   }
 }
 
-// Identity only: a short-lived debugger session yields the CDP target id of this WebContents.
+// Identity for a page the network log could not attach to: a short-lived debugger session yields the
+// CDP target id of its webContents.
 async function targetIdOf(webContents: WebContents): Promise<string> {
   const dbg = webContents.debugger;
   dbg.attach("1.3");

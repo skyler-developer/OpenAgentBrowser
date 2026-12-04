@@ -136,7 +136,7 @@ async function verify() {
       await composer.press("Enter");
       await ui.waitForFunction((count) => document.querySelectorAll(".agent-log .entry.result").length === count + 1, before);
       assert.match(await results.last().textContent(), outcome === "failed" ? /失败/ : /完成/);
-      await ui.waitForFunction(() => !document.querySelector('button[aria-label="历史会话"]').disabled);
+      await ui.waitForFunction(() => document.querySelector('button[aria-label="新对话"]')?.disabled === false);
     }
 
     await composer.waitFor();
@@ -246,7 +246,18 @@ async function verify() {
     await historyButton.click();
     await historyRows.first().waitFor();
     assert.equal(await historyRows.count(), 3);
-    assert.match(await historyRows.first().textContent(), /3 轮/);
+    assert.match(await historyRows.first().getAttribute("aria-label"), /3 轮/);
+    assert.equal(await ui.locator(".history-overlay").getAttribute("aria-modal"), "true");
+    assert.equal(await ui.locator(".history-backdrop").count(), 1);
+    assert.equal(await ui.locator(".history-overlay").evaluate((dialog) => {
+      // Offset geometry is independent of the in-flight translateX entrance animation.
+      return dialog.offsetLeft === 8 && dialog.offsetParent.clientWidth - dialog.offsetLeft - dialog.offsetWidth === 8;
+    }), true, "the history modal keeps an 8px visual inset");
+    await ui.emulateMedia({ colorScheme: "dark" });
+    await capture("12-history-dark-360");
+    await ui.emulateMedia({ colorScheme: "light" });
+    await capture("13-history-light-360");
+    await ui.emulateMedia({ colorScheme: null });
     await historyRows.first().click();
     await ui.locator(".history").waitFor({ state: "detached" });
     assert.deepEqual(await userTexts(), detail.turns.map(({ text }) => text));
@@ -310,7 +321,7 @@ async function verify() {
     await stopButton.click();
     await stopButton.waitFor({ state: "detached" });
     await result.filter({ hasText: "已停止" }).waitFor();
-    await ui.waitForFunction(() => !document.querySelector('button[aria-label="历史会话"]').disabled);
+    await ui.waitForFunction(() => document.querySelector('button[aria-label="新对话"]')?.disabled === false);
     assert.equal(await composer.inputValue(), draft, "opening a blank tab during a task never queues a reset");
     assert.deepEqual(await userTexts(), ["Fresh question\nSecond line", "Keep running until stopped"]);
 

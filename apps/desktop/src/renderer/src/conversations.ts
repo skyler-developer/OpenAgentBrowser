@@ -1,0 +1,335 @@
+// Conversation store (ADR 0013): one snapshot per conversation, updated by a pure reducer from
+// agent events routed by task id. It lives at module level so it survives panel unmounts and keeps
+// recording background conversations while the panel is hidden or another one is active.
+// Each tab shows its own conversation (ADR 0014): switching tabs swaps the conversation on screen,
+// and a tab that never sent one starts on a fresh draft instead of another tab's conversation.
+import type { AgentEvent, ConversationDetail } from "../../shared/ipc";
+import { entriesFor, replayEntries, type Entry, type TaskCounters, type TaskModelInfo } from "./agent-entries";
+
+export type Outcome = "done" | "cancelled" | "failed";
+
+export interface Snapshot {
+  entries: Entry[];
+  /** Entry keys are unique within a conversation. */
+  lastKey: number;
+  /** Key of the running tool row for each open call id, so the end event updates it in place. */
+  pendingStarts: Map<string, number>;
+  /** Key of the agent row that streamed text is accumulating into, or null before the first delta. */
+  streamingKey: number | null;
+  task: TaskCounters;
+  usage: { input: number; output: number };
+  sessionFile: string | null;
+  taskId: string | null;
+  running: boolean;
+  outcome: Outcome | null;
+  title: string;
+  /** Model the current/last task in this conversation actually runs with; null until the task's
+   * `model` event arrives (or forever, for tasks recorded before model metadata existed). */
+  model: TaskModelInfo | null;
+  /** Resumed from a task that saved no conversation file: the next prompt starts a new conversation. */
+  fromHistory: boolean;
+  /** The next prompt continues a conversation loaded from history and carries the continuation note. */
+  continued: boolean;
+}
+
+/** Upper bound on events buffered for a task whose id the panel has not learned yet. */
+const UNROUTED_LIMIT = 2_000;
+
+const fresh = (): Snapshot => ({
+  entries: [],
+  lastKey: 0,
+  pendingStarts: new Map(),
+  streamingKey: null,
+  task: { startedAt: 0, tools: 0, files: 0 },
+  usage: { input: 0, output: 0 },
+  sessionFile: null,
+  taskId: null,
+  running: false,
+  outcome: null,
+  title: "",
+  model: null,
+  fromHistory: false,
+  continued: false,
+});
+
+/** Snapshots are replaced, never mutated: React compares the snapshot to decide what to re-render. */
+function revise(snapshot: Snapshot): Snapshot {
+  return { ...snapshot, task: { ...snapshot.task }, pendingStarts: new Map(snapshot.pendingStarts) };
+}
+
+/** Applies one agent event to a conversation and returns the revised snapshot, mirroring what the
+ * live panel used to do inline. */
+function reduce(current: Snapshot, event: AgentEvent): Snapshot {
+  const snapshot = revise(current);
+  const key = { current: snapshot.lastKey };
+  switch (event.kind) {
+    case "text_delta": {
+      const openKey = snapshot.streamingKey;
+      if (openKey === null) {
+        snapshot.streamingKey = ++key.current;
+        snapshot.entries = [...snapshot.entries, {
+          key: snapshot.streamingKey,
+          kind: "agent",
+          text: event.delta,
+          streaming: true,
+          ...(snapshot.model ? { model: snapshot.model } : {}),
+        }];
+      } else {
+        snapshot.entries = snapshot.entries.map((entry) => entry.key === openKey ? { ...entry, text: entry.text + event.delta } : entry);
+      }
+      break;
+    }
+    case "message": {
+      const openKey = snapshot.streamingKey;
+      snapshot.streamingKey = null;
+      if (openKey !== null) {
+        snapshot.entries = snapshot.entries.map((entry) => entry.key === openKey ? { ...entry, text: event.text.trim(), streaming: false } : entry);
+        break;
+      }
+      snapshot.entries = [
+        ...snapshot.entries,
+        ...entriesFor(event, key, snapshot.task).map((entry) => entry.kind === "agent" && snapshot.model ? { ...entry, model: snapshot.model } : entry),
+      ];
+      break;
+    }
+    case "usage":
+      snapshot.usage = { input: snapshot.usage.input + event.input, output: snapshot.usage.output + event.output };
+      break;
+    case "session":
+      snapshot.sessionFile = event.sessionFile;
+      snapshot.fromHistory = false;
+      snapshot.continued = false;
+      break;
+    case "model":
+      // The model is metadata, not a message: it feeds the footer without adding an entry.
+      snapshot.model = { providerId: event.providerId, providerName: event.providerName, modelId: event.modelId, modelName: event.modelName };
+      break;
+    case "tool":
+      if (event.phase === "end") {
+        const startKey = snapshot.pendingStarts.get(event.callId);
+        snapshot.pendingStarts.delete(event.callId);
+        if (startKey !== undefined) {
+          // Replace the "running" row in place so each call is one line; keep the start's detail.
+          const ended = entriesFor(event, { current: 0 }, { startedAt: 0, tools: 0, files: 0 })[0]!;
+          snapshot.entries = snapshot.entries.map((entry) => entry.key === startKey ? { ...entry, text: ended.text, running: false, error: ended.error, output: ended.output, durationMs: ended.durationMs } : entry);
+          break;
+        }
+      }
+      snapshot.entries = [...snapshot.entries, ...entriesFor(event, key, snapshot.task)];
+      if (event.phase === "start") snapshot.pendingStarts.set(event.callId, key.current);
+      break;
+    case "done":
+    case "cancelled":
+    case "error": {
+      snapshot.outcome = event.kind === "done" ? "done" : event.kind === "cancelled" ? "cancelled" : "failed";
+      snapshot.running = false;
+      snapshot.taskId = null;
+      snapshot.pendingStarts.clear();
+      snapshot.streamingKey = null;
+      snapshot.entries = [
+        ...snapshot.entries.map((entry) => {
+          if (entry.running) return { ...entry, running: false, incomplete: true, text: `${entry.text} · 未收到完成结果` };
+          return entry.streaming ? { ...entry, streaming: false } : entry;
+        }),
+        ...entriesFor(event, key, snapshot.task),
+      ];
+      break;
+    }
+    default:
+      snapshot.entries = [
+        ...snapshot.entries,
+        ...entriesFor(event, key, snapshot.task).map((entry) => entry.kind === "agent" && snapshot.model ? { ...entry, model: snapshot.model } : entry),
+      ];
+  }
+  snapshot.lastKey = key.current;
+  return snapshot;
+}
+
+export class ConversationStore {
+  private readonly snapshots = new Map<string, Snapshot>();
+  /** task id -> conversation id. */
+  private readonly routes = new Map<string, string>();
+  private readonly unrouted = new Map<string, Array<[string | null, AgentEvent]>>();
+  private readonly listeners = new Set<() => void>();
+  private current: string;
+  /** tab id -> the conversation shown while that tab is active. */
+  private readonly tabs = new Map<string, string>();
+  /** The tab whose conversation is on screen; null before the tab list arrives. */
+  private activeTabId: string | null = null;
+
+  constructor() {
+    this.current = "draft";
+    this.snapshots.set(this.current, fresh());
+    // The renderer bundle also boots in surfaces without the preload (the site information popup).
+    const agent = (window as unknown as { oab?: { agent?: { onEvent(listener: (taskId: string | null, event: AgentEvent) => void): () => void } } }).oab?.agent;
+    agent?.onEvent((taskId, event) => this.apply(taskId, event));
+  }
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
+  };
+
+  activeId = (): string => this.current;
+  active = (): Snapshot => this.snapshots.get(this.current)!;
+  get = (id: string): Snapshot | undefined => this.snapshots.get(id);
+
+  private runningCache: Array<{ id: string; title: string; active: boolean }> | null = null;
+
+  /** Running conversations, active first, for the history list and the background indicator. The
+   * result is cached between notifications so useSyncExternalStore sees a stable snapshot. */
+  running = (): Array<{ id: string; title: string; active: boolean }> => {
+    this.runningCache ??= [...this.snapshots].filter(([, snapshot]) => snapshot.running).map(([id, snapshot]) => ({ id, title: snapshot.title, active: id === this.current }));
+    return this.runningCache;
+  };
+
+  /** Switches to the conversation on screen and binds it to the active tab. */
+  private show(id: string): void {
+    this.current = id;
+    if (this.activeTabId !== null) this.tabs.set(this.activeTabId, id);
+  }
+
+  /** Switches to the tab's conversation; a tab that has never sent one starts on a fresh draft,
+   * so a blank tab keeps its default state instead of showing another tab's conversation. */
+  switchTab = (tabId: string): void => {
+    if (this.activeTabId === tabId) return;
+    const bound = this.tabs.get(tabId);
+    const boot = this.active();
+    if (bound === undefined && this.activeTabId === null && this.current === "draft" &&
+        boot.entries.length === 0 && !boot.running && !boot.sessionFile) {
+      // The first tab adopts the boot draft, so anything typed before the tab list arrived is kept.
+      this.activeTabId = tabId;
+      this.tabs.set(tabId, this.current);
+      return;
+    }
+    this.activeTabId = tabId;
+    if (bound !== undefined) this.current = bound;
+    else {
+      const id = `c${this.snapshots.size + 1}-${Date.now().toString(36)}`;
+      this.snapshots.set(id, fresh());
+      this.current = id;
+      this.tabs.set(tabId, id);
+    }
+    this.emit();
+  };
+
+  /** Releases a closed tab's binding; the conversation itself stays reachable from history. */
+  forgetTab = (tabId: string): void => {
+    this.tabs.delete(tabId);
+  };
+
+  /** Switches to a new, empty conversation; anything still running keeps going in the background. */
+  startDraft = (): string => {
+    const id = `c${this.snapshots.size + 1}-${Date.now().toString(36)}`;
+    this.snapshots.set(id, fresh());
+    this.show(id);
+    this.emit();
+    return id;
+  };
+
+  /** Shows a conversation that is already in memory (typically one still running). */
+  activate = (id: string): void => {
+    if (!this.snapshots.has(id)) return;
+    this.show(id);
+    this.emit();
+  };
+
+  /** Replays a saved conversation and makes it current; the next prompt continues its file. */
+  loadFromHistory = (conversation: ConversationDetail): string => {
+    const replayed = replayEntries(conversation);
+    const id = `h${this.snapshots.size + 1}-${Date.now().toString(36)}`;
+    const snapshot = fresh();
+    Object.assign(snapshot, {
+      entries: replayed.entries,
+      lastKey: replayed.lastKey,
+      usage: replayed.usage,
+      sessionFile: conversation.sessionFile || null,
+      fromHistory: !conversation.sessionFile,
+      continued: Boolean(conversation.sessionFile),
+      title: conversation.turns[0]?.text ?? "",
+      model: replayed.model,
+    });
+    this.snapshots.set(id, snapshot);
+    this.show(id);
+    this.emit();
+    return id;
+  };
+
+  /** Records the user's message and marks the conversation running before the prompt is sent.
+   * Returns the conversation's id: the task id arrives later, possibly after the user moved on. */
+  beginPrompt = (text: string): string => {
+    const snapshot = revise(this.active());
+    snapshot.entries = [...snapshot.entries, { key: ++snapshot.lastKey, kind: "user", text }];
+    snapshot.title ||= text;
+    snapshot.task = { startedAt: Date.now(), tools: 0, files: 0 };
+    snapshot.pendingStarts.clear();
+    snapshot.streamingKey = null;
+    snapshot.outcome = null;
+    snapshot.running = true;
+    snapshot.taskId = null;
+    // The next task announces its own model; until then the footer falls back to the default.
+    snapshot.model = null;
+    this.snapshots.set(this.current, snapshot);
+    this.emit();
+    return this.current;
+  };
+
+  /** Learns the task id of a prompt sent from a conversation; events that beat it are replayed. */
+  attach = (conversationId: string, taskId: string): void => {
+    this.routes.set(taskId, conversationId);
+    const snapshot = this.snapshots.get(conversationId);
+    if (snapshot) this.snapshots.set(conversationId, { ...snapshot, taskId });
+    const buffered = this.unrouted.get(taskId) ?? [];
+    this.unrouted.delete(taskId);
+    for (const [id, event] of buffered) this.apply(id, event);
+    this.emit();
+  };
+
+  /** Undoes `beginPrompt` when the prompt could not be sent. */
+  failPrompt = (conversationId: string): void => {
+    const current = this.snapshots.get(conversationId);
+    if (!current) return;
+    const snapshot = revise(current);
+    if (snapshot.entries.at(-1)?.kind === "user") snapshot.entries = snapshot.entries.slice(0, -1);
+    snapshot.running = false;
+    snapshot.taskId = null;
+    this.snapshots.set(conversationId, snapshot);
+    this.emit();
+  };
+
+  /** True when the task runs in the conversation on screen. */
+  owns = (taskId: string | null): boolean => taskId !== null && this.routes.get(taskId) === this.current;
+
+  /** Prevents two tab-local snapshots from submitting into the same running pi session file. The
+   * worker still enforces this at its trust boundary; this check keeps the input and gives a clear
+   * error before a second task record is created. */
+  sessionRunningElsewhere = (sessionFile: string | null): boolean => {
+    if (!sessionFile) return false;
+    return [...this.snapshots].some(([id, snapshot]) => id !== this.current && snapshot.sessionFile === sessionFile && snapshot.running);
+  };
+
+  private apply(taskId: string | null, event: AgentEvent): void {
+    // Events raised outside any prompt belong to the conversation on screen.
+    if (taskId === null) {
+      this.snapshots.set(this.current, reduce(this.snapshots.get(this.current)!, event));
+      this.emit();
+      return;
+    }
+    const id = this.routes.get(taskId);
+    if (id === undefined) {
+      const buffered = this.unrouted.get(taskId) ?? [];
+      if (buffered.length < UNROUTED_LIMIT) buffered.push([taskId, event]);
+      this.unrouted.set(taskId, buffered);
+      return;
+    }
+    this.snapshots.set(id, reduce(this.snapshots.get(id)!, event));
+    this.emit();
+  }
+
+  private emit(): void {
+    this.runningCache = null;
+    for (const listener of this.listeners) listener();
+  }
+}
+
+export const conversations = new ConversationStore();

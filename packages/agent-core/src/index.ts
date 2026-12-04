@@ -6,8 +6,6 @@
 // that replaces pi's default coding persona. Conversations themselves are persisted when the caller
 // passes a file-backed SessionManager.
 
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
 import {
   DefaultResourceLoader,
   ModelRuntime,
@@ -17,15 +15,35 @@ import {
   type AgentSession,
   type ExtensionFactory,
 } from "@earendil-works/pi-coding-agent";
-import type { ModelProviderSettings } from "./protocol.js";
+import type { CustomProviderRuntime, ModelProviderSettings } from "./protocol.js";
 
 export { createBrowserTools, BROWSER_TOOL_NAMES, CHAT_TOOL_NAMES, COMPUTER_TOOL_NAMES, type BrowserToolsHost } from "./browser-tools.js";
 export { createPermissionGate, type NavigationPolicy } from "./permission-gate.js";
 export { createSiteBlocklist } from "./site-blocklist.js";
 export { createTerminalActionGate } from "./terminal-gate.js";
 export { createDeliverableTools, DELIVERABLE_TOOL_NAMES, resolveDeliverablePath } from "./deliverables.js";
+export { salvageInterruptedReply } from "./interrupted-reply.js";
+export { listModelCatalog, EXCLUDED_PROVIDERS } from "./model-catalog.js";
+export { discoverModels, DISCOVER_TIMEOUT_MS } from "./model-discovery.js";
 export { CHAT_PROMPT, LOCAL_PROMPT, networkLogSection, withNetworkLog } from "./prompt.js";
-export type { AgentEvent, AgentMode, AgentSettings, AgentToHost, HostToAgent, ModelProviderSettings, TerminalCategory } from "./protocol.js";
+export type {
+  AgentEvent,
+  AgentMode,
+  AgentSettings,
+  AgentToHost,
+  CustomApi,
+  CustomAuthStyle,
+  CustomModelConfig,
+  CustomProviderConfig,
+  CustomProviderRuntime,
+  DiscoverModelsRequest,
+  DiscoverModelsResult,
+  HostToAgent,
+  ModelCatalogModel,
+  ModelCatalogProvider,
+  ModelProviderSettings,
+  TerminalCategory,
+} from "./protocol.js";
 export type { TabInfo } from "@oab/browser-adapter";
 
 export interface BrowserAgentSessionOptions {
@@ -66,47 +84,50 @@ function memoryCredentials(provider: string, apiKey: string) {
   };
 }
 
-/** Writes pi's models.json for a custom OpenAI-compatible provider (no key inside; credentials come from the host). */
-function writeModelsConfig(agentDir: string, provider: ModelProviderSettings): string {
-  const path = join(agentDir, "models.json");
-  mkdirSync(agentDir, { recursive: true });
-  writeFileSync(
-    path,
-    JSON.stringify({
-      providers: {
-        [provider.id]: {
-          name: provider.name,
-          baseUrl: provider.baseUrl,
-          api: provider.api ?? "openai-completions",
-          models: [
-            {
-              id: provider.model,
-              name: provider.name,
-              input: ["text", "image"],
-              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-              contextWindow: 128000,
-              maxTokens: 16384,
-            },
-          ],
-        },
-      },
-    }),
-  );
-  return path;
+/** Registers a custom provider through pi's public `registerProvider` instead of writing a shared
+ * models.json (parallel sessions used to overwrite each other's file). Costs are zero: the product
+ * never shows custom-model pricing. `apiKey` is the provider's real key, possibly empty: authHeader
+ * (Bearer) is only meaningful with one, and pi rejects authHeader without a resolvable key. */
+function registerCustomProvider(modelRuntime: Awaited<ReturnType<typeof ModelRuntime.create>>, id: string, name: string, custom: CustomProviderRuntime, apiKey: string) {
+  modelRuntime.registerProvider(id, {
+    name,
+    baseUrl: custom.baseUrl,
+    api: custom.api,
+    // pi maps authHeader to `Authorization: Bearer`; the anthropic default is x-api-key.
+    authHeader: custom.api === "anthropic-messages" && custom.authStyle === "bearer" && apiKey ? true : undefined,
+    models: custom.models.map((model) => ({
+      id: model.id,
+      name: model.name ?? model.id,
+      api: custom.api,
+      input: model.input ? [...model.input] : (["text"] as [("text" | "image")]),
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      reasoning: false,
+      contextWindow: model.contextWindow ?? 128_000,
+      maxTokens: model.maxTokens ?? 16_384,
+    })),
+  });
 }
+
+/** Placeholder credential for keyless custom endpoints. pi refuses to issue any request without
+ * resolvable auth ("Provider is not configured"), even for a local endpoint that needs none; a
+ * dummy key is pi's own documented pattern for such servers (its Ollama guidance uses one). Built-in
+ * providers never get it: an unset key must stay a configuration error there. */
+const KEYLESS_PLACEHOLDER = "unused";
 
 /** Creates a pi agent session with every coding-agent default switched off. */
 export async function createBrowserAgentSession(options: BrowserAgentSessionOptions): Promise<AgentSession> {
-  const { provider, apiKey } = options;
+  const { provider } = options;
+  const apiKey = options.apiKey || (provider.custom ? KEYLESS_PLACEHOLDER : "");
   const modelRuntime = await ModelRuntime.create({
     credentials: memoryCredentials(provider.id, apiKey),
-    modelsPath: provider.baseUrl ? writeModelsConfig(options.agentDir, provider) : null,
+    modelsPath: null,
     refreshOnCreate: false,
+    allowModelNetwork: false,
   });
-  const models = await modelRuntime.getAvailable(provider.id);
+  if (provider.custom) registerCustomProvider(modelRuntime, provider.id, provider.name, provider.custom, options.apiKey);
   // Strict: pi otherwise substitutes the provider's default model for an unknown id, and the user
   // picked this one explicitly.
-  const model = models.find((m) => m.id === provider.model);
+  const model = modelRuntime.getModel(provider.id, provider.model);
   if (!model) throw new Error(`模型 ${provider.model} 不在提供商 ${provider.id} 的模型列表中`);
 
   const settingsManager = SettingsManager.inMemory();

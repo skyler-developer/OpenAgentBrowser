@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { LAYOUT } from "../../shared/ipc";
-import type { CSSProperties } from "react";
-import type { BookmarkEntry, LayoutState, TabLayout, TabSummary } from "../../shared/ipc";
+import { useSyncExternalStore, type CSSProperties } from "react";
+import { conversations } from "./conversations";
+import type { BookmarkEntry, LayoutState, ModelSelectionUpdate, TabLayout, TabSummary } from "../../shared/ipc";
 import { AddressBar } from "./AddressBar";
 import { AgentPanel, type AgentPanelHandle } from "./AgentPanel";
+import type { ModelSelectionView } from "./ModelSwitcher";
 import { BookmarksBar } from "./BookmarksBar";
 import { TrafficLights } from "./TrafficLights";
 import { ChromeExtensionActions } from "./ChromeExtensions";
@@ -22,6 +24,8 @@ import { bindProductTabs } from "./product-plugin-host/tabs";
 /** Page-area overlays hide the native page views while they are open. */
 type Overlay = "none" | "taskHistory" | "settings" | "browserHistory" | "downloads";
 const PAGE_OVERLAYS: Overlay[] = ["settings", "browserHistory", "downloads"];
+const PANEL_RESIZER_WIDTH = 12;
+const HISTORY_EXIT_MS = 160;
 const clampPanelWidth = (width: number) => Math.max(280, Math.min(560, Math.round(width)));
 function ToolbarIcon({ kind }: { kind: "window" | "settings" | "chat" | "close" | "puzzle" }) {
   return (
@@ -62,11 +66,14 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
   const [fullScreen, setFullScreen] = useState(false);
   const [panelWidth, setPanelWidth] = useState(360);
   const [historyColumnWidth, setHistoryColumnWidth] = useState(300);
+  const liveConversations = useSyncExternalStore(conversations.subscribe, conversations.running);
   const [panelVisible, setPanelVisible] = useState(true);
+  const [panelDragging, setPanelDragging] = useState(false);
+  const [historyLeaving, setHistoryLeaving] = useState(false);
   const [chromeExtensionsAvailable, setChromeExtensionsAvailable] = useState(false);
   const [pluginsRequest, setPluginsRequest] = useState(0);
   const [bookmarks, setBookmarks] = useState<BookmarkEntry[]>([]);
-  const [model, setModel] = useState("");
+  const [modelView, setModelView] = useState<ModelSelectionView | null>(null);
   const [findOpen, setFindOpen] = useState(false);
   const findTrigger = useRef<HTMLElement | null>(null);
   const plugins = usePluginView();
@@ -91,10 +98,17 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
   const restoreFocus = useRef(false);
   const visibilityRequest = useRef(0);
   const pageVisibility = useRef<Promise<void>>(Promise.resolve());
-  const drag = useRef<{ startX: number; startWidth: number; width: number; lastSent: number } | null>(null);
+  const drag = useRef<{ startX: number; startWidth: number; width: number; frame: number | null } | null>(null);
+  const historyExitTimer = useRef<number | null>(null);
   const panelVisibleRef = useRef(panelVisible);
+  const cancelHistoryExit = useCallback(() => {
+    if (historyExitTimer.current !== null) window.clearTimeout(historyExitTimer.current);
+    historyExitTimer.current = null;
+    setHistoryLeaving(false);
+  }, []);
   const openOverlay = useCallback((next: Exclude<Overlay, "none">, trigger?: HTMLElement | null) => {
     if (overlayRef.current === next) return;
+    cancelHistoryExit();
     const focused = trigger ?? document.activeElement;
     // Capture at the action, before the child has focused itself.
     if (focused instanceof HTMLElement && focused !== document.body && !focused.closest('.settings, .page-overlay, .history')) {
@@ -105,14 +119,24 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
     restoreFocus.current = false;
     overlayRef.current = next;
     setOverlay(next);
-  }, []);
+  }, [cancelHistoryExit]);
 
   const closeOverlay = useCallback((restore = true) => {
-    if (overlayRef.current === "none") return;
+    const current = overlayRef.current;
+    if (current === "none") return;
     restoreFocus.current = restore;
     overlayRef.current = "none";
     setOverlay("none");
-  }, []);
+    if (current !== "taskHistory") return;
+    cancelHistoryExit();
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    // Keep only a visual copy during exit. The underlying panel is interactive and focus returns now.
+    setHistoryLeaving(true);
+    historyExitTimer.current = window.setTimeout(() => {
+      historyExitTimer.current = null;
+      setHistoryLeaving(false);
+    }, HISTORY_EXIT_MS);
+  }, [cancelHistoryExit]);
   const active = tabs.find((t) => t.active);
   // Horizontal Chrome-like strip by default; the vertical rail stays available from the View menu.
   const vertical = tabLayout === "vertical";
@@ -136,12 +160,43 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
     return () => { useInitial = false; off(); };
   }, []);
 
+  // Conversations belong to tabs (ADR 0014): switching tabs puts that tab's conversation on
+  // screen; a tab that never sent one shows its default state.
+  const activeTabId = active?.id ?? null;
+  useEffect(() => {
+    if (activeTabId) conversations.switchTab(activeTabId);
+  }, [activeTabId]);
+
+  // A closed tab releases its conversation binding; the conversation stays reachable from history.
+  const knownTabs = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    const live = new Set(tabs.map((tab) => tab.id));
+    for (const id of knownTabs.current) if (!live.has(id)) conversations.forgetTab(id);
+    knownTabs.current = live;
+  }, [tabs]);
+
+  // The panel's model switcher reads the same selection slice; it refreshes when the settings
+  // overlay closes so edits made on the page appear without a reload.
   useEffect(() => {
     if (overlay === "settings") return;
     let active = true;
-    void window.oab.settings.get().then((view) => { if (active) setModel(view.provider.model); }).catch(() => undefined);
+    void window.oab.settings.get().then((view) => {
+      if (active) setModelView({
+        selectedModel: { ...view.selectedModel },
+        modelByProvider: { ...view.modelByProvider },
+        customProviders: view.customProviders.map((provider) => ({ ...provider, models: provider.models.map((model) => ({ ...model })) })),
+        hasApiKeys: { ...view.hasApiKeys },
+      });
+    }).catch(() => undefined);
     return () => { active = false; };
   }, [overlay]);
+
+  // Saves a selection picked in the panel's model switcher; the switcher keeps its previous
+  // selection on screen when this rejects (a failed save leaves nothing changed).
+  const saveModelSelection = useCallback(async (patch: ModelSelectionUpdate) => {
+    await window.oab.settings.save(patch);
+    setModelView((current) => current ? { ...current, ...patch } : current);
+  }, []);
 
   useEffect(() => {
     void window.oab.bookmarks.list().then(setBookmarks);
@@ -181,6 +236,16 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
 
   // Every overlay and the top bar end where the sidebar begins; one CSS variable keeps them in sync
   // with the main process's contentBounds math (A1). The header variables carry the tab layout.
+  useEffect(() => {
+    document.body.classList.toggle("panel-dragging", panelDragging);
+    return () => document.body.classList.remove("panel-dragging");
+  }, [panelDragging]);
+
+  useEffect(() => () => {
+    if (historyExitTimer.current !== null) window.clearTimeout(historyExitTimer.current);
+    if (drag.current?.frame !== null && drag.current?.frame !== undefined) cancelAnimationFrame(drag.current.frame);
+  }, []);
+
   useEffect(() => {
     const style = document.documentElement.style;
     style.setProperty("--panel-w", `${panelVisible ? panelWidth : 0}px`);
@@ -309,6 +374,19 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [tabs]);
 
+  const finishPanelDrag = (width?: number) => {
+    const current = drag.current;
+    if (!current) return;
+    if (width !== undefined) {
+      current.width = width;
+      setPanelWidth(width);
+    }
+    if (current.frame !== null) cancelAnimationFrame(current.frame);
+    drag.current = null;
+    setPanelDragging(false);
+    void window.oab.shell.setPanelWidth(current.width);
+  };
+
   const tabViewProps = {
     tabs: bindProductTabs(tabs),
   };
@@ -362,7 +440,7 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
       {bookmarksBarVisible ? <BookmarksBar bookmarks={bookmarks} railWidth={railWidth} top={stripTop + LAYOUT.stripHeight} /> : null}
       {panelVisible && !newTabSurface ? (
           <div
-            className="panel-resizer"
+            className={`panel-resizer ${panelDragging ? "dragging" : ""}`}
             role="separator"
             tabIndex={0}
             aria-label="调整 AI 助手宽度"
@@ -373,7 +451,7 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
             aria-valuenow={panelWidth}
             aria-valuetext={`${panelWidth} 像素`}
             title="调整 AI 助手宽度：左右方向键，Home 最窄，End 最宽"
-            style={{ right: panelWidth - 6, touchAction: "none" }}
+            style={{ right: panelWidth - PANEL_RESIZER_WIDTH, touchAction: "none" }}
             onKeyDown={(event) => {
               if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return;
               const step = event.shiftKey ? 40 : 10;
@@ -391,44 +469,41 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
               event.currentTarget.focus({ preventScroll: true });
               event.currentTarget.setPointerCapture(event.pointerId);
               // Capture keeps the drag in the shell even across the native page boundary.
-              drag.current = { startX: event.clientX, startWidth: panelWidth, width: panelWidth, lastSent: 0 };
+              drag.current = { startX: event.clientX, startWidth: panelWidth, width: panelWidth, frame: null };
+              setPanelDragging(true);
             }}
             onPointerMove={(event) => {
               const current = drag.current;
               if (!current || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
               current.width = clampPanelWidth(current.startWidth + current.startX - event.clientX);
               setPanelWidth(current.width);
-              const now = performance.now();
-              if (now - current.lastSent > 40) {
-                current.lastSent = now;
-                void window.oab.shell.setPanelWidth(current.width);
+              // Match the native page to the same render cadence as the shell instead of a 25fps timer.
+              if (current.frame === null) {
+                current.frame = requestAnimationFrame(() => {
+                  current.frame = null;
+                  if (drag.current === current) void window.oab.shell.setPanelWidth(current.width);
+                });
               }
             }}
             onPointerUp={(event) => {
               const current = drag.current;
               if (!current || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
-              const width = clampPanelWidth(current.startWidth + current.startX - event.clientX);
-              drag.current = null;
-              setPanelWidth(width);
-              void window.oab.shell.setPanelWidth(width);
+              finishPanelDrag(clampPanelWidth(current.startWidth + current.startX - event.clientX));
               event.currentTarget.releasePointerCapture(event.pointerId);
             }}
-            onPointerCancel={() => {
-              if (drag.current) void window.oab.shell.setPanelWidth(drag.current.width);
-              drag.current = null;
-            }}
-            onLostPointerCapture={() => {
-              if (drag.current) void window.oab.shell.setPanelWidth(drag.current.width);
-              drag.current = null;
-            }}
+            onPointerCancel={() => finishPanelDrag()}
+            onLostPointerCapture={() => finishPanelDrag()}
           />
       ) : null}
       {/* Keep the task subscription alive even when the user collapses the panel. */}
       <aside id="agent-sidebar" className={`sidebar ${newTabSurface ? "new-tab-surface" : ""}`} hidden={!panelVisible && !newTabSurface} aria-label="AI 助手" style={newTabSurface ? { "--history-column-width": `${historyColumnWidth}px` } as CSSProperties : { width: panelWidth }}>
-        <AgentPanel ref={panel} variant={newTabSurface ? "newTab" : "sidebar"} inert={(!panelVisible && !newTabSurface) || (overlay === "taskHistory" && !newTabSurface)} model={model} activeTab={active} panelWidth={panelWidth} onPanelWidthChange={(width) => { setPanelWidth(width); void window.oab.shell.setPanelWidth(width); }} historyOpen={overlay === "taskHistory"} onToggleHistory={(trigger) => { if (overlayRef.current === "taskHistory") closeOverlay(); else openOverlay("taskHistory", trigger); }} onPromptSent={() => { if (overlayRef.current === "taskHistory") closeOverlay(false); }} />
-        {(panelVisible || newTabSurface) && overlay === "taskHistory" ? (
+        <AgentPanel ref={panel} variant={newTabSurface ? "newTab" : "sidebar"} inert={(!panelVisible && !newTabSurface) || (overlay === "taskHistory" && !newTabSurface)} modelView={modelView} onModelSave={saveModelSelection} onOpenSettings={(trigger) => openOverlay("settings", trigger)} activeTab={active} panelWidth={panelWidth} onPanelWidthChange={(width) => { setPanelWidth(width); void window.oab.shell.setPanelWidth(width); }} historyOpen={overlay === "taskHistory"} onToggleHistory={(trigger) => { if (overlayRef.current === "taskHistory") closeOverlay(); else openOverlay("taskHistory", trigger); }} onPromptSent={() => { if (overlayRef.current === "taskHistory" && !newTabSurface) closeOverlay(false); }} />
+        {(panelVisible || newTabSurface) && (overlay === "taskHistory" || historyLeaving) ? (
           <HistoryDrawer
             variant={newTabSurface ? "column" : "overlay"}
+            closing={historyLeaving}
+            live={liveConversations}
+            onSwitchLive={(id) => { closeOverlay(false); panel.current?.showConversation(id); }}
             width={historyColumnWidth}
             onResize={(width) => { setHistoryColumnWidth(width); void window.oab.shell.setHistoryColumnWidth(width); }}
             onClose={() => closeOverlay()}

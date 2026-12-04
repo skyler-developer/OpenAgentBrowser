@@ -1,0 +1,144 @@
+// Focused tests for the `model` agent event: it records the task's actual model on each
+// conversation snapshot without adding a message entry, parallel conversations keep their own
+// models, a new prompt clears the previous one until the task announces its own, buffered events
+// (arriving before the panel learns the task id) replay the same way, and history replay restores
+// the model from turn metadata. Run with: pnpm test
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { register } from "node:module";
+
+// agent-core/desktop sources use .js specifiers for their .ts files; plain Node needs the hook.
+register("./ts-resolve.mjs", import.meta.url);
+
+// conversations.ts subscribes to window.oab.agent.onEvent at module scope; stub the surface so the
+// test feeds the events itself and the store never depends on a preload being present.
+const listeners = [];
+globalThis.window = { oab: { agent: { onEvent: (listener) => { listeners.push(listener); return () => {}; } } } };
+
+const { ConversationStore } = await import("../apps/desktop/src/renderer/src/conversations.ts");
+const { replayEntries } = await import("../apps/desktop/src/renderer/src/agent-entries.ts");
+
+const emit = (taskId, event) => { for (const listener of listeners) listener(taskId, event); };
+
+const MODEL_X = { kind: "model", providerId: "deepseek", providerName: "DeepSeek", modelId: "deepseek-chat", modelName: "DeepSeek Chat" };
+const MODEL_Y = { kind: "model", providerId: "anthropic", providerName: "Anthropic", modelId: "claude-sonnet-4", modelName: "Claude Sonnet 4" };
+
+test("a model event records the model without adding a message entry", () => {
+  const store = new ConversationStore();
+  const id = store.beginPrompt("第一个任务");
+  store.attach(id, "task-1");
+  emit("task-1", MODEL_X);
+  emit("task-1", { kind: "message", text: "回答" });
+  const snapshot = store.get(id);
+  assert.deepEqual(snapshot.model, { providerId: "deepseek", providerName: "DeepSeek", modelId: "deepseek-chat", modelName: "DeepSeek Chat" });
+  assert.deepEqual(snapshot.entries.map((entry) => entry.kind), ["user", "agent"], "the model event renders no entry of its own");
+  assert.equal(snapshot.entries.find((entry) => entry.kind === "agent").model.modelName, "DeepSeek Chat");
+});
+
+test("parallel conversations keep their own models and never cross", () => {
+  const store = new ConversationStore();
+  const a = store.startDraft();
+  store.beginPrompt("A 的任务");
+  store.attach(a, "task-a");
+  emit("task-a", MODEL_X);
+  const b = store.startDraft();
+  store.beginPrompt("B 的任务");
+  store.attach(b, "task-b");
+  emit("task-b", MODEL_Y);
+  emit("task-a", { kind: "message", text: "A 的回答" });
+  emit("task-b", { kind: "message", text: "B 的回答" });
+  assert.equal(store.get(a).model.modelName, "DeepSeek Chat");
+  assert.equal(store.get(b).model.modelName, "Claude Sonnet 4");
+  assert.deepEqual(store.get(a).entries.map((entry) => entry.text), ["A 的任务", "A 的回答"], "the other conversation's model and text never leak in");
+  assert.deepEqual(store.get(b).entries.map((entry) => entry.text), ["B 的任务", "B 的回答"]);
+});
+
+test("a new prompt clears the previous model until the task announces its own", () => {
+  const store = new ConversationStore();
+  const id = store.beginPrompt("第一次");
+  store.attach(id, "task-1");
+  emit("task-1", MODEL_X);
+  emit("task-1", { kind: "done", id: 1, text: "完成", sessionFile: "" });
+  assert.equal(store.get(id).model.modelName, "DeepSeek Chat");
+  store.beginPrompt("第二次");
+  assert.equal(store.get(id).model, null, "the footer falls back to the default until the model event arrives");
+  store.attach(id, "task-2");
+  emit("task-2", MODEL_Y);
+  assert.equal(store.get(id).model.modelName, "Claude Sonnet 4");
+});
+
+test("two tab-local snapshots cannot submit into the same running session file", () => {
+  const store = new ConversationStore();
+  const running = store.beginPrompt("原任务");
+  store.attach(running, "task-running");
+  emit("task-running", { kind: "session", sessionFile: "shared.jsonl", mode: "chat" });
+  store.startDraft();
+  const history = { sessionFile: "shared.jsonl", turns: [{ id: "old", startedAt: "2026-12-05T10:00:00.000Z", text: "旧任务", mode: "chat", outcome: "done", events: [] }] };
+  store.loadFromHistory(history);
+  assert.equal(store.sessionRunningElsewhere("shared.jsonl"), true);
+  assert.equal(store.sessionRunningElsewhere("other.jsonl"), false);
+  emit("task-running", { kind: "done", id: 1, text: "完成", sessionFile: "shared.jsonl" });
+  assert.equal(store.sessionRunningElsewhere("shared.jsonl"), false);
+});
+
+test("model events that beat the task id are buffered and replayed like any other event", () => {
+  const store = new ConversationStore();
+  const id = store.beginPrompt("先到的事件");
+  emit("task-late", MODEL_Y);
+  emit("task-late", { kind: "text_delta", delta: "流式" });
+  store.attach(id, "task-late");
+  const snapshot = store.get(id);
+  assert.equal(snapshot.model.modelName, "Claude Sonnet 4");
+  assert.deepEqual(snapshot.entries.map((entry) => entry.text), ["先到的事件", "流式"]);
+});
+
+test("history replay restores the model from turn metadata and shows it on the turn line", () => {
+  const detail = {
+    sessionFile: "s.jsonl",
+    turns: [
+      {
+        id: "t1",
+        startedAt: "2026-12-05T10:00:00.000Z",
+        text: "历史任务",
+        mode: "chat",
+        outcome: "done",
+        providerId: "deepseek",
+        providerName: "DeepSeek",
+        modelId: "deepseek-chat",
+        modelName: "DeepSeek Chat",
+        events: [MODEL_X, { kind: "message", text: "旧回答" }],
+      },
+      {
+        id: "t2",
+        startedAt: "2026-12-05T11:00:00.000Z",
+        text: "第二轮",
+        mode: "chat",
+        outcome: "done",
+        providerId: "anthropic",
+        providerName: "Anthropic",
+        modelId: "claude-sonnet-4",
+        modelName: "Claude Sonnet 4",
+        events: [MODEL_Y, { kind: "message", text: "新回答" }],
+      },
+    ],
+  };
+  const replayed = replayEntries(detail);
+  assert.equal(replayed.model.modelName, "Claude Sonnet 4", "the newest turn with metadata wins");
+  assert.ok(!replayed.entries.some((entry) => entry.text === "DeepSeek" || entry.text === "Claude Sonnet 4"),
+    "the replayed model event adds no entry");
+  const turnLines = replayed.entries.filter((entry) => entry.kind === "mode").map((entry) => entry.text);
+  assert.equal(turnLines.length, 2);
+  assert.match(turnLines[0], /对话 · DeepSeek Chat · 完成/u);
+  assert.match(turnLines[1], /对话 · Claude Sonnet 4 · 完成/u);
+  assert.equal(replayed.entries.find((entry) => entry.text === "旧回答").model.modelName, "DeepSeek Chat");
+  assert.equal(replayed.entries.find((entry) => entry.text === "新回答").model.modelName, "Claude Sonnet 4",
+    "each historical reply keeps the model of its own turn");
+
+  const store = new ConversationStore();
+  const id = store.loadFromHistory(detail);
+  assert.equal(store.get(id).model.modelName, "Claude Sonnet 4");
+  // Old tasks recorded before model metadata existed fall back to the default placeholder.
+  const legacy = replayEntries({ turns: [{ id: "t0", startedAt: "2026-11-01T00:00:00.000Z", text: "旧任务", mode: "chat", outcome: "failed", events: [] }] });
+  assert.equal(legacy.model, null);
+});

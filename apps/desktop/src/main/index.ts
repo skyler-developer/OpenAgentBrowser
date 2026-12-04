@@ -5,15 +5,16 @@ import { BrowserWindow, Menu, MenuItem, WebContentsView, app, clipboard, dialog,
 import http from "node:http";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
-import type { AgentMode, AgentSettings } from "@oab/agent-core";
+import type { AgentMode, AgentSettings, CustomProviderConfig } from "@oab/agent-core";
 import type { ProductMenuItem, ProductMenuRequest } from "@oab/plugin-sdk";
 import {
   IPC,
   LAYOUT,
   type AgentState,
-  type AppSettingsUpdate,
   type AppSettingsView,
+  type CustomModelConfig,
   type LayoutState,
+  type ModelProviderSettings,
   type OmniboxSuggestion,
   type PermissionDecision,
   type PermissionKind,
@@ -24,9 +25,11 @@ import { AgentProcess } from "./agent";
 import { ENGINE_LABEL, engineSearchUrl, resolveInput } from "./address";
 import { BookmarkStore } from "./bookmarks";
 import { ChromeExtensionHost } from "./chrome-extensions";
+import { CUSTOM_PROVIDER_ID, resolveDiscoverRequest } from "./discovery-request";
 import { DownloadManager } from "./downloads";
 import { HistoryStore } from "./history-store";
-import { SettingsStore, isThemePreference, loadDevEnv, type AppSettings } from "./settings";
+import { safeStorageKeyEncryption } from "./keychain";
+import { SettingsStore, isThemePreference, legacyProviderView, loadDevEnv, resolveAgentProvider, type AppSettings } from "./settings";
 import { clampHistoryColumnWidth } from "../shared/history-column";
 import { HOME_URL, TabManager, type PageContextMenu } from "./tabs";
 import { TaskStore } from "./task-store";
@@ -104,7 +107,7 @@ export class ShellApp {
     private readonly debuggingPort: number,
     private readonly userData: string,
   ) {
-    this.settingsStore = new SettingsStore(userData);
+    this.settingsStore = new SettingsStore(userData, safeStorageKeyEncryption);
     this.tasks = new TaskStore(userData);
     this.history = new HistoryStore(userData);
     this.bookmarks = new BookmarkStore(userData);
@@ -116,12 +119,14 @@ export class ShellApp {
     return join(this.userData, "agent");
   }
 
-  /** Settings as the agent process needs them, read fresh every time. */
+  /** Settings as the agent process needs them: one provider, one model, and that provider's key —
+   * never the whole key map. */
   async agentSettings(): Promise<AgentSettings> {
-    const apiKey = await this.settingsStore.loadApiKey();
+    const provider = resolveAgentProvider(this.settings);
+    const apiKey = (await this.settingsStore.loadApiKey(provider.id)) ?? "";
     return {
-      provider: this.settings.provider,
-      apiKey: apiKey ?? "",
+      provider,
+      apiKey,
       workspaceDir: this.settings.workspaceDir,
       blockedSites: this.settings.blockedSites,
     };
@@ -332,7 +337,6 @@ export class ShellApp {
       onEmpty: () => {
         if (!closing) win.close();
       },
-      onNewTab: (id) => win.webContents.send(IPC.TABS_NEW_TAB, id),
       onExtensionTabCreated: (contents) => this.chromeExtensions?.addTab(contents, win),
       onExtensionTabActivated: (contents) => this.chromeExtensions?.selectTab(contents),
       newTabOverride: () => temporary ? null : this.chromeExtensions?.newTabOverride() ?? null,
@@ -372,7 +376,7 @@ export class ShellApp {
       settings: () => this.agentSettings(),
       tabs,
       tasks: this.tasks,
-      onEvent: (_taskId, event) => sendToShell(IPC.AGENT_EVENT, event),
+      onEvent: (taskId, event) => sendToShell(IPC.AGENT_EVENT, taskId, event),
       onState: (state: AgentState) => sendToShell(IPC.AGENT_STATE_CHANGED, state),
       onMode: (mode: AgentMode) => sendToShell(IPC.AGENT_MODE_CHANGED, mode),
     });
@@ -718,7 +722,13 @@ export class ShellApp {
   }
 
   private async settingsView(): Promise<AppSettingsView> {
+    const hasApiKeys: Record<string, boolean> = {};
+    for (const providerId of this.settingsStore.listStoredKeys()) hasApiKeys[providerId] = true;
+    if (process.env.DEEPSEEK_API_KEY) hasApiKeys.deepseek = true;
     return {
+      selectedModel: this.settings.selectedModel,
+      modelByProvider: this.settings.modelByProvider,
+      customProviders: this.settings.customProviders,
       provider: this.settings.provider,
       defaultMode: this.settings.defaultMode,
       workspaceDir: this.settings.workspaceDir,
@@ -728,9 +738,34 @@ export class ShellApp {
       alwaysShowFullUrls: this.settings.alwaysShowFullUrls,
       tabLayout: this.settings.tabLayout,
       theme: this.settings.theme,
-      hasApiKey: (await this.settingsStore.loadApiKey()) !== null,
+      hasApiKey: hasApiKeys[this.settings.selectedModel.providerId] === true,
+      hasApiKeys,
       keyStorageAvailable: await safeStorage.isAsyncEncryptionAvailable(),
     };
+  }
+
+  /** Validates a settings-page save and merges it into a candidate AppSettings without committing
+   * it, so a failed write leaves the previous settings fully in effect (the panel's model switcher
+   * relies on that). Every IPC field is checked before it reaches settings.json; the legacy
+   * provider shape is translated onto the selected-model fields. */
+  private computeSettingsUpdate(value: unknown): AppSettings {
+    const update = parseSettingsUpdate(value);
+    const next: AppSettings = { ...this.settings, ...update.scalars, theme: this.settings.theme };
+    if (update.selectedModel) {
+      next.selectedModel = update.selectedModel;
+      next.modelByProvider = { ...this.settings.modelByProvider, ...update.modelByProvider, [update.selectedModel.providerId]: update.selectedModel.modelId };
+    } else if (update.legacyProvider) {
+      // The settings page's current single-provider form; the model rework will drop this path.
+      const translated = translateLegacyProvider(update.legacyProvider, this.settings);
+      next.selectedModel = translated.selectedModel;
+      next.customProviders = translated.customProviders;
+      next.modelByProvider = { ...this.settings.modelByProvider, [translated.selectedModel.providerId]: translated.selectedModel.modelId };
+    }
+    if (update.customProviders) next.customProviders = update.customProviders;
+    if (update.modelByProvider) next.modelByProvider = { ...next.modelByProvider, ...update.modelByProvider };
+    if (update.blockedSites) next.blockedSites = update.blockedSites;
+    next.provider = legacyProviderView(next);
+    return next;
   }
 
   /** Omnibox dropdown rows (D4): history matches, answered instantly without network. */
@@ -974,15 +1009,16 @@ export class ShellApp {
     ipcMain.handle(IPC.AGENT_STATE, perWindow((s) => s.agent.currentState()));
     ipcMain.handle(IPC.AGENT_MODE, perWindow((s) => s.agent.currentMode()));
     ipcMain.handle(IPC.AGENT_SET_MODE, perWindow((s, mode) => s.agent.setMode(mode as AgentMode)));
-    ipcMain.handle(IPC.AGENT_RESET, perWindow((s) => {
-      if (s.agent.currentState() === "running") throw new Error("cannot reset while the agent is working");
-      s.agent.reset();
-    }));
-    ipcMain.handle(IPC.AGENT_PROMPT, (event, text, resume) => {
-      const resumeFile = typeof resume === "string" || resume === null ? resume : undefined;
-      return this.shellFor(event.sender.id).agent.prompt(String(text), resumeFile);
+    ipcMain.handle(IPC.AGENT_RESET, perWindow((s) => s.agent.reset()));
+    ipcMain.handle(IPC.AGENT_PROMPT, (event, text, options) => {
+      const raw = (options ?? {}) as { conversation?: unknown; continued?: unknown };
+      const promptOptions = {
+        ...(typeof raw.conversation === "string" && raw.conversation ? { conversation: raw.conversation } : {}),
+        ...(raw.continued === true ? { continued: true } : {}),
+      };
+      return this.shellFor(event.sender.id).agent.prompt(String(text), promptOptions);
     });
-    ipcMain.handle(IPC.AGENT_CANCEL, perWindow((s) => s.agent.cancel()));
+    ipcMain.handle(IPC.AGENT_CANCEL, perWindow((s, taskId) => s.agent.cancel(String(taskId))));
     ipcMain.handle(IPC.AGENT_REVEAL, perWindow((s, requested) => {
       const target = resolve(this.settings.workspaceDir, String(requested));
       const rel = relative(this.settings.workspaceDir, target);
@@ -999,9 +1035,11 @@ export class ShellApp {
     ipcMain.handle(IPC.HISTORY_GET, (_e, id: string) => this.tasks.readConversation(id));
 
     ipcMain.handle(IPC.SETTINGS_GET, () => this.settingsView());
-    ipcMain.handle(IPC.SETTINGS_SAVE, async (_e, next: AppSettingsUpdate) => {
-      this.settings = { ...this.settings, ...next, blockedSites: next.blockedSites ?? [], theme: this.settings.theme };
-      this.settingsStore.save(this.settings);
+    ipcMain.handle(IPC.SETTINGS_SAVE, async (_e, next: unknown) => {
+      // Persist first, commit after: a failed write leaves the previous settings fully in effect.
+      const merged = this.computeSettingsUpdate(next);
+      this.settingsStore.save(merged);
+      this.settings = merged;
       mkdirSync(this.settings.workspaceDir, { recursive: true });
       this.rebuildMenu();
       // The settings page can change the tab layout, which moves every window's page area.
@@ -1020,11 +1058,24 @@ export class ShellApp {
       nativeTheme.themeSource = theme;
       for (const { win } of this.shells.values()) win.webContents.send(IPC.SETTINGS_THEME_CHANGED, theme);
     });
-    ipcMain.handle(IPC.SETTINGS_SET_KEY, async (_e, key: string) => {
-      const result = await this.settingsStore.saveApiKey(String(key).trim());
+    ipcMain.handle(IPC.SETTINGS_SET_KEY, async (_e, providerId: unknown, key: unknown) => {
+      if (typeof providerId !== "string" || !providerId || providerId.length > 64) throw new Error("无效的供应商 ID");
+      if (typeof key !== "string" || !key) throw new Error("无效的 API Key");
+      const result = await this.settingsStore.saveApiKey(providerId, key.trim());
       await Promise.all([...this.shells.values()].map((shell) => shell.agent.updateSettings()));
       return result;
     });
+    ipcMain.handle(IPC.SETTINGS_CLEAR_KEY, async (_e, providerId: unknown) => {
+      if (typeof providerId !== "string" || !providerId || providerId.length > 64) throw new Error("无效的供应商 ID");
+      await this.settingsStore.clearApiKey(providerId);
+      await Promise.all([...this.shells.values()].map((shell) => shell.agent.updateSettings()));
+    });
+    ipcMain.handle(IPC.SETTINGS_MODEL_CATALOG, perWindow(async (s) => ({ providers: await s.agent.modelCatalog() })));
+    ipcMain.handle(IPC.SETTINGS_DISCOVER_MODELS, perWindow(async (s, request: unknown) =>
+      s.agent.discoverModels(await resolveDiscoverRequest(request, {
+        customProviders: this.settings.customProviders,
+        loadApiKey: (providerId) => this.settingsStore.loadApiKey(providerId),
+      }))));
     ipcMain.handle(IPC.SETTINGS_CLEAR_DATA, async () => {
       await session.fromPartition(MAIN_PARTITION).clearStorageData();
       await session.fromPartition(MAIN_PARTITION).clearCache();
@@ -1189,6 +1240,167 @@ function parseProductMenu(value: unknown): ProductMenuRequest {
     y: Math.max(-10_000, Math.min(10_000, Math.round(y))),
     items: parseProductMenuItems(items),
   };
+}
+
+interface SettingsUpdate {
+  scalars: Partial<Pick<AppSettings, "defaultMode" | "workspaceDir" | "warnBeforeQuit" | "searchEngine" | "alwaysShowFullUrls" | "tabLayout">>;
+  blockedSites?: string[];
+  selectedModel?: { providerId: string; modelId: string };
+  modelByProvider?: Record<string, string>;
+  customProviders?: CustomProviderConfig[];
+  /** The settings page's current single-provider form; translated onto the fields above. */
+  legacyProvider?: ModelProviderSettings;
+}
+
+function parseSettingsUpdate(value: unknown): SettingsUpdate {
+  if (!value || typeof value !== "object") throw new Error("无效的设置更新");
+  const raw = value as Record<string, unknown>;
+  const scalars: SettingsUpdate["scalars"] = {};
+  if (raw.defaultMode !== undefined) {
+    if (raw.defaultMode !== "chat" && raw.defaultMode !== "local") throw new Error("无效的默认模式");
+    scalars.defaultMode = raw.defaultMode;
+  }
+  if (raw.workspaceDir !== undefined) {
+    if (typeof raw.workspaceDir !== "string" || !raw.workspaceDir.trim() || raw.workspaceDir.length > 1024) throw new Error("无效的交付目录");
+    scalars.workspaceDir = raw.workspaceDir;
+  }
+  for (const key of ["warnBeforeQuit", "alwaysShowFullUrls"] as const) {
+    if (raw[key] !== undefined) {
+      if (typeof raw[key] !== "boolean") throw new Error("无效的开关设置");
+      scalars[key] = raw[key];
+    }
+  }
+  if (raw.searchEngine !== undefined) {
+    if (raw.searchEngine !== "google" && raw.searchEngine !== "duckduckgo" && raw.searchEngine !== "bing") throw new Error("无效的搜索引擎");
+    scalars.searchEngine = raw.searchEngine;
+  }
+  if (raw.tabLayout !== undefined) {
+    if (raw.tabLayout !== "horizontal" && raw.tabLayout !== "vertical") throw new Error("无效的标签布局");
+    scalars.tabLayout = raw.tabLayout;
+  }
+  const update: SettingsUpdate = { scalars };
+  if (raw.blockedSites !== undefined) {
+    if (!Array.isArray(raw.blockedSites) || raw.blockedSites.length > 1000 || raw.blockedSites.some((site) => typeof site !== "string" || site.length > 253)) {
+      throw new Error("无效的站点屏蔽列表");
+    }
+    update.blockedSites = raw.blockedSites as string[];
+  }
+  if (raw.selectedModel !== undefined) {
+    update.selectedModel = parseSelectedModel(raw.selectedModel);
+  }
+  if (raw.modelByProvider !== undefined) {
+    const entries = Object.entries(raw.modelByProvider as Record<string, unknown>);
+    if (entries.length > 200 || entries.some(([providerId, modelId]) => typeof providerId !== "string" || providerId.length > 64 || typeof modelId !== "string" || modelId.length > 256)) {
+      throw new Error("无效的供应商模型记忆");
+    }
+    update.modelByProvider = Object.fromEntries(entries) as Record<string, string>;
+  }
+  if (raw.customProviders !== undefined) {
+    if (!Array.isArray(raw.customProviders) || raw.customProviders.length > 16) throw new Error("自定义供应商数量超出上限");
+    update.customProviders = raw.customProviders.map((provider, index) => parseCustomProvider(provider, index));
+  }
+  if (raw.provider !== undefined) {
+    update.legacyProvider = parseLegacyProvider(raw.provider);
+  }
+  return update;
+}
+
+function parseSelectedModel(value: unknown): { providerId: string; modelId: string } {
+  if (!value || typeof value !== "object") throw new Error("无效的默认模型");
+  const { providerId, modelId } = value as { providerId?: unknown; modelId?: unknown };
+  if (typeof providerId !== "string" || !providerId || providerId.length > 64 || typeof modelId !== "string" || !modelId || modelId.length > 256) {
+    throw new Error("无效的默认模型");
+  }
+  return { providerId, modelId };
+}
+
+function parseCustomProvider(value: unknown, index: number): CustomProviderConfig {
+  if (!value || typeof value !== "object") throw new Error(`自定义供应商 #${index + 1} 格式无效`);
+  const raw = value as Record<string, unknown>;
+  if (typeof raw.id !== "string" || !CUSTOM_PROVIDER_ID.test(raw.id)) throw new Error(`自定义供应商 #${index + 1} 的 ID 无效`);
+  if (typeof raw.name !== "string" || !raw.name.trim() || raw.name.length > 64) throw new Error(`自定义供应商 #${index + 1} 的名称无效`);
+  if (typeof raw.baseUrl !== "string" || !raw.baseUrl || raw.baseUrl.length > 2000) throw new Error(`自定义供应商 #${index + 1} 的 Base URL 无效`);
+  let url: URL;
+  try {
+    url = new URL(raw.baseUrl);
+  } catch {
+    throw new Error(`自定义供应商 #${index + 1} 的 Base URL 不是合法地址，请检查拼写后重新填写`);
+  }
+  if ((url.protocol !== "http:" && url.protocol !== "https:") || url.username || url.password) {
+    throw new Error(`自定义供应商 #${index + 1} 的 Base URL 必须是 http(s) 地址且不能包含用户名密码`);
+  }
+  const api = raw.api === "anthropic-messages" ? "anthropic-messages" : raw.api === "openai-completions" ? "openai-completions" : null;
+  if (!api) throw new Error(`自定义供应商 #${index + 1} 的 API 格式无效`);
+  const authStyle = raw.authStyle === undefined ? undefined : raw.authStyle === "bearer" ? "bearer" : raw.authStyle === "x-api-key" ? "x-api-key" : null;
+  if (authStyle === null) throw new Error(`自定义供应商 #${index + 1} 的鉴权方式无效`);
+  if (!Array.isArray(raw.models) || raw.models.length === 0 || raw.models.length > 256) throw new Error(`自定义供应商 #${index + 1} 的模型列表无效`);
+  const models = raw.models.map((model, modelIndex) => parseCustomModel(model, index, modelIndex));
+  const seen = new Set<string>();
+  for (const model of models) {
+    if (seen.has(model.id)) throw new Error(`自定义供应商 #${index + 1} 存在重复模型 ID`);
+    seen.add(model.id);
+  }
+  return { id: raw.id, name: raw.name, baseUrl: raw.baseUrl, api, ...(authStyle ? { authStyle } : {}), models };
+}
+
+function parseCustomModel(value: unknown, providerIndex: number, modelIndex: number): CustomModelConfig {
+  if (!value || typeof value !== "object") throw new Error(`自定义供应商 #${providerIndex + 1} 的模型 #${modelIndex + 1} 格式无效`);
+  const raw = value as Record<string, unknown>;
+  if (typeof raw.id !== "string" || !raw.id || raw.id.length > 256) throw new Error(`自定义供应商 #${providerIndex + 1} 的模型 ID 无效`);
+  const model: CustomModelConfig = { id: raw.id };
+  if (raw.name !== undefined) {
+    if (typeof raw.name !== "string" || raw.name.length > 64) throw new Error(`自定义供应商 #${providerIndex + 1} 的模型名称无效`);
+    if (raw.name) model.name = raw.name;
+  }
+  for (const key of ["contextWindow", "maxTokens"] as const) {
+    if (raw[key] !== undefined) {
+      if (typeof raw[key] !== "number" || !Number.isInteger(raw[key]) || raw[key] < 1 || raw[key] > 100_000_000) {
+        throw new Error(`自定义供应商 #${providerIndex + 1} 的模型参数必须是正整数`);
+      }
+      model[key] = raw[key];
+    }
+  }
+  if (raw.input !== undefined) {
+    if (!Array.isArray(raw.input) || raw.input.length === 0 || raw.input.some((modality) => modality !== "text" && modality !== "image")) {
+      throw new Error(`自定义供应商 #${providerIndex + 1} 的输入模态无效`);
+    }
+    model.input = raw.input as ("text" | "image")[];
+  }
+  return model;
+}
+
+function parseLegacyProvider(value: unknown): ModelProviderSettings {
+  if (!value || typeof value !== "object") throw new Error("无效的提供商设置");
+  const raw = value as Record<string, unknown>;
+  if (typeof raw.id !== "string" || !raw.id || raw.id.length > 64 || typeof raw.model !== "string" || !raw.model || raw.model.length > 256) {
+    throw new Error("无效的提供商设置");
+  }
+  if (raw.name !== undefined && (typeof raw.name !== "string" || raw.name.length > 64)) throw new Error("无效的提供商名称");
+  if (raw.baseUrl !== undefined && (typeof raw.baseUrl !== "string" || raw.baseUrl.length > 2000)) throw new Error("无效的 Base URL");
+  if (raw.api !== undefined && raw.api !== "openai-completions" && raw.api !== "anthropic-messages") throw new Error("无效的 API 格式");
+  return {
+    id: raw.id,
+    name: typeof raw.name === "string" ? raw.name : raw.id,
+    ...(typeof raw.baseUrl === "string" ? { baseUrl: raw.baseUrl } : {}),
+    ...(raw.api === "openai-completions" || raw.api === "anthropic-messages" ? { api: raw.api } : {}),
+    model: raw.model,
+  };
+}
+
+/** Translates the old single-provider save onto the selected-model fields; the old "custom"
+ * endpoint maps onto a one-model custom provider. */
+function translateLegacyProvider(legacy: ModelProviderSettings, settings: AppSettings): { selectedModel: AppSettings["selectedModel"]; customProviders: CustomProviderConfig[] } {
+  if (legacy.id === "custom" && legacy.baseUrl) {
+    const customProviders = [...settings.customProviders];
+    const existing = customProviders.findIndex((provider) => provider.id === "custom");
+    const provider: CustomProviderConfig = existing >= 0
+      ? { ...customProviders[existing]!, baseUrl: legacy.baseUrl, models: [{ id: legacy.model }] }
+      : { id: "custom", name: legacy.name.trim() || "自定义供应商", baseUrl: legacy.baseUrl, api: legacy.api === "anthropic-messages" ? "anthropic-messages" : "openai-completions", models: [{ id: legacy.model }] };
+    if (existing >= 0) customProviders[existing] = provider;
+    else customProviders.push(provider);
+    return { selectedModel: { providerId: "custom", modelId: legacy.model }, customProviders };
+  }
+  return { selectedModel: { providerId: legacy.id, modelId: legacy.model }, customProviders: settings.customProviders };
 }
 
 function parseProductMenuItems(input: unknown): ProductMenuItem[] {

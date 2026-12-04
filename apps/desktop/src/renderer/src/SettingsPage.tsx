@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
+import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import type { AppSettingsUpdate, AppSettingsView, ThemePreference } from "../../shared/ipc";
 
+import { ModelSettings, type ModelSettingsDraft } from "./ModelSettings";
+import { SettingRow } from "./SettingRow";
 import { SettingsSelect } from "./SettingsSelect";
 import { PluginSettings } from "./installed-plugin-ui/PluginUi";
 import { ChromeExtensionSettings } from "./ChromeExtensions";
 
 type Section = "ai" | "appearance" | "privacy" | "shortcuts" | "plugins";
 type SaveState = "saved" | "dirty" | "saving" | "error";
-type Notice = { scope: "key" | "directory" | "privacy"; tone: "success" | "error"; text: string };
+type Notice = { scope: "directory" | "privacy"; tone: "success" | "error"; text: string };
 type SearchItem = { target: string; section: Section; title: string; detail: string; keywords: string };
 
 const SECTIONS: Array<{ id: Section; label: string; description: string; icon: string }> = [
@@ -38,10 +40,10 @@ const SHORTCUTS: Array<[string, string]> = [
 ];
 
 const SEARCH_ITEMS: SearchItem[] = [
-  { target: "settings-provider", section: "ai", title: "模型提供商", detail: "DeepSeek 或 OpenAI 兼容接口", keywords: "provider deepseek openai api 模型 厂商" },
-  { target: "settings-base-url", section: "ai", title: "Base URL", detail: "自定义 OpenAI 兼容接口地址", keywords: "api url endpoint 接口 地址" },
-  { target: "settings-model", section: "ai", title: "模型 ID", detail: "设置 Agent 使用的模型", keywords: "model 模型 名称" },
-  { target: "settings-api-key", section: "ai", title: "API Key", detail: "加密保存模型服务商密钥", keywords: "key 密钥 钥匙串 密码" },
+  { target: "settings-provider", section: "ai", title: "模型与供应商", detail: "从内置目录选择或添加自定义端点", keywords: "provider 模型 供应商 deepseek openai anthropic google groq 目录" },
+  { target: "settings-model", section: "ai", title: "模型", detail: "搜索并选择对话使用的模型", keywords: "model 模型 上下文 推理 图像 搜索" },
+  { target: "settings-api-key", section: "ai", title: "API Key", detail: "按供应商加密保存密钥", keywords: "key 密钥 钥匙串 api token 密码" },
+  { target: "settings-custom-providers", section: "ai", title: "自定义供应商", detail: "添加 OpenAI / Anthropic 兼容端点", keywords: "custom baseUrl base url 端点 endpoint openai anthropic 兼容 自定义 添加 删除 编辑" },
   { target: "settings-default-mode", section: "ai", title: "Agent 默认模式", detail: "对话（只读）或本机模式", keywords: "agent mode 对话 本机 权限" },
   { target: "settings-workspace", section: "ai", title: "交付目录", detail: "选择任务产物的保存位置", keywords: "workspace 文件夹 路径 下载 交付" },
   { target: "settings-theme", section: "appearance", title: "主题", detail: "跟随系统、浅色或深色", keywords: "theme dark light 深色 浅色 外观" },
@@ -55,9 +57,8 @@ const SEARCH_ITEMS: SearchItem[] = [
   { target: "settings-chrome-extensions", section: "plugins", title: "Chrome 扩展", detail: "安装、启用、停用或移除 Chrome 扩展", keywords: "chrome extension 扩展 商店 广告 翻译" },
 ];
 
-function editableSettings(view: AppSettingsView): AppSettingsUpdate {
+function editableSettings(view: AppSettingsView): ModelSettingsDraft {
   return {
-    provider: { ...view.provider },
     defaultMode: view.defaultMode,
     workspaceDir: view.workspaceDir,
     blockedSites: [...view.blockedSites],
@@ -65,12 +66,17 @@ function editableSettings(view: AppSettingsView): AppSettingsUpdate {
     searchEngine: view.searchEngine,
     alwaysShowFullUrls: view.alwaysShowFullUrls,
     tabLayout: view.tabLayout,
+    selectedModel: { ...view.selectedModel },
+    modelByProvider: { ...view.modelByProvider },
+    customProviders: view.customProviders.map((provider) => ({ ...provider, models: provider.models.map((model) => ({ ...model })) })),
   };
 }
 
-function validationMessage(settings: AppSettingsUpdate): string {
-  if (!settings.provider.model.trim()) return "请输入模型 ID 后再保存。";
-  if (settings.provider.id === "custom" && !settings.provider.baseUrl?.trim()) return "使用自定义提供商时，需要填写 Base URL。";
+function validationMessage(settings: ModelSettingsDraft): string {
+  if (!settings.selectedModel.providerId.trim() || !settings.selectedModel.modelId.trim()) return "请先选择供应商和模型。";
+  if (settings.selectedModel.providerId.startsWith("custom") && !settings.customProviders.some((provider) => provider.id === settings.selectedModel.providerId)) {
+    return "所选自定义供应商不存在，请重新选择供应商。";
+  }
   if (!settings.workspaceDir.trim()) return "交付目录不能为空。";
   return "";
 }
@@ -88,28 +94,6 @@ function SettingsIcon({ name }: { name: string }) {
       {name === "eye" ? <><path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z" /><circle cx="12" cy="12" r="2.5" /></> : null}
       {name === "eye-off" ? <><path d="m4 4 16 16M10 6.2c.6-.1 1.3-.2 2-.2 6 0 9.5 6 9.5 6a17 17 0 0 1-2.2 2.8M6.2 7.3A16 16 0 0 0 2.5 12s3.5 6 9.5 6c1.4 0 2.6-.3 3.7-.8M9.8 9.8a3 3 0 0 0 4.4 4.4" /></> : null}
     </svg>
-  );
-}
-
-function SettingRow({ id, title, description, badge, stacked = false, children }: {
-  id: string;
-  title: string;
-  description?: ReactNode;
-  badge?: ReactNode;
-  stacked?: boolean;
-  children: ReactNode;
-}) {
-  return (
-    <div className={`setting-row${stacked ? " stacked" : ""}`} data-setting-row={id}>
-      <div className="setting-copy">
-        <div className="setting-label-line">
-          <label id={`${id}-label`} htmlFor={id}>{title}</label>
-          {badge}
-        </div>
-        {description ? <p id={`${id}-description`} className="setting-description">{description}</p> : null}
-      </div>
-      <div className="setting-control">{children}</div>
-    </div>
   );
 }
 
@@ -149,14 +133,12 @@ export function SettingsPage({ railWidth, onClose, productPluginOptions, plugins
 }) {
   const [section, setSection] = useState<Section>("ai");
   const [view, setView] = useState<AppSettingsView | null>(null);
-  const [draft, setDraft] = useState<AppSettingsUpdate | null>(null);
+  const [draft, setDraft] = useState<ModelSettingsDraft | null>(null);
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [loadError, setLoadError] = useState("");
   const [saveState, setSaveState] = useState<SaveState>("saved");
   const [saveError, setSaveError] = useState("");
   const [blockedText, setBlockedText] = useState("");
-  const [key, setKey] = useState("");
-  const [keyVisible, setKeyVisible] = useState(false);
   const [busy, setBusy] = useState("");
   const [notice, setNotice] = useState<Notice | null>(null);
   const [pendingTheme, setPendingTheme] = useState<ThemePreference | null>(null);
@@ -167,7 +149,7 @@ export function SettingsPage({ railWidth, onClose, productPluginOptions, plugins
   const [confirmClear, setConfirmClear] = useState(false);
   const [closePending, setClosePending] = useState(false);
 
-  const draftRef = useRef<AppSettingsUpdate | null>(null);
+  const draftRef = useRef<ModelSettingsDraft | null>(null);
   const savedSnapshot = useRef("");
   const savePromise = useRef<Promise<boolean> | null>(null);
   const mounted = useRef(true);
@@ -255,7 +237,13 @@ export function SettingsPage({ railWidth, onClose, productPluginOptions, plugins
     const task = (async () => {
       while (draftRef.current) {
         const current = draftRef.current;
-        const next: AppSettingsUpdate = { ...current, provider: { ...current.provider }, blockedSites: [...current.blockedSites] };
+        const next: ModelSettingsDraft = {
+          ...current,
+          selectedModel: { ...current.selectedModel },
+          modelByProvider: { ...current.modelByProvider },
+          customProviders: current.customProviders.map((provider) => ({ ...provider, models: provider.models.map((model) => ({ ...model })) })),
+          blockedSites: [...current.blockedSites],
+        };
         const snapshot = JSON.stringify(next);
         if (snapshot === savedSnapshot.current) {
           if (mounted.current) {
@@ -359,20 +347,10 @@ export function SettingsPage({ railWidth, onClose, productPluginOptions, plugins
     }
   };
 
-  const saveKey = () => runAction("key", "保存 Key", async () => {
-    const submittedKey = key;
-    const result = await window.oab.settings.setApiKey(submittedKey.trim());
-    if (result.stored) {
-      setKey((current) => current === submittedKey ? "" : current);
-      setKeyVisible(false);
-    }
-    setNotice({
-      scope: "key",
-      tone: result.stored ? "success" : "error",
-      text: result.stored ? "API Key 已加密保存。" : "系统钥匙串不可用，Key 未保存（将继续使用环境变量）。",
-    });
-    setView((current) => current ? { ...current, hasApiKey: result.stored || current.hasApiKey } : current);
-  });
+  // Key storage changes made inside the model section flow back into the page-level view state.
+  const patchView = useCallback((patch: Partial<AppSettingsView>) => {
+    setView((current) => current ? { ...current, ...patch } : current);
+  }, []);
 
   const pickDirectory = () => runAction("directory", "选择交付目录", async () => {
     const originalDir = draftRef.current?.workspaceDir;
@@ -399,7 +377,6 @@ export function SettingsPage({ railWidth, onClose, productPluginOptions, plugins
   ], []);
   const normalizedQuery = query.trim().toLocaleLowerCase();
   const results = normalizedQuery ? searchItems.filter((item) =>
-    (item.target !== "settings-base-url" || draft?.provider.id !== "deepseek") &&
     `${item.title} ${item.detail} ${item.keywords}`.toLocaleLowerCase().includes(normalizedQuery),
   ).slice(0, 8) : [];
 
@@ -535,63 +512,7 @@ export function SettingsPage({ railWidth, onClose, productPluginOptions, plugins
 
             {view && draft && section === "ai" ? (
               <>
-                <section className="settings-group" aria-labelledby="settings-model-group">
-                  <div className="settings-group-heading"><h4 id="settings-model-group">模型与 API</h4><p>模型请求直接从本机发往所选提供商，不经过项目服务器。</p></div>
-                  <SettingRow id="settings-provider" title="提供商" description="选择 DeepSeek，或接入 OpenAI 兼容接口。">
-                    <SettingsSelect
-                      id="settings-provider"
-                      describedBy="settings-provider-description"
-                      value={draft.provider.id === "deepseek" ? "deepseek" : "custom"}
-                      options={[
-                        { value: "deepseek", label: "DeepSeek", description: "官方端点，填入 API Key 即可使用" },
-                        { value: "custom", label: "OpenAI 兼容（自定义）", description: "填写 Base URL 与模型 ID，接入任意兼容接口" },
-                      ]}
-                      onChange={(providerId) => updateDraft({ provider: providerId === "deepseek"
-                        ? { id: "deepseek", name: "DeepSeek", model: draft.provider.model }
-                        : { id: "custom", name: "Custom (OpenAI compatible)", baseUrl: "", api: "openai-completions", model: draft.provider.model } }, true)}
-                    />
-                  </SettingRow>
-                  {draft.provider.id !== "deepseek" ? (
-                    <SettingRow id="settings-base-url" title="Base URL" description="填写兼容接口的根地址，例如 https://api.example.com/v1。">
-                      <input id="settings-base-url" aria-describedby="settings-base-url-description" type="url" inputMode="url" autoCapitalize="off" autoCorrect="off" spellCheck={false} value={draft.provider.baseUrl ?? ""} onChange={(event) => updateDraft({ provider: { ...draft.provider, baseUrl: event.target.value } })} onBlur={() => void persist()} onKeyDown={commitOnEnter} placeholder="https://api.example.com/v1" />
-                    </SettingRow>
-                  ) : null}
-                  <SettingRow id="settings-model" title="模型 ID" description="模型名称需与提供商控制台中的标识完全一致。">
-                    <input id="settings-model" aria-describedby="settings-model-description" autoComplete="off" autoCapitalize="off" autoCorrect="off" spellCheck={false} value={draft.provider.model} onChange={(event) => updateDraft({ provider: { ...draft.provider, model: event.target.value } })} onBlur={() => void persist()} onKeyDown={commitOnEnter} placeholder={draft.provider.id === "deepseek" ? "deepseek-flash" : "model-name"} />
-                  </SettingRow>
-                  <SettingRow
-                    id="settings-api-key"
-                    title="API Key"
-                    badge={<span className={`settings-badge ${view.hasApiKey ? "ok" : "warn"}`}>{view.hasApiKey ? "已设置" : "未设置"}</span>}
-                    description={view.keyStorageAvailable ? "Key 由系统钥匙串加密保存。输入新 Key 会替换已有 Key，留空不会修改。" : "系统钥匙串不可用：Key 无法加密保存，将回退到环境变量。"}
-                    stacked
-                  >
-                    <div className="settings-key-editor">
-                      <div className="settings-secret-field">
-                        <input
-                          id="settings-api-key"
-                          aria-describedby="settings-api-key-description"
-                          type={keyVisible ? "text" : "password"}
-                          autoComplete="off"
-                          value={key}
-                          onChange={(event) => setKey(event.target.value)}
-                          onKeyDown={(event) => {
-                            if (event.key === "Enter" && key.trim() && !busy && !event.nativeEvent.isComposing) {
-                              event.preventDefault();
-                              void saveKey();
-                            }
-                          }}
-                          placeholder={view.hasApiKey ? "输入新 Key 以替换" : "sk-…"}
-                        />
-                        <button className="settings-icon-button" aria-label={keyVisible ? "隐藏 API Key" : "显示 API Key"} aria-pressed={keyVisible} title={keyVisible ? "隐藏 Key" : "显示 Key"} onClick={() => setKeyVisible((visible) => !visible)}>
-                          <SettingsIcon name={keyVisible ? "eye-off" : "eye"} />
-                        </button>
-                      </div>
-                      <button className="settings-button primary" onClick={() => void saveKey()} disabled={!key.trim() || !!busy}>{busy === "保存 Key" ? "正在保存…" : "保存 Key"}</button>
-                    </div>
-                    <NoticeText notice={notice} scope="key" />
-                  </SettingRow>
-                </section>
+                <ModelSettings view={view} draft={draft} updateDraft={updateDraft} onViewPatch={patchView} />
 
                 <section className="settings-group" aria-labelledby="settings-agent-group">
                   <div className="settings-group-heading"><h4 id="settings-agent-group">Agent</h4><p>这些默认值用于新任务，不会改变正在运行的任务。</p></div>

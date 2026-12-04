@@ -12,6 +12,13 @@ function on<T>(channel: string, listener: (value: T) => void): () => void {
   return () => ipcRenderer.removeListener(channel, handler);
 }
 
+/** Like `on`, for channels that carry a routing key (task id) before the payload. */
+function onKeyed<K, T>(channel: string, listener: (key: K, value: T) => void): () => void {
+  const handler = (_event: unknown, key: K, value: T) => listener(key, value);
+  ipcRenderer.on(channel, handler);
+  return () => ipcRenderer.removeListener(channel, handler);
+}
+
 const tabs: TabsApi = {
   list: () => ipcRenderer.invoke(IPC.TABS_LIST),
   create: (url) => ipcRenderer.invoke(IPC.TABS_CREATE, url),
@@ -35,7 +42,6 @@ const tabs: TabsApi = {
   stopFind: () => ipcRenderer.invoke(IPC.TABS_FIND_STOP),
   onFindResult: (listener) => on(IPC.TABS_FIND_RESULT, listener),
   onChanged: (listener) => on(IPC.TABS_CHANGED, listener),
-  onNewTab: (listener) => on(IPC.TABS_NEW_TAB, listener),
 };
 
 const omnibox: OmniboxApi = {
@@ -50,8 +56,8 @@ const agent: AgentApi = {
   setMode: (mode) => ipcRenderer.invoke(IPC.AGENT_SET_MODE, mode),
   prompt: (text, resume) => ipcRenderer.invoke(IPC.AGENT_PROMPT, text, resume),
   reset: () => ipcRenderer.invoke(IPC.AGENT_RESET),
-  cancel: () => ipcRenderer.invoke(IPC.AGENT_CANCEL),
-  onEvent: (listener) => on<AgentEvent>(IPC.AGENT_EVENT, listener),
+  cancel: (taskId) => ipcRenderer.invoke(IPC.AGENT_CANCEL, taskId),
+  onEvent: (listener) => onKeyed<string | null, AgentEvent>(IPC.AGENT_EVENT, listener),
   onState: (listener) => on<AgentState>(IPC.AGENT_STATE_CHANGED, listener),
   onMode: (listener) => on<AgentMode>(IPC.AGENT_MODE_CHANGED, listener),
   reveal: (path) => ipcRenderer.invoke(IPC.AGENT_REVEAL, path),
@@ -91,7 +97,10 @@ const settings: SettingsApi = {
   save: (next) => ipcRenderer.invoke(IPC.SETTINGS_SAVE, next),
   setTheme: (theme) => ipcRenderer.invoke(IPC.SETTINGS_SET_THEME, theme),
   onThemeChanged: (listener) => on(IPC.SETTINGS_THEME_CHANGED, listener),
-  setApiKey: (key) => ipcRenderer.invoke(IPC.SETTINGS_SET_KEY, key),
+  setApiKey: (providerId, key) => ipcRenderer.invoke(IPC.SETTINGS_SET_KEY, providerId, key),
+  clearApiKey: (providerId) => ipcRenderer.invoke(IPC.SETTINGS_CLEAR_KEY, providerId),
+  modelCatalog: () => ipcRenderer.invoke(IPC.SETTINGS_MODEL_CATALOG),
+  discoverModels: (request) => ipcRenderer.invoke(IPC.SETTINGS_DISCOVER_MODELS, request),
   clearBrowsingData: () => ipcRenderer.invoke(IPC.SETTINGS_CLEAR_DATA),
   pickDirectory: () => ipcRenderer.invoke(IPC.SETTINGS_PICK_DIR),
 };

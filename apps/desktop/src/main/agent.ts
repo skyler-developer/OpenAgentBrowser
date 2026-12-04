@@ -1,10 +1,11 @@
 // Owns one agent utility process per window: starts it, carries settings and the tab registry to it,
 // relays prompts in and events out, records every task, and makes "stop" mean "kill the process"
-// when the agent does not yield.
+// when the agent does not yield. Several conversations may run at once (ADR 0013): every event
+// carries the prompt it belongs to, and this class maps prompts to task records.
 
 import { MessageChannelMain, utilityProcess, type MessagePortMain, type UtilityProcess } from "electron";
 import { createRequire } from "node:module";
-import type { AgentEvent, AgentMode, AgentSettings } from "@oab/agent-core";
+import type { AgentEvent, AgentMode, AgentSettings, AgentToHost, DiscoverModelsRequest, DiscoverModelsResult, ModelCatalogProvider } from "@oab/agent-core";
 import type { AgentState } from "../shared/ipc";
 import type { TabManager } from "./tabs";
 import type { TaskStore } from "./task-store";
@@ -13,6 +14,9 @@ const require = createRequire(import.meta.url);
 const WORKER_PATH = require.resolve("@oab/agent-core/worker");
 /** Grace period after a cancel before the process is killed outright. */
 const CANCEL_GRACE_MS = 2_000;
+/** Upper bound for one offline catalog build; without it a stuck worker leaves the settings page
+ * loading forever (the renderer only gets an answer when the worker responds). */
+const CATALOG_TIMEOUT_MS = 30_000;
 
 export interface AgentProcessOptions {
   debuggingPort: number;
@@ -35,11 +39,18 @@ export class AgentProcess {
   private state: AgentState = "stopped";
   private mode: AgentMode;
   private nextPromptId = 1;
-  private cancelTimer: NodeJS.Timeout | null = null;
-  /** The task record of the prompt in flight. */
-  private taskId: string | null = null;
+  /** In-flight prompts: prompt id -> task record id, and the reverse for cancel. */
+  private readonly tasksByPrompt = new Map<number, string>();
+  private readonly promptsByTask = new Map<string, number>();
+  private readonly cancelTimers = new Map<number, NodeJS.Timeout>();
   /** In-flight start, so two quick prompts share one process launch. */
   private starting: Promise<void> | null = null;
+  /** Pending modelCatalog requests by requestId; resolved by the matching worker response,
+   * rejected by a process exit so no caller is left waiting. */
+  private readonly pendingRequests = new Map<number, { kind: "catalog" | "discover"; settle: (message: AgentToHost) => void }>();
+  private nextRequestId = 1;
+  /** Offline catalog, cached for the process lifetime; a restart rebuilds it from pi's bundled data. */
+  private catalogCache: ModelCatalogProvider[] | null = null;
 
   constructor(private readonly options: AgentProcessOptions) {
     options.tabs.onChange(() => this.pushTabs());
@@ -69,18 +80,42 @@ export class AgentProcess {
     return this.starting;
   }
 
-  async prompt(text: string, resume?: string | null): Promise<void> {
+  /** Runs one prompt and resolves to its task record id, which the renderer routes events by. */
+  async prompt(text: string, options: { conversation?: string; continued?: boolean } = {}): Promise<string> {
     await this.start();
-    if (!this.port) return;
-    if (resume === null) this.reset();
+    if (!this.port) throw new Error("agent process unavailable");
     this.pushTabs();
-    const task = this.options.tasks.begin({ text, mode: this.mode });
-    this.taskId = task.id;
+    // The model the task actually runs with is resolved once, from the settings in effect now;
+    // saving settings mid-run never rewrites this record.
+    const settings = await this.options.settings();
+    const model = {
+      providerId: settings.provider.id,
+      providerName: settings.provider.name || settings.provider.id,
+      modelId: settings.provider.model,
+      modelName: this.modelName(settings),
+    };
+    const task = this.options.tasks.begin({ text, mode: this.mode, ...model });
+    // Announce the resolved model with the task established but before the prompt reaches the
+    // worker, so the panel and the task log can say which model is actually answering.
+    const modelEvent: AgentEvent = { kind: "model", ...model };
+    this.options.onEvent(task.id, modelEvent);
+    this.options.tasks.append(task.id, modelEvent);
+    const promptId = this.nextPromptId++;
+    this.tasksByPrompt.set(promptId, task.id);
+    this.promptsByTask.set(task.id, promptId);
     this.setState("running");
-    this.port.postMessage({ type: "prompt", id: this.nextPromptId++, text, mode: this.mode, ...(resume ? { resume } : {}) });
+    this.port.postMessage({ type: "prompt", id: promptId, text, mode: this.mode, ...options });
+    return task.id;
   }
 
-  /** Starts a fresh conversation: the next prompt does not see the earlier messages. */
+  /** Best-effort display name: the cached catalog's model name, else the custom config's, else the id. */
+  private modelName(settings: AgentSettings): string {
+    const custom = settings.provider.custom?.models.find((model) => model.id === settings.provider.model);
+    const builtin = this.catalogCache?.find((provider) => provider.id === settings.provider.id)?.models.find((model) => model.id === settings.provider.model);
+    return custom?.name ?? builtin?.name ?? settings.provider.model;
+  }
+
+  /** Releases conversations that are not running; a prompt without a conversation file starts fresh. */
   reset(): void {
     this.port?.postMessage({ type: "reset" });
   }
@@ -91,10 +126,63 @@ export class AgentProcess {
     this.port.postMessage({ type: "settings", settings: await this.options.settings() });
   }
 
-  cancel(): void {
-    this.port?.postMessage({ type: "cancel" });
-    this.cancelTimer = setTimeout(() => this.kill(), CANCEL_GRACE_MS);
-    this.cancelTimer.unref();
+  /** Aborts the prompt behind a task; other conversations keep running. Fallback: if the worker has
+   * not yielded within CANCEL_GRACE_MS (stuck event loop, hung model stream) the process is killed
+   * outright, which also ends every other conversation running in it — all recorded as failed. */
+  cancel(taskId: string): void {
+    const promptId = this.promptsByTask.get(taskId);
+    if (promptId === undefined) return;
+    this.port?.postMessage({ type: "cancel", id: promptId });
+    const timer = setTimeout(() => this.kill(), CANCEL_GRACE_MS);
+    timer.unref();
+    this.cancelTimers.set(promptId, timer);
+  }
+
+  /** The offline built-in catalog, answered by the agent process and cached per process lifetime.
+   * A request that never gets a worker response rejects after CATALOG_TIMEOUT_MS instead of
+   * leaving the settings page loading forever. */
+  async modelCatalog(): Promise<ModelCatalogProvider[]> {
+    if (this.catalogCache) return this.catalogCache;
+    await this.start();
+    const port = this.port;
+    if (!port) throw new Error("agent process unavailable");
+    const requestId = this.nextRequestId++;
+    const providers = await new Promise<ModelCatalogProvider[]>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pendingRequests.delete(requestId);
+        reject(new Error(`模型目录请求超时（${CATALOG_TIMEOUT_MS / 1000} 秒）`));
+      }, CATALOG_TIMEOUT_MS);
+      timer.unref();
+      this.pendingRequests.set(requestId, {
+        kind: "catalog",
+        settle: (message) => {
+          clearTimeout(timer);
+          if (message.type === "modelCatalog.result") resolve(message.providers);
+          else if (message.type === "modelCatalog.failure") reject(new Error(message.message));
+        },
+      });
+      port.postMessage({ type: "modelCatalog.list", requestId });
+    });
+    this.catalogCache = providers;
+    return providers;
+  }
+
+  /** Fetches a custom endpoint's model list through the agent process. */
+  async discoverModels(request: DiscoverModelsRequest): Promise<DiscoverModelsResult> {
+    await this.start();
+    const port = this.port;
+    if (!port) throw new Error("agent process unavailable");
+    const requestId = this.nextRequestId++;
+    return new Promise<DiscoverModelsResult>((resolve) => {
+      this.pendingRequests.set(requestId, {
+        kind: "discover",
+        settle: (message) => {
+          if (message.type === "modelCatalog.discoverResult") resolve(message.result);
+          else resolve({ status: "network", message: "agent process 已退出" });
+        },
+      });
+      port.postMessage({ type: "modelCatalog.discover", requestId, request });
+    });
   }
 
   /** Hard stop: the agent process is the only thing that dies; the browser keeps running. */
@@ -110,28 +198,31 @@ export class AgentProcess {
     return this.mode;
   }
 
+  /** Applies to prompts sent from now on; running conversations keep their mode (ADR 0013). */
   setMode(mode: AgentMode): void {
-    if (this.state === "running") throw new Error("cannot switch mode while the agent is working");
     this.mode = mode;
     this.options.onMode(mode);
   }
 
   private handleMessage(message: unknown): void {
-    const msg = message as { type: string; event?: AgentEvent };
+    const msg = message as AgentToHost;
     if (msg.type === "tabs.request") this.pushTabs();
-    else if (msg.type === "event" && msg.event) {
-      this.options.onEvent(this.taskId, msg.event);
-      // Streamed text is transient: the final `message` event is what the history replays.
-      if (this.taskId && msg.event.kind !== "text_delta") this.options.tasks.append(this.taskId, msg.event);
+    else if (msg.type === "modelCatalog.result" || msg.type === "modelCatalog.failure" || msg.type === "modelCatalog.discoverResult") {
+      const pending = this.pendingRequests.get(msg.requestId);
+      if (pending) {
+        this.pendingRequests.delete(msg.requestId);
+        pending.settle(msg);
+      }
+    } else if (msg.type === "event") {
+      const promptId = msg.id;
+      const taskId = promptId === null ? null : this.tasksByPrompt.get(promptId) ?? null;
       const event = msg.event;
-      if (event.kind === "session" && this.taskId) this.options.tasks.attachSession(this.taskId, event.sessionFile);
+      this.options.onEvent(taskId, event);
+      // Streamed text is transient: the final `message` event is what the history replays.
+      if (taskId && event.kind !== "text_delta") this.options.tasks.append(taskId, event);
+      if (event.kind === "session" && taskId) this.options.tasks.attachSession(taskId, event.sessionFile);
       if (event.kind === "done" || event.kind === "cancelled" || event.kind === "error") {
-        const outcome = event.kind === "done" ? "done" : event.kind === "cancelled" ? "cancelled" : "failed";
-        const sessionFile = "sessionFile" in event && event.sessionFile ? { sessionFile: event.sessionFile } : {};
-        if (this.taskId) this.options.tasks.finish(this.taskId, outcome, sessionFile);
-        this.taskId = null;
-        this.setState("idle");
-        if (this.cancelTimer) clearTimeout(this.cancelTimer);
+        if (promptId !== null) this.finishPrompt(promptId, event.kind === "done" ? "done" : event.kind === "cancelled" ? "cancelled" : "failed", "sessionFile" in event && event.sessionFile ? { sessionFile: event.sessionFile } : {});
       }
     }
   }
@@ -141,12 +232,35 @@ export class AgentProcess {
     this.port.postMessage({ type: "tabs", tabs: this.options.tabs.listForAgent(), activeTabId: this.options.tabs.activeTabId() });
   }
 
+  /** Closes the task behind a prompt and returns to idle when nothing else is in flight. */
+  private finishPrompt(promptId: number, outcome: "done" | "cancelled" | "failed", sessionFile: { sessionFile?: string } = {}): void {
+    const timer = this.cancelTimers.get(promptId);
+    if (timer) clearTimeout(timer);
+    this.cancelTimers.delete(promptId);
+    const taskId = this.tasksByPrompt.get(promptId);
+    if (taskId) this.options.tasks.finish(taskId, outcome, sessionFile);
+    this.tasksByPrompt.delete(promptId);
+    if (taskId) this.promptsByTask.delete(taskId);
+    if (this.tasksByPrompt.size === 0) this.setState("idle");
+  }
+
   private handleExit(): void {
     this.child = null;
     this.port = null;
-    if (this.state === "running") this.options.onEvent(this.taskId, { kind: "error", id: null, message: "agent process stopped" });
-    if (this.taskId) this.options.tasks.finish(this.taskId, "failed");
-    this.taskId = null;
+    this.catalogCache = null;
+    for (const pending of this.pendingRequests.values()) {
+      if (pending.kind === "catalog") pending.settle({ type: "modelCatalog.failure", requestId: 0, message: "agent process stopped" });
+      else pending.settle({ type: "modelCatalog.discoverResult", requestId: 0, result: { status: "network", message: "agent process 已退出" } });
+    }
+    this.pendingRequests.clear();
+    for (const taskId of this.tasksByPrompt.values()) {
+      this.options.onEvent(taskId, { kind: "error", id: null, message: "agent process stopped" });
+      this.options.tasks.finish(taskId, "failed");
+    }
+    for (const timer of this.cancelTimers.values()) clearTimeout(timer);
+    this.tasksByPrompt.clear();
+    this.promptsByTask.clear();
+    this.cancelTimers.clear();
     this.setState("stopped");
   }
 

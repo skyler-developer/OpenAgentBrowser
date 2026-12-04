@@ -1,10 +1,35 @@
 // Shapes shared by the main process, the preload and the renderer (the shell's own IPC).
 // Agent event shapes come from the agent package as types only.
 
-import type { AgentEvent, AgentMode, AgentSettings, ModelProviderSettings } from "@oab/agent-core";
+import type {
+  AgentEvent,
+  AgentMode,
+  AgentSettings,
+  CustomApi,
+  CustomAuthStyle,
+  CustomModelConfig,
+  CustomProviderConfig,
+  DiscoverModelsRequest,
+  DiscoverModelsResult,
+  ModelCatalogModel,
+  ModelCatalogProvider,
+  ModelProviderSettings,
+} from "@oab/agent-core";
 import type { ProductMenuItem, ProductMenuRequest } from "@oab/plugin-sdk";
 
-export type { AgentEvent, AgentMode, ModelProviderSettings };
+export type {
+  AgentEvent,
+  AgentMode,
+  CustomApi,
+  CustomAuthStyle,
+  CustomModelConfig,
+  CustomProviderConfig,
+  DiscoverModelsRequest,
+  DiscoverModelsResult,
+  ModelCatalogModel,
+  ModelCatalogProvider,
+  ModelProviderSettings,
+};
 
 export interface NavigationError {
   url: string;
@@ -71,8 +96,6 @@ export interface TabsApi {
   onFindResult(listener: (result: FindResult) => void): () => void;
   /** Subscribes to the full tab list on every change. Returns an unsubscribe function. */
   onChanged(listener: (tabs: TabSummary[]) => void): () => void;
-  /** Fires when a new blank tab is opened in the foreground, not when one is selected. */
-  onNewTab(listener: (id: string) => void): () => void;
 }
 
 /** ⌘F match counter: 0/0 while nothing matches (Chrome's "0/0"). */
@@ -178,12 +201,15 @@ export interface AgentApi {
   state(): Promise<AgentState>;
   mode(): Promise<AgentMode>;
   setMode(mode: AgentMode): Promise<void>;
-  /** Resumes the supplied session, starts fresh for null, or keeps the active session if omitted. */
-  prompt(text: string, resume?: string | null): Promise<void>;
-  /** Starts a fresh conversation; the next prompt does not see earlier messages. */
+  /** Sends a prompt and resolves to its task id. Without `conversation` a new conversation starts;
+   * `continued` appends the continuation note for a conversation loaded from history (ADR 0013). */
+  prompt(text: string, options?: { conversation?: string; continued?: boolean }): Promise<string>;
+  /** Releases conversations that are not running. */
   reset(): Promise<void>;
-  cancel(): Promise<void>;
-  onEvent(listener: (event: AgentEvent) => void): () => void;
+  /** Stops the task with this id; other conversations keep running. */
+  cancel(taskId: string): Promise<void>;
+  /** `taskId` is null only for events raised outside any prompt. */
+  onEvent(listener: (taskId: string | null, event: AgentEvent) => void): () => void;
   onState(listener: (state: AgentState) => void): () => void;
   onMode(listener: (mode: AgentMode) => void): () => void;
   /** Reveals a produced file in the system file manager. */
@@ -197,6 +223,11 @@ export interface TaskMeta {
   startedAt: string;
   text: string;
   mode: AgentMode;
+  /** Model the task actually ran with; recorded when the task begins from the then-current settings. */
+  providerId?: string;
+  providerName?: string;
+  modelId?: string;
+  modelName?: string;
   outcome?: TaskOutcome;
   endedAt?: string;
   /** Conversation file the task ran in, if one was recorded. */
@@ -216,6 +247,9 @@ export interface ConversationSummary {
   /** Mode of the most recent turn, used to filter history by 对话 / 本机. */
   mode: AgentMode;
   latestOutcome?: TaskOutcome;
+  /** Model the most recent turn actually ran with, for the history rows (never a key). */
+  providerName?: string;
+  modelName?: string;
 }
 
 export interface ConversationDetail {
@@ -231,8 +265,15 @@ export interface HistoryApi {
 
 export type ThemePreference = "system" | "light" | "dark";
 
-/** Settings as the page sees them; the key is handled separately and never sent back in full. */
+/** Settings as the page sees them; keys are handled separately and never sent back in full. */
 export interface AppSettingsView {
+  /** Default model for new conversations: a built-in provider id or a custom provider id. */
+  selectedModel: { providerId: string; modelId: string };
+  /** Last model picked per provider, so switching back restores the previous choice. */
+  modelByProvider: Record<string, string>;
+  /** User-defined providers; the built-in catalog is never copied into settings. */
+  customProviders: CustomProviderConfig[];
+  /** Legacy single-provider shape the current settings page still edits; derived from the fields above. */
   provider: ModelProviderSettings;
   defaultMode: AgentMode;
   workspaceDir: string;
@@ -246,21 +287,36 @@ export interface AppSettingsView {
   /** Tab strip placement: horizontal tabs above the omnibox (default) or a left vertical rail. */
   tabLayout: TabLayout;
   theme: ThemePreference;
-  /** Whether a key is stored (never the key itself). */
+  /** Whether the currently selected provider has a key (never the key itself). */
   hasApiKey: boolean;
-  /** Whether the OS keychain is available to store the key encrypted. */
+  /** Which providers have a stored key (never the keys themselves). */
+  hasApiKeys: Record<string, boolean>;
+  /** Whether the OS keychain is available to store keys encrypted. */
   keyStorageAvailable: boolean;
 }
 
-/** Theme is saved independently of the main settings form. */
-export type AppSettingsUpdate = Omit<AppSettingsView, "hasApiKey" | "keyStorageAvailable" | "theme">;
+/** Settings the page may write back; key state is read-only. Absent model-selection fields keep the
+ * stored selection. The derived legacy `provider` field is main-side only: the reworked page writes
+ * `selectedModel` / `modelByProvider` / `customProviders` and never the legacy single-provider shape. */
+export type AppSettingsUpdate = Omit<AppSettingsView, "hasApiKey" | "hasApiKeys" | "keyStorageAvailable" | "theme" | "provider" | "selectedModel" | "modelByProvider" | "customProviders">
+  & Partial<Pick<AppSettingsView, "selectedModel" | "modelByProvider" | "customProviders">>;
+
+/** A model-selection-only save: the Agent panel's quick switcher writes exactly these two fields. */
+export type ModelSelectionUpdate = Pick<AppSettingsView, "selectedModel" | "modelByProvider">;
 
 export interface SettingsApi {
   get(): Promise<AppSettingsView>;
-  save(settings: AppSettingsUpdate): Promise<void>;
+  save(settings: AppSettingsUpdate | ModelSelectionUpdate): Promise<void>;
   setTheme(theme: ThemePreference): Promise<void>;
   onThemeChanged(listener: (theme: ThemePreference) => void): () => void;
-  setApiKey(key: string): Promise<{ stored: boolean }>;
+  /** Stores one provider's API key. */
+  setApiKey(providerId: string, key: string): Promise<{ stored: boolean }>;
+  /** Removes one provider's stored key. */
+  clearApiKey(providerId: string): Promise<void>;
+  /** The offline built-in provider/model catalog; no keys, no prices. */
+  modelCatalog(): Promise<{ providers: ModelCatalogProvider[] }>;
+  /** Fetches a custom endpoint's model list; only issued by an explicit user action. */
+  discoverModels(request: DiscoverModelsRequest): Promise<DiscoverModelsResult>;
   clearBrowsingData(): Promise<void>;
   pickDirectory(): Promise<string | null>;
 }
@@ -409,7 +465,6 @@ export const IPC = {
   TABS_ZOOM_OUT: "tabs:zoom-out",
   TABS_ZOOM_RESET: "tabs:zoom-reset",
   TABS_CHANGED: "tabs:changed",
-  TABS_NEW_TAB: "tabs:new-tab",
   AGENT_STATE: "agent:state",
   AGENT_MODE: "agent:mode",
   AGENT_SET_MODE: "agent:set-mode",
@@ -427,6 +482,9 @@ export const IPC = {
   SETTINGS_SET_THEME: "settings:set-theme",
   SETTINGS_THEME_CHANGED: "settings:theme-changed",
   SETTINGS_SET_KEY: "settings:set-key",
+  SETTINGS_CLEAR_KEY: "settings:clear-key",
+  SETTINGS_MODEL_CATALOG: "settings:model-catalog",
+  SETTINGS_DISCOVER_MODELS: "settings:discover-models",
   SETTINGS_CLEAR_DATA: "settings:clear-data",
   SETTINGS_PICK_DIR: "settings:pick-dir",
   CHROME_EXTENSIONS_VIEW: "chrome-extensions:view",

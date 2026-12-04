@@ -1,0 +1,326 @@
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { KeyboardEvent as ReactKeyboardEvent } from "react";
+
+/** One pickable row of a searchable select. Consecutive options sharing a `section` render under
+ * that non-interactive group heading (e.g. 已配置 / 常用 / 全部 / 自定义). */
+export type SearchableOption = {
+  value: string;
+  label: string;
+  /** Second line under the label: model id, provider model count, etc. */
+  description?: string;
+  /** Extra match text that is never rendered (ids, aliases). */
+  keywords?: string;
+  /** Right-aligned muted annotation (context window sizes, model counts). */
+  meta?: string;
+  /** Small status chip rendered before the check mark (已配置 / 自定义). */
+  badge?: string;
+  section?: string;
+};
+
+type SearchableGroup = { section?: string; options: Array<{ option: SearchableOption; index: number }> };
+
+/** Filters by label, value and keywords; empty query keeps the full list. */
+function filterSearchableOptions(options: ReadonlyArray<SearchableOption>, normalizedQuery: string): SearchableOption[] {
+  return normalizedQuery
+    ? options.filter((option) => `${option.label} ${option.value} ${option.keywords ?? ""}`.toLocaleLowerCase().includes(normalizedQuery))
+    : [...options];
+}
+
+/** Groups consecutive options sharing a `section`; indices are positions in the filtered list. */
+function groupSearchableOptions(filtered: ReadonlyArray<SearchableOption>): SearchableGroup[] {
+  const groups: SearchableGroup[] = [];
+  filtered.forEach((option, index) => {
+    const last = groups[groups.length - 1];
+    if (last && last.section === option.section) last.options.push({ option, index });
+    else groups.push({ section: option.section, options: [{ option, index }] });
+  });
+  return groups;
+}
+
+// A themed dropdown for long lists (model catalog, provider catalog): same shell tokens and open/
+// flip/close behavior as SettingsSelect, plus an in-menu search field. Choosing an option is the
+// only commit path; Escape and outside presses close without changing the saved value.
+export function SearchableSelect({ id, value, options, onChange, describedBy, disabled = false, searchPlaceholder, emptyText = "无匹配项", loadingText = "正在加载…", status = "ready", onRetry, footerLabel, onFooterSelect, selectedLabel, className, forceUp = false, note }: {
+  id: string;
+  value: string;
+  options: ReadonlyArray<SearchableOption>;
+  onChange: (value: string) => void;
+  describedBy?: string;
+  disabled?: boolean;
+  searchPlaceholder?: string;
+  emptyText?: string;
+  loadingText?: string;
+  /** `loading` disables search and picking; `error` shows a retry instead of the list. */
+  status?: "ready" | "loading" | "error";
+  onRetry?: () => void;
+  /** Optional fixed action pinned under the list (添加自定义供应商…). */
+  footerLabel?: string;
+  onFooterSelect?: () => void;
+  /** Trigger label when the value is not among the options (catalog still loading or failed). */
+  selectedLabel?: string;
+  /** Extra root class for a surface that restyles the control (the Agent panel's model switcher). */
+  className?: string;
+  /** Forces the menu to open above the trigger, for triggers near the bottom of the window. */
+  forceUp?: boolean;
+  /** Muted line pinned next to the footer action, e.g. 用于之后发送的消息. */
+  note?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const [up, setUp] = useState(false);
+  const [query, setQuery] = useState("");
+  const [active, setActive] = useState(0);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+  /** Scroll offset of the settings body when the menu opened; used to tell real scrolling from
+   * spurious scroll events caused by the menu changing the body's overflow. */
+  const openScrollTop = useRef(0);
+
+  const selected = options.find((option) => option.value === value);
+  const normalizedQuery = query.trim().toLocaleLowerCase();
+  const filtered = useMemo(() => filterSearchableOptions(options, normalizedQuery), [options, normalizedQuery]);
+
+  // Clamp at the consumption point: options may shrink while the menu is open, without an effect
+  // that writes state again after every catalog update.
+  const optionCount = filtered.length + (footerLabel ? 1 : 0);
+  const activeIndex = optionCount === 0 ? 0 : Math.min(active, optionCount - 1);
+  // The pinned footer action (添加自定义供应商…) is the row after the last option in keyboard
+  // navigation: ArrowDown/End reach it, Enter runs it, Esc closes as usual.
+  const footerActive = Boolean(footerLabel) && activeIndex === filtered.length;
+
+  const close = (restoreFocus: boolean) => {
+    setOpen(false);
+    setQuery("");
+    if (restoreFocus) triggerRef.current?.focus({ preventScroll: true });
+  };
+
+  const choose = (option: SearchableOption) => {
+    if (option.value !== value) onChange(option.value);
+    close(true);
+  };
+
+  const openMenu = () => {
+    setQuery("");
+    setActive(Math.max(0, filtered.findIndex((option) => option.value === value)));
+    setOpen(true);
+  };
+
+  const onQueryChange = (text: string) => {
+    setQuery(text);
+    // Filtered options renumber; keep the active row valid, preferring the current selection.
+    const nextFiltered = filterSearchableOptions(options, text.trim().toLocaleLowerCase());
+    const index = nextFiltered.findIndex((option) => option.value === value);
+    setActive(index >= 0 ? index : 0);
+  };
+
+  // Focus the search field for keyboard use and flip the menu above the trigger when the settings
+  // body has no room below (same placement contract as SettingsSelect).
+  useLayoutEffect(() => {
+    if (!open) return;
+    const trigger = triggerRef.current;
+    const menu = menuRef.current;
+    if (trigger && menu) {
+      const scroller = trigger.closest<HTMLElement>(".settings-body");
+      const bounds = (scroller ?? document.documentElement).getBoundingClientRect();
+      const triggerRect = trigger.getBoundingClientRect();
+      const menuRect = menu.getBoundingClientRect();
+      const below = bounds.bottom - triggerRect.bottom - 6;
+      const above = triggerRect.top - bounds.top - 6;
+      setUp(forceUp || (above > below && below < menuRect.height));
+      openScrollTop.current = (scroller ?? document.documentElement).scrollTop;
+    }
+    searchRef.current?.focus({ preventScroll: true });
+  }, [open, forceUp]);
+
+  // Close on presses outside the control and on ancestor scrolling (the menu is anchored to the
+  // trigger, so scrolling would detach it).
+  useEffect(() => {
+    if (!open) return;
+    const containsTarget = (target: EventTarget | null) => target instanceof Node && Boolean(rootRef.current?.contains(target));
+    const onPointerDown = (event: PointerEvent) => {
+      if (!containsTarget(event.target)) setOpen(false);
+    };
+    const onScroll = (event: Event) => {
+      if (containsTarget(event.target)) return;
+      // Opening the menu can extend the settings body's scrollable overflow without moving it, and
+      // Chromium reports that as a scroll event; only a real position change detaches the menu.
+      const scroller = event.target instanceof Document ? document.documentElement : event.target;
+      if (scroller instanceof HTMLElement && scroller.scrollTop === openScrollTop.current) return;
+      setOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("scroll", onScroll, true);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("scroll", onScroll, true);
+    };
+  }, [open]);
+
+  // Keep the active option inside the list's own scroll box; scrollIntoView would also scroll the
+  // settings body and close the menu.
+  useEffect(() => {
+    if (!open) return;
+    const list = listRef.current;
+    const option = activeIndex === filtered.length
+      ? menuRef.current?.querySelector<HTMLElement>(`#${id}-footer-option`) ?? undefined
+      : list?.querySelector<HTMLElement>(`#${id}-option-${activeIndex}`);
+    if (!list || !option || !list.contains(option)) return;
+    const top = option.offsetTop;
+    const bottom = top + option.offsetHeight;
+    if (top < list.scrollTop) list.scrollTop = top;
+    else if (bottom > list.scrollTop + list.clientHeight) list.scrollTop = bottom - list.clientHeight;
+  }, [activeIndex, open, id, filtered.length]);
+
+  // Hover is deliberately CSS-only. Programmatically scrolling a hovered row can trigger another
+  // mouseenter under a stationary pointer; writing `active` there creates a hover -> scroll loop.
+  // Keyboard navigation owns `active`; pointer users still get :hover feedback and click-to-choose.
+
+  const onTriggerKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
+    if (disabled) return;
+    if (event.key === "ArrowDown" || event.key === "ArrowUp" || event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      if (!open) openMenu();
+    }
+  };
+
+  const onSearchKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (event.nativeEvent.isComposing) return;
+    const count = filtered.length + (footerLabel ? 1 : 0);
+    if (event.key === "Escape") {
+      event.preventDefault();
+      // Consume Escape so the settings surface does not also close (top layer first).
+      event.stopPropagation();
+      close(true);
+    } else if (event.key === "ArrowDown" && count) {
+      event.preventDefault();
+      setActive((current) => (current + 1) % count);
+    } else if (event.key === "ArrowUp" && count) {
+      event.preventDefault();
+      setActive((current) => (current - 1 + count) % count);
+    } else if (event.key === "Home" && count) {
+      event.preventDefault();
+      setActive(0);
+    } else if (event.key === "End" && count) {
+      event.preventDefault();
+      setActive(count - 1);
+    } else if (event.key === "Enter") {
+      if (footerActive) {
+        event.preventDefault();
+        close(true);
+        onFooterSelect?.();
+      } else {
+        const option = filtered[activeIndex];
+        if (option) {
+          event.preventDefault();
+          choose(option);
+        }
+      }
+    } else if (event.key === "Tab") {
+      // The menu holds all focusable content; leaving it closes the menu back onto the trigger.
+      event.preventDefault();
+      close(true);
+    }
+  };
+
+  return (
+    <div className={`settings-select settings-searchable${open ? " open" : ""}${up ? " up" : ""}${className ? ` ${className}` : ""}`} ref={rootRef}>
+      <button
+        type="button"
+        id={id}
+        ref={triggerRef}
+        className="settings-select-trigger"
+        data-value={value}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-controls={open ? `${id}-menu` : undefined}
+        aria-describedby={describedBy}
+        disabled={disabled}
+        onClick={() => (open ? close(true) : openMenu())}
+        onKeyDown={onTriggerKeyDown}
+      >
+        <span className="settings-select-value">{selected ? selected.label : (selectedLabel ?? value)}</span>
+        <span className="settings-select-caret" aria-hidden="true">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="m6 9 6 6 6-6" /></svg>
+        </span>
+      </button>
+      {open ? (
+        <div id={`${id}-menu`} className="settings-select-menu settings-searchable-menu" ref={menuRef}>
+          {status === "ready" ? (
+            <>
+              <div className="settings-select-search">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m15.5 15.5 4 4" /></svg>
+                <input
+                  ref={searchRef}
+                  type="text"
+                  value={query}
+                  placeholder={searchPlaceholder}
+                  aria-label={searchPlaceholder}
+                  role="combobox"
+                  aria-expanded="true"
+                  aria-controls={`${id}-list`}
+                  aria-autocomplete="list"
+                  aria-activedescendant={filtered[activeIndex] ? `${id}-option-${activeIndex}` : undefined}
+                  autoCapitalize="off"
+                  autoComplete="off"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  onChange={(event) => onQueryChange(event.target.value)}
+                  onKeyDown={onSearchKeyDown}
+                />
+              </div>
+              <div className="settings-select-list" id={`${id}-list`} role="listbox" aria-label={searchPlaceholder} ref={listRef}>
+                {filtered.length ? groupSearchableOptions(filtered).map((group, groupIndex) => (
+                  <div key={group.section ?? `group-${groupIndex}`}>
+                    {group.section ? <div className="settings-select-group-label">{group.section}</div> : null}
+                    {group.options.map(({ option, index }) => (
+                      <button
+                        type="button"
+                        key={option.value}
+                        id={`${id}-option-${index}`}
+                        role="option"
+                        data-value={option.value}
+                        data-section={option.section}
+                        aria-selected={option.value === value}
+                        className={`settings-select-option${index === activeIndex ? " active" : ""}`}
+                        tabIndex={-1}
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={() => choose(option)}
+                      >
+                        <span className="settings-select-option-copy">
+                          <strong>{option.label}</strong>
+                          {option.description ? <small>{option.description}</small> : null}
+                        </span>
+                        {option.badge ? <span className="settings-chip">{option.badge}</span> : null}
+                        {option.meta ? <span className="settings-select-option-meta">{option.meta}</span> : null}
+                        {option.value === value ? (
+                          <span className="settings-select-check" aria-hidden="true">
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5" /></svg>
+                          </span>
+                        ) : null}
+                      </button>
+                    ))}
+                  </div>
+                )) : <p className="settings-select-state">{emptyText}</p>}
+              </div>
+            </>
+          ) : (
+            <div className={`settings-select-state${status === "error" ? " error" : ""}`} role="status">
+              <p>{status === "loading" ? loadingText : "列表加载失败。"}</p>
+              {status === "error" && onRetry ? <button type="button" className="settings-button" onClick={onRetry}>重试</button> : null}
+            </div>
+          )}
+          {footerLabel || note ? (
+            <div className="settings-select-footer">
+              {note ? <p className="settings-select-note">{note}</p> : null}
+              {footerLabel ? (
+                <button type="button" id={`${id}-footer-option`} className={footerActive ? " active" : ""} onMouseDown={(event) => event.preventDefault()} onClick={() => { close(true); onFooterSelect?.(); }}>{footerLabel}</button>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}

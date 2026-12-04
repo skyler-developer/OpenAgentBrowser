@@ -46,6 +46,8 @@ packages/agent-core/     Agent core on the pi SDK. No Electron, no Playwright.
   src/deliverables.ts    create_docx / create_xlsx tools, written under the deliverables directory only
   src/prompt.ts          Personas per mode: CHAT_PROMPT (read and browse), LOCAL_PROMPT (act)
   src/protocol.ts        MessagePort message shapes between shell and agent (types only)
+  src/model-catalog.ts   Offline pi provider/chat-model catalog and single-key eligibility rules
+  src/model-discovery.ts Explicit OpenAI/Anthropic custom-endpoint model discovery
   src/worker.ts          Utility-process entry: owns the BrowserAdapter and the pi session
   verify/                Phase 1 script, the phase 4 agent worker, and the capability benchmark driver (bench.mjs)
 packages/browser-adapter/ Browser access layer. The only place that imports Playwright.
@@ -110,7 +112,13 @@ The Agent panel follows Tabbit 1.23.15's measured interaction and visual structu
 header actions, a local conversation stream with lightweight execution-step disclosure, page context,
 a rounded composer and an upward mode menu. Assistant text streams: the agent forwards `text_delta`
 events in ~30 Hz batches (never persisted), the panel grows one agent row in place with a caret, and
-the final `message` event settles the row. The mode menu supports arrow/Home/End keys, Escape focus
+the final `message` event settles the row. Conversations run in parallel (ADR 0013): each one is a
+file-backed session inside the single agent process, every event carries its prompt id and is routed
+by task id, the renderer keeps one snapshot per conversation in a module-level store, and Stop,
+history and the background indicator all work per conversation. Conversations belong to tabs (ADR
+0014): switching tabs swaps the panel to that tab's conversation, and a tab that never sent one
+stays in its default state instead of showing another tab's conversation. The mode menu supports
+arrow/Home/End keys, Escape focus
 restoration and outside-click dismissal. 新对话 stays available in every header state, including the
 empty new tab. The history drawer uses the same structure: back to the conversation, an 全部/对话/本机
 scope filter, title search, and date-grouped rows (今天/昨天/近 7 天/更早) carrying a status dot and a
@@ -230,10 +238,12 @@ Each prompt ends with one summary line in the panel: outcome (`完成` / `已停
 
 `packages/agent-core/src/protocol.ts`. The main process forks `@oab/agent-core/worker` (resolved by path, never imported), hands it a `MessagePort`, and then:
 
-- shell -> agent: `init` (debugging port, settings, agent directory, the window's network log directory), `settings` (on every change; drops open conversations), `tabs` (registry with target ids, pushed on every change and on request), `prompt` (with `mode` and an optional `resume` session file), `reset`, `cancel`
-- agent -> shell: `ready`, `tabs.request`, `event` (`tool` start/end with the raw tool name, arguments and a scrubbed result summary, assistant `message`, `usage` (per-turn token counts for the panel footer), `handoff`, `blocked`, `file`, `session` (the conversation file, so the task record can point back to it), `done`, `cancelled`, `error`)
+- shell -> agent: `init` (debugging port, selected provider/model/key, agent directory, the window's network log directory), `settings` (on every change; releases idle conversations and retires stale running ones after completion), `tabs`, `prompt` (mode and optional conversation file), `reset`, `cancel`, and request-ID-based `modelCatalog.list` / `modelCatalog.discover`
+- agent -> shell: `ready`, `tabs.request`, catalog/discovery responses, `event` (`model` (the prompt's provider/model snapshot), `tool`, assistant `message`, `usage`, `handoff`, `blocked`, `file`, `session`, `done`, `cancelled`, `error`). Tool events include the raw name, arguments and a scrubbed result summary; the model event is task metadata, not a chat message.
 
-Stop is two-step: `cancel` asks the session to abort; if it has not finished within 2 s the shell kills the process. The next prompt starts a fresh one. Verified with the process frozen: the panel reports `失败 · agent process stopped` about 4 s after Stop and the next prompt works.
+Stop is two-step: `cancel` asks the session to abort; if it has not finished within 2 s the shell kills the process — a last resort for a stuck worker that also ends every other conversation running in it (ADR 0013's parallel sessions die with it, each recorded as failed). The next prompt starts a fresh one. Verified with the process frozen: the panel reports `失败 · agent process stopped` about 4 s after Stop and the next prompt works.
+
+pi drops a stopped (aborted) assistant turn from the next request's context by design, so the model cannot see what it already wrote. Before each prompt the worker re-injects the interrupted draft as a custom, UI-hidden message (`salvageInterruptedReply`), so "继续" resumes the partial text; the check is idempotent and also runs on a session reloaded from disk after a kill.
 
 ## User data and settings
 
@@ -241,25 +251,26 @@ Everything lives under Electron's `userData` (`~/Library/Application Support/@oa
 
 | Path | What | Cleared by |
 |---|---|---|
-| `settings.json` | provider / model, default mode, deliverables directory, blocked sites | — |
-| `secrets.json` | the API key, encrypted with Electron `safeStorage` (OS keychain); never sent to the renderer | 保存新 Key |
+| `settings.json` | selected provider/model, model memory per provider, custom providers, default mode, deliverables directory, blocked sites | — |
+| `secrets.json` | API keys by provider id, encrypted with Electron `safeStorage` (OS keychain); saved keys never return to the renderer | 保存新 Key / 清除 Key / 删除自定义供应商 |
 | `Partitions/oab-main` | the persistent browser profile (logins, storage, cache); temporary windows use in-memory `oab-temp-*` partitions | 设置 → 清除浏览数据 |
 | `tasks/<id>/task.json` + `task.jsonl` | one record per task: the prompt, mode, outcome, conversation file, and every agent event as a JSON line; newest 500 kept | — |
-| `agent/sessions/<mode>/*.jsonl` | pi conversation files, one current conversation per mode | 「新对话」 drops the open one; files stay |
+| `agent/sessions/<mode>/*.jsonl` | pi conversation files, one per conversation | 「新对话」 switches to an empty conversation; files stay |
 | `history.json` | browser history (title, URL, visited time; newest 500, 30 s de-duplication) | 历史页「清空」 |
 | `bookmarks.json` | flat bookmarks (no folders by design) | 取消收藏 |
 | `Extensions/` + `chrome-extensions.json` | Chrome extension bundles and enabled/source registry | 设置 → 插件 → Chrome 扩展 → 移除 |
 | `zoom.json` | per-site zoom levels | 重置缩放 |
 | `network/<window>/<tabId>/` | per-tab network log (below) | tab close; wiped on every launch |
 
-- The settings page is a renderer view (`SettingsPage`, left section nav) that covers the page area; the shell hides the `WebContentsView`s meanwhile (`shell.setPageHidden`). Settings hold provider/model, default mode, deliverables directory, blocked sites, warn-before-quit, search engine, full-URL display, bookmarks bar and panel width.
-- History drawer: list → detail → 「继续对话」, which sends the next prompt with `resume` = that task's conversation file; the agent is told that page state may have changed and should call `list_tabs` first.
-- If `safeStorage` is unavailable the key is not stored and the page says so; `DEEPSEEK_API_KEY` from the environment (or the repo's `.env` in development) is the fallback.
+- The settings page is a renderer view (`SettingsPage`, left section nav) that covers the page area; the shell hides the `WebContentsView`s meanwhile (`shell.setPageHidden`). `ModelSettings` searches pi's offline single-key provider/catalog DTO and manages a separate key per provider; `CustomProviderDialog` manages multiple OpenAI Completions / Anthropic Messages endpoints and manual or discovered model lists. The composer's `ModelSwitcher` lists only configured models and changes the default for later prompts, never a running prompt.
+- History drawer: list → detail → 「继续对话」, which sends the next prompt with the conversation file; the agent is told that page state may have changed and should call `list_tabs` first. Task turns and individual answers retain their actual provider/model metadata.
+- If `safeStorage` is unavailable the key is not stored and the page says so; `DEEPSEEK_API_KEY` from the environment (or the repo's `.env` in development) is the DeepSeek-only fallback. Custom keyless local endpoints use pi's placeholder-credential convention; built-in providers still require their key.
 - The app takes Electron's single-instance lock: a second launch on the same profile quits immediately (two instances would fight over the profile's databases).
 - New tabs open the in-shell Agent surface (`about:blank`, page view hidden): an empty conversation
   uses one centered full-page composer, and submitting turns the same surface into a full-page
   conversation with the composer at the bottom. The ordinary sidebar and its second composer are
-  not shown alongside it; creating another blank tab starts a fresh conversation. The address bar
+  not shown alongside it; creating another blank tab starts a fresh conversation, and switching
+  tabs switches the panel to each tab's own conversation (ADR 0014). The address bar
   resolves input through `address.ts` — explicit schemes and host-like input navigate, everything
   else searches the configured engine (Google by default, DuckDuckGo or Bing selectable).
 - Deliverables go to the configured directory (default `~/Downloads/OpenAgentBrowser/`), which is also the local-mode working directory.

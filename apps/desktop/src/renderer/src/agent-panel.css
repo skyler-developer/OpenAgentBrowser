@@ -42,6 +42,9 @@
   --agent-hover: light-dark(#eaeae6, #45413d);
   --agent-line: light-dark(#deded8, #514b46);
   --agent-control-line: light-dark(#a5a5a0, #5d5751);
+  /* Tabbit keeps the conversation in a column of about 60% of the surface; messages and the composer
+     share it. Percentages resolve against the area right of the history column. */
+  --conversation-column: min(max(560px, 60%), 1120px, calc(100% - 48px));
   position: relative;
 }
 .agent-panel.new-tab .agent-head { min-height: 56px; padding: 10px 22px; }
@@ -58,12 +61,17 @@
   font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
+  transition: left 200ms var(--ease-enter);
 }
+/* The title anchors to the panel's padding box; with the history column open, shift it by half
+   the column so it stays centered in the remaining conversation area. */
+.agent-panel.new-tab.history-column-open .new-tab-title { left: calc(50% + var(--history-column-effective) / 2); transition-duration: 360ms; }
 .agent-panel.new-tab.empty .agent-head { position: absolute; inset: 0 0 auto; z-index: 1; }
-.agent-panel.new-tab.empty .head-actions { margin-left: 0; }
+/* The actions stay in the top-left corner in every new-tab state; the title follows them. */
+.agent-panel.new-tab .head-actions { margin-left: 0; }
 .agent-panel.new-tab.empty .agent-thread { display: none; }
 .agent-panel.new-tab.empty .agent-composer {
-  width: min(1120px, calc(100% - 64px));
+  width: var(--conversation-column);
   margin: auto;
   padding: 32px 0;
   gap: 30px;
@@ -94,11 +102,11 @@
 .composer-actions:not(:has(.composer-action:is(:hover, :focus-visible))) > .composer-action:first-child:enabled { background: var(--agent-accent-soft); }
 .agent-panel.new-tab:not(.empty) .agent-log {
   width: 100%;
-  padding: 22px max(24px, calc((100% - 1280px) / 2)) 12px;
+  padding: 22px calc((100% - var(--conversation-column)) / 2) 12px;
 }
 .agent-panel.new-tab:not(.empty) .agent-composer {
   align-self: center;
-  width: min(1280px, calc(100% - 48px));
+  width: var(--conversation-column);
   padding: 8px 0 28px;
 }
 .agent-panel.new-tab:not(.empty) .entry.user { max-width: 72%; }
@@ -183,7 +191,7 @@
 .md-list li::marker { color: var(--muted); }
 .md-quote { margin: 0; padding-left: 12px; border-left: 2px solid var(--agent-line); color: var(--muted); }
 .md-quote p { margin: 0; font-size: inherit; line-height: inherit; }
-.md-hr { margin: 14px 0 0; border: 0; border-top: 1px solid var(--agent-line); }
+.md-hr { margin: 14px 0; border: 0; border-top: 1px solid var(--agent-line); }
 .md-inline-code { padding: 1px 5px; border-radius: 5px; background: var(--agent-accent-soft); color: var(--agent-accent); font-family: ui-monospace, monospace; font-size: 12px; line-height: 18px; }
 .md-link { color: var(--agent-accent); text-decoration: underline; text-underline-offset: 2px; overflow-wrap: anywhere; }
 .md-code { position: relative; margin: 9px 0 0; border: 1px solid var(--agent-line); border-radius: 12px; background: var(--agent-code); }
@@ -261,8 +269,18 @@
 .mode-check { display: grid; place-items: center; flex: none; width: 18px; height: 20px; }
 .mode-check .panel-icon { width: 14px; height: 14px; }
 .agent-foot { flex: 1; display: flex; align-items: baseline; justify-content: flex-end; gap: 7px; min-width: 0; margin-left: auto; color: var(--muted); font-size: 11px; line-height: 16px; font-variant-numeric: tabular-nums; }
-.agent-model { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .agent-tokens { flex: none; white-space: nowrap; }
+/* Quick model switcher: the settings searchable select restyled as a quiet panel control. The menu
+   opens upward (forceUp) like the mode menu and shares the panel's surface tokens. */
+.model-switcher { width: auto; flex: 0 1 auto; align-self: center; min-width: 0; max-width: 100%; }
+.model-switcher .settings-select-trigger { width: auto; min-height: 24px; padding: 3px 4px; border: 0; border-radius: 7px; background: none; color: var(--muted); font-size: 11px; line-height: 16px; gap: 3px; }
+.model-switcher .settings-select-trigger:not(:disabled):hover, .model-switcher.open .settings-select-trigger { background: var(--agent-hover); color: var(--fg); }
+.model-switcher.open .settings-select-trigger { border-color: transparent; }
+.model-switcher .settings-select-caret { width: 14px; height: 14px; }
+.model-switcher .settings-select-caret svg { width: 10px; height: 10px; }
+.model-switcher .settings-select-menu { width: min(340px, calc(100cqw - 28px)); max-width: min(340px, calc(100cqw - 28px)); border-color: var(--agent-line); border-radius: 15px; background: var(--agent-surface); box-shadow: var(--shadow-pop); }
+.model-switcher .settings-select-search { border-color: var(--agent-control-line); background: var(--agent-inset); }
+.agent-panel.new-tab .model-switcher .settings-select-trigger { font-size: 12px; }
 .jump-bottom { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); display: grid; place-items: center; width: 36px; height: 36px; padding: 0; border: 1px solid var(--agent-line); border-radius: 50%; background: var(--agent-surface); color: var(--fg); box-shadow: var(--shadow-pop); z-index: 2; }
 .agent-empty { display: flex; flex-direction: column; gap: 12px; margin-top: auto; padding: 20px 0 10px; }
 .agent-empty p { margin: 0; color: var(--muted); font-size: 13px; line-height: 21px; }
@@ -325,10 +343,16 @@
    and the header toggle slides over to sit at the column's top-right corner. */
 /* The user drags the column edge between 240 and 480px; 45% keeps the composer usable on narrow windows. */
 .sidebar.new-tab-surface { --history-column-effective: min(var(--history-column-width, 300px), 45%); }
-.sidebar.new-tab-surface .history-column { inset: 0 auto 0 0; width: var(--history-column-effective); border-right: 1px solid var(--agent-line); overflow: hidden; animation-name: history-enter-left; }
+/* Opening the column is deliberately slower than the generic panel motion: it moves the whole
+   surface aside, and a 200ms slide read as a jump. The content area follows at the same pace. */
+.sidebar.new-tab-surface .history-column { inset: 0 auto 0 0; width: var(--history-column-effective); border-right: 1px solid var(--agent-line); overflow: hidden; animation: history-enter-left 360ms var(--ease-enter) both; }
+.agent-panel.new-tab { transition: padding-left 200ms var(--ease-enter); }
+.agent-panel.new-tab.history-column-open { transition-duration: 360ms; }
+.agent-panel.new-tab.empty .agent-head { transition: left 200ms var(--ease-enter); }
+.agent-panel.new-tab.empty.history-column-open .agent-head { transition-duration: 360ms; }
 .sidebar.new-tab-surface .history-column.closing { animation-name: history-exit-left; }
-.agent-panel.new-tab.history-open { padding-left: var(--history-column-effective); }
-.agent-panel.new-tab.empty.history-open .agent-head { left: var(--history-column-effective); }
+.agent-panel.new-tab.history-column-open { padding-left: var(--history-column-effective); }
+.agent-panel.new-tab.empty.history-column-open .agent-head { left: var(--history-column-effective); }
 .history-column .history-head { padding-left: 14px; }
 .history-mark { flex: none; width: 24px; height: 24px; }
 .history-column .history-title { flex: none; margin-right: auto; }
@@ -337,7 +361,7 @@
 .history-resizer:is(:hover, :focus-visible, :active)::after { opacity: .6; }
 .history-resizer:focus-visible { outline: none; }
 .history-body { overflow-x: hidden; }
-@keyframes history-enter-left { from { opacity: 0; transform: translateX(-10px); } to { opacity: 1; transform: none; } }
+@keyframes history-enter-left { from { opacity: 0; transform: translateX(-18px); } to { opacity: 1; transform: none; } }
 @keyframes history-exit-left { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateX(-8px); } }
 @keyframes panel-pop { from { opacity: 0; } to { opacity: 1; } }
 @keyframes mode-menu-enter { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
@@ -366,3 +390,11 @@
 /* Streaming reply caret: appended to the last rendered block while text is still arriving. */
 .entry.agent.streaming .md > :last-child::after { display: inline-block; width: 3px; height: 1.05em; margin-left: 3px; border-radius: 2px; background: var(--agent-accent); vertical-align: -0.15em; content: ""; animation: stream-caret-blink 1s steps(2, start) infinite; }
 @keyframes stream-caret-blink { to { visibility: hidden; } }
+
+/* Conversations still running while another one is on screen (ADR 0013). */
+.background-note { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 8px var(--panel-gutter) 0; padding: 5px 6px 5px 10px; border-radius: 10px; background: var(--agent-accent-soft); color: var(--agent-accent); font-size: 12px; line-height: 18px; }
+.background-switch { flex: none; padding: 2px 8px; border-radius: 7px; color: var(--agent-accent); font-size: 12px; font-weight: 500; }
+.background-switch:hover { background: color-mix(in srgb, var(--agent-accent) 14%, transparent); }
+.history-item.live { font-weight: 500; }
+.history-dot.live { background: var(--agent-accent); animation: history-live-pulse 1.4s ease-in-out infinite; }
+@keyframes history-live-pulse { 50% { opacity: .35; } }

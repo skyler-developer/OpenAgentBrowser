@@ -61,13 +61,18 @@ function HistoryIcon({ name }: { name: "back" | "refresh" | "search" | "clear" }
 }
 
 /** Task history, shaped like Tabbit's: mode scope filter, title search, date-grouped rows of
- * "状态点 + 标题 + 相对时间". `overlay` covers the narrow sidebar and returns via a back button;
- * `column` is the left column of the new-tab surface, dismissed from the panel's toggle. */
-export function HistoryDrawer({ variant, width, onResize, onClose, onOpenConversation }: {
+ * "状态点 + 标题 + 相对时间". `overlay` floats above the narrow sidebar with a dismissible backdrop;
+ * `column` is the nonmodal left column of the new-tab surface, dismissed from the panel's toggle. */
+export function HistoryDrawer({ variant, closing, width, onResize, live, onSwitchLive, onClose, onOpenConversation }: {
   variant: "overlay" | "column";
+  /** True only for the visual exit copy; the parent has already restored the underlying UI. */
+  closing: boolean;
   /** Current column width in CSS pixels; the parent owns and persists it. */
   width: number;
   onResize: (width: number) => void;
+  /** Conversations still running in memory (ADR 0013); they are switched to, not resumed. */
+  live: ReadonlyArray<{ id: string; title: string; active: boolean }>;
+  onSwitchLive: (id: string) => void;
   onClose: () => void;
   onOpenConversation: (conversation: ConversationDetail) => void;
 }) {
@@ -85,6 +90,7 @@ export function HistoryDrawer({ variant, width, onResize, onClose, onOpenConvers
   const openingLock = useRef(false);
   const closeRef = useRef<HTMLButtonElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
   const columnResize = useRef<{ pointerId: number; startX: number; startWidth: number } | null>(null);
   const stepWidth = (next: number) => onResize(Math.max(HISTORY_COLUMN_WIDTH.min, Math.min(HISTORY_COLUMN_WIDTH.max, next)));
 
@@ -119,9 +125,15 @@ export function HistoryDrawer({ variant, width, onResize, onClose, onOpenConvers
   useEffect(() => {
     mounted.current = true;
     dismissed.current = false;
-    (variant === "column" ? searchRef.current : closeRef.current)?.focus({ preventScroll: true });
     return () => { mounted.current = false; };
-  }, [variant]);
+  }, []);
+
+  useEffect(() => {
+    if (closing) return;
+    // Reopening during exit reuses this component, including its dismiss guard and focus path.
+    dismissed.current = false;
+    (variant === "column" ? searchRef.current : closeRef.current)?.focus({ preventScroll: true });
+  }, [closing, variant]);
 
   // Relative times stay honest while the drawer remains open.
   useEffect(() => {
@@ -197,6 +209,7 @@ export function HistoryDrawer({ variant, width, onResize, onClose, onOpenConvers
   }, [filtered, now]);
 
   const hasConversations = (conversations?.length ?? 0) > 0;
+  const liveMatches = live.filter((item) => !needle || item.title.toLowerCase().includes(needle));
   const filteredOut = hasConversations && filtered.length === 0;
   const resetFilters = () => {
     setFilter("all");
@@ -204,13 +217,33 @@ export function HistoryDrawer({ variant, width, onResize, onClose, onOpenConvers
   };
   const statusText = openingId ? "正在打开会话…" : loading ? "正在加载历史会话…" : error ? error : `${filtered.length} 个会话`;
 
-  return (
+  const dialog = (
     <div
-      className={`history history-${variant}`}
+      ref={dialogRef}
+      className={`history history-${variant} ${closing ? "closing" : ""}`}
       role="dialog"
       aria-labelledby={titleId}
+      aria-modal={variant === "overlay" ? true : undefined}
+      aria-hidden={closing || undefined}
+      inert={closing}
       onKeyDown={(event: ReactKeyboardEvent<HTMLDivElement>) => {
         if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return;
+        if (event.key === "Tab" && variant === "overlay") {
+          const focusable = Array.from(dialogRef.current?.querySelectorAll<HTMLElement>(
+            'button:not(:disabled):not([aria-disabled="true"]), input:not(:disabled), [tabindex="0"]',
+          ) ?? []).filter((element) => element.getClientRects().length > 0);
+          const first = focusable[0];
+          const last = focusable.at(-1);
+          if (!first || !last) return;
+          if (event.shiftKey && (document.activeElement === first || !dialogRef.current?.contains(document.activeElement))) {
+            event.preventDefault();
+            last.focus();
+          } else if (!event.shiftKey && document.activeElement === last) {
+            event.preventDefault();
+            first.focus();
+          }
+          return;
+        }
         if (event.key === "Escape") {
           event.preventDefault();
           event.stopPropagation();
@@ -289,7 +322,27 @@ export function HistoryDrawer({ variant, width, onResize, onClose, onOpenConvers
       ) : null}
       <div className="history-body" role="region" aria-label="历史会话列表" tabIndex={0} aria-busy={loading || openingId !== null}>
         {!conversations && loading ? <div className="history-empty">正在读取本地会话记录，请稍候。</div> : null}
-        {conversations && !hasConversations ? <div className="history-empty">还没有历史会话。返回后输入任务，第一段对话会出现在这里。</div> : null}
+        {conversations && !hasConversations && !liveMatches.length ? <div className="history-empty">还没有历史会话。返回后输入任务，第一段对话会出现在这里。</div> : null}
+        {liveMatches.length ? (
+          <section className="history-group" aria-label="进行中">
+            <h2 className="history-group-title">进行中</h2>
+            {liveMatches.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                className={`history-item live ${item.active ? "opening" : ""}`}
+                title={item.title}
+                aria-label={`${item.title}，回复中${item.active ? "，当前显示" : ""}`}
+                aria-current={item.active ? "true" : undefined}
+                onClick={() => onSwitchLive(item.id)}
+              >
+                <span className="history-dot live" aria-hidden="true" />
+                <span className="history-text">{item.title || "新对话"}</span>
+                <span className="history-time">{item.active ? "当前" : "回复中"}</span>
+              </button>
+            ))}
+          </section>
+        ) : null}
         {filteredOut ? (
           <div className="history-empty">
             <p>{needle ? "没有匹配的历史会话。" : "该模式下还没有会话。"}</p>
@@ -302,25 +355,34 @@ export function HistoryDrawer({ variant, width, onResize, onClose, onOpenConvers
             {items.map((conversation) => {
               const outcome = outcomeLabel(conversation.latestOutcome);
               const time = formatTime(conversation.updatedAt, now);
+              const model = conversation.modelName ? `${conversation.providerName ? `${conversation.providerName} · ` : ""}${conversation.modelName}` : "";
               return (
                 <button
                   key={conversation.id}
                   className={`history-item ${openingId === conversation.id ? "opening" : ""}`}
-                  title={`${conversation.title}\n${outcome} · ${conversation.turnCount} 轮 · ${new Date(conversation.updatedAt).toLocaleString()}`}
-                  aria-label={`${conversation.title}，${outcome}，${conversation.turnCount} 轮，${time}`}
+                  title={`${conversation.title}${model ? `\n${model}` : ""}\n${outcome} · ${conversation.turnCount} 轮 · ${new Date(conversation.updatedAt).toLocaleString()}`}
+                  aria-label={`${conversation.title}${model ? `，${model}` : ""}，${outcome}，${conversation.turnCount} 轮，${time}`}
                   aria-disabled={loading || openingId !== null}
                   aria-busy={openingId === conversation.id}
                   onClick={() => void open(conversation.id)}
                 >
                   <span className={`history-dot ${conversation.latestOutcome ?? "unfinished"}`} aria-hidden />
                   <span className="history-text">{conversation.title}</span>
-                  <span className="history-time">{time}</span>
+                  <span className="history-time">{openingId === conversation.id ? "打开中…" : time}</span>
                 </button>
               );
             })}
           </section>
         ))}
       </div>
+    </div>
+  );
+
+  if (variant === "column") return dialog;
+  return (
+    <div className={`history-layer ${closing ? "closing" : ""}`}>
+      <div className="history-backdrop" aria-hidden="true" onClick={close} />
+      {dialog}
     </div>
   );
 }

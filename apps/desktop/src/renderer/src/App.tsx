@@ -146,8 +146,9 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
   // The strip only exists while it has bookmarks; an empty bar would be a blank band with a hint.
   const bookmarksBarVisible = showBookmarksBar && bookmarks.length > 0;
   const band = bookmarksBarVisible ? 32 : 0;
-  // The new-tab page is drawn here while its native page view stays hidden (N1).
-  const isNewTab = !active || active.url === "" || active.url === "about:blank";
+  // The new-tab page is drawn here while its native page view stays hidden (N1). A popup the page
+  // wrote into is content, even on about:blank, so it keeps its page view.
+  const isNewTab = !active || (!active.fromPage && (active.url === "" || active.url === "about:blank"));
   // Tabbit's new tab owns the whole page area, including its history drawer. The sidebar preference
   // still applies to ordinary web pages, but must never create a second composer beside this one.
   const newTabSurface = isNewTab && (overlay === "none" || overlay === "taskHistory");

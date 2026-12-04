@@ -106,8 +106,8 @@ export class TabManager {
     return this.summary(tab);
   }
 
-  /** Wires a fresh page view into the rail. The caller decides what loads in it: `create` loads a URL,
-   * a page-initiated popup is navigated by Chromium once it receives the webContents. */
+  /** Wires a page view into the rail. The caller decides what loads in it: `create` loads a URL,
+   * a page-opened popup is already loading when its view arrives, so its first requests are not recorded. */
   private register(view: WebContentsView, initialUrl: string, atIndex: number, fromPage: boolean): Tab {
     const id = `tab-${++this.seq}`;
     this.options.contentView.addChildView(view);
@@ -234,20 +234,30 @@ export class TabManager {
   }
 
   /** A page opening a link or a popup: a tab right after the opener, in front unless the click asked
-   * for a background tab. `createWindow` hands Chromium this view's webContents, which keeps what
+   * for a background tab. Chromium has already created the new page and started loading `details.url`
+   * when `createWindow` runs, so the tab wraps that page instead of a fresh view; this keeps what
    * `deny` plus create(url) loses: window.opener, window.close() from the popup, and POST form targets.
    * Chrome opens Shift-click in a new window; it gets a foreground tab here like the other kinds. */
   private openFromPage(opener: Tab, details: Electron.HandlerDetails): Electron.WindowOpenHandlerResponse {
-    const disposition = details.disposition;
-    if (disposition !== "default" && disposition !== "foreground-tab" && disposition !== "background-tab" && disposition !== "new-window") {
+    if (details.disposition !== "foreground-tab" && details.disposition !== "background-tab" && details.disposition !== "new-window") {
       return { action: "deny" };
     }
-    const view = new WebContentsView({ webPreferences: { partition: this.options.partition } });
-    const tab = this.register(view, details.url, this.order.indexOf(opener.id) + 1, true);
-    void this.identify(tab).catch(() => { /* The page closed before Chromium answered; it is already gone from the rail. */ });
-    if (disposition === "background-tab") this.notify();
-    else this.activate(tab.id);
-    return { action: "allow", outlivesOpener: true, createWindow: () => view.webContents };
+    return {
+      action: "allow",
+      // A tab outlives the tab that opened it, as in Chrome; Electron would close it with its opener.
+      outlivesOpener: true,
+      createWindow: (options) => {
+        // Electron passes the page Chromium created; its typings leave this field out.
+        const guest = (options as { webContents: WebContents }).webContents;
+        const view = new WebContentsView({ webContents: guest });
+        const tab = this.register(view, details.url, this.order.indexOf(opener.id) + 1, true);
+        void this.identify(tab).catch(() => { /* The page closed before Chromium answered; it is already gone from the rail. */ });
+        if (details.disposition === "background-tab") this.notify();
+        else this.activate(tab.id);
+        // Electron checks that the window built here is the page it passed in.
+        return guest;
+      },
+    };
   }
 
   activate(id: string | null): void {
@@ -569,6 +579,7 @@ export class TabManager {
       audible: tab.audible,
       muted: this.mutedSites.has(host),
       pinned: tab.pinned,
+      fromPage: tab.fromPage,
       zoomPercent: Math.round(Math.pow(1.2, webContents.getZoomLevel()) * 100),
     };
   }

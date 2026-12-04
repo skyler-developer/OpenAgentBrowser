@@ -58,6 +58,8 @@ export interface TabSummary {
   muted: boolean;
   /** Pinned tabs sit at the top of the rail and shrink to favicon width. */
   pinned: boolean;
+  /** Opened by the page itself (window.open / target=_blank), so its about:blank is page content. */
+  fromPage: boolean;
   /** Zoom as a percentage (100 = default); Chrome shows it in the omnibox when it differs. */
   zoomPercent: number;
 }

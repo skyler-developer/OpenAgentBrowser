@@ -6,7 +6,7 @@ const { readFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { promisify } = require("node:util");
-const { app, BrowserWindow, ipcMain, Menu, nativeTheme } = require("electron");
+const { app, BrowserWindow, ipcMain, Menu, nativeTheme, session } = require("electron");
 
 async function until(label, predicate) {
   const end = Date.now() + 5000;
@@ -711,10 +711,8 @@ async function verifyLastTabClosesWindow(window, js) {
 // and must keep the opener link that deny-and-reopen would drop.
 async function verifyPagePopups(window, js) {
   const windows = BrowserWindow.getAllWindows().length;
-  await js(() => window.oab.tabs.create());
-  const opener = window.contentView.children.filter((view) => view.webContents && view.webContents !== window.webContents).at(-1);
   const requests = [];
-  const protocol = opener.webContents.session.protocol;
+  const protocol = session.fromPartition("persist:oab-main").protocol;
   protocol.handle("https", (request) => {
     const url = new URL(request.url);
     if (url.hostname !== "popups.example") return new Response("not found", { status: 404 });
@@ -733,55 +731,59 @@ async function verifyPagePopups(window, js) {
     const active = (await tabs()).find((tab) => tab.active);
     return views().find((view) => view.webContents.id === active.webContentsId);
   };
-  const opened = async (label) => {
+  // Runs `trigger` on the opener and waits for it to become the active tab right after the opener.
+  const opened = async (label, openerId, trigger) => {
     const before = await tabs();
+    await trigger();
     return until(label, async () => {
       const list = await tabs();
       const active = list.find((tab) => tab.active);
       return list.length === before.length + 1 && active?.url === "https://popups.example/popup-target" &&
-        list.indexOf(active) === list.findIndex((tab) => tab.id === before.find((tab) => tab.active).id) + 1 &&
+        list.indexOf(active) === list.findIndex((tab) => tab.id === openerId) + 1 &&
         views().some((view) => view.webContents.id === active.webContentsId && view.getVisible());
     }).then(() => tabs());
   };
   try {
-    await opener.webContents.loadURL("https://popups.example/");
+    // Creating the opener with its URL side-steps the new-tab page that owns a blank tab.
+    const openerTab = await js(() => window.oab.tabs.create("https://popups.example/"));
+    const opener = window.contentView.children.find((view) => view.webContents?.id === openerTab.webContentsId);
     await until("opener page loaded", () => opener.webContents.executeJavaScript("Boolean(document.getElementById('post'))"));
     const openerUrl = opener.webContents.getURL();
 
-    await opener.webContents.executeJavaScript("document.getElementById('scripted').click()");
-    const scripted = await opened("window.open becomes the tab after the opener");
+    const click = (id) => () => opener.webContents.executeJavaScript(`document.getElementById('${id}').click()`);
+    const scripted = await opened("window.open becomes the tab after the opener", openerTab.id, click("scripted"));
     const popup = await activeView();
     assert.equal(await popup.webContents.executeJavaScript("window.opener?.location.href"), openerUrl, "the popup keeps its window.opener");
     assert.equal(BrowserWindow.getAllWindows().length, windows, "no second window is created");
     await popup.webContents.executeJavaScript("window.close()");
     await until("window.close() in the popup closes its tab", async () => (await tabs()).length === scripted.length - 1);
 
-    await opener.webContents.executeJavaScript("document.getElementById('link').click()");
-    const linked = await opened("a target=_blank link becomes the active tab after the opener");
+    const linked = await opened("a target=_blank link becomes the active tab after the opener", openerTab.id, click("link"));
     assert.equal(await (await activeView()).webContents.executeJavaScript("window.opener"), null, "a default (noopener) link stays noopener");
     await js((id) => window.oab.tabs.close(id), linked.find((tab) => tab.active).id);
 
-    await opener.webContents.executeJavaScript("document.getElementById('post').click()");
-    const posted = await opened("a POST form targeting a new tab becomes a tab");
+    const posted = await opened("a POST form targeting a new tab becomes a tab", openerTab.id, click("post"));
     assert.equal(await (await activeView()).webContents.executeJavaScript("document.getElementById('method').textContent"), "POST", "the POST body reaches the new tab");
     await js((id) => window.oab.tabs.close(id), posted.find((tab) => tab.active).id);
 
-    await opener.webContents.executeJavaScript("document.getElementById('blank-popup').click()");
+    await click("blank-popup")();
     await until("a popup the opener writes into becomes the active tab", async () => (await tabs()).length === linked.length &&
-      (await tabs()).find((tab) => tab.active)?.url === "about:blank");
+      ["", "about:blank"].includes((await tabs()).find((tab) => tab.active)?.url));
     const blank = await activeView();
     assert(blank?.getVisible(), "a page-written about:blank popup shows as a page, not as the new-tab page");
+    await until("the new-tab composer does not cover the popup", () => js(() => !document.getElementById("agent-sidebar").classList.contains("new-tab-surface")));
     assert.equal(await blank.webContents.executeJavaScript("document.getElementById('written')?.textContent"), "written by opener");
 
-    await opener.webContents.executeJavaScript("document.getElementById('self-close').click()");
+    await click("self-close")();
     await until("a popup that closes itself leaves the rail", async () => requests.some((url) => url.includes("close=1")) && (await tabs()).length === linked.length);
     assert.equal(BrowserWindow.getAllWindows().length, windows, "no second window is created");
     console.log("PASS: page-opened links and popups open as tabs beside the opener with opener, POST and close intact");
   } finally {
     protocol.unhandle("https");
     const remaining = await tabs();
-    await js((id) => window.oab.tabs.closeOthers(id), remaining.find((tab) => tab.id === remaining[0].id).id);
-    await opener.webContents.loadFile(join(__dirname, "pages", "tab-a.html"));
+    await js((id) => window.oab.tabs.closeOthers(id), remaining[0].id);
+    const views = window.contentView.children.filter((view) => view.webContents && view.webContents !== window.webContents);
+    await Promise.all(views.map((view) => view.webContents.loadFile(join(__dirname, "pages", "tab-a.html"))));
   }
 }
 

@@ -1,0 +1,10 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Popups opener</title>
+<style>button, a { display: block; margin: 12px; font-size: 16px; }</style>
+<!-- Default rel is noopener, which is how most sites link to a new tab. -->
+<a id="link" href="/popup-target" target="_blank">target=_blank link</a>
+<button id="scripted" onclick="window.open('/popup-target', 'scripted')">window.open</button>
+<button id="blank-popup" onclick="const w = window.open('', 'blank'); w.document.write('<p id=written>written by opener</p>'); w.document.close();">blank popup</button>
+<button id="self-close" onclick="window.open('/popup-target?close=1', 'self')">self-closing popup</button>
+<form action="/popup-target" method="post" target="_blank"><button id="post" type="submit">POST to a new tab</button></form>

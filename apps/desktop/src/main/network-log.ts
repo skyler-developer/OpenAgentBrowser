@@ -117,6 +117,9 @@ interface EventSourceMessage {
   eventName?: string;
   data?: string;
 }
+interface TargetInfo {
+  targetInfo: { targetId: string };
+}
 interface ResponseBody {
   body?: string;
   base64Encoded?: boolean;
@@ -182,6 +185,11 @@ export class TabNetworkLog {
     dbg
       .sendCommand("Network.enable", { maxTotalBufferSize: 50 * 1024 * 1024, maxResourceBufferSize: MAX_BUFFERED_RESOURCE_BYTES })
       .catch((error: unknown) => this.warn(error));
+  }
+
+  /** The page's CDP target id, read over the recording session (one debugger per page). */
+  targetId(): Promise<string> {
+    return this.webContents.debugger.sendCommand("Target.getTargetInfo").then((result) => (result as TargetInfo).targetInfo.targetId);
   }
 
   /** Stops recording and deletes the directory once queued writes are through. Safe inside the webContents 'destroyed' event. */

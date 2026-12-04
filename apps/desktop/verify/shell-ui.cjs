@@ -620,8 +620,9 @@ async function verifyShellUi(window, js) {
   await js(() => document.querySelector('.agent-head button[aria-label="展开历史会话"]').click());
   await until("history column opens on the blank tab", () => js(() => Boolean(document.querySelector(".history-column"))));
   assert(await js(() => !document.querySelector(".agent-panel").inert && document.querySelector(".history-column").getBoundingClientRect().width === 300 &&
+    !document.querySelector(".history-column").hasAttribute("aria-modal") && !document.querySelector(".history-backdrop") &&
     document.querySelector('.agent-head button[aria-label="收起历史会话"]').getAttribute("aria-pressed") === "true"),
-    "the new-tab history column keeps the composer usable and marks the toggle");
+  "the new-tab history column keeps the composer usable, stays nonmodal and marks the toggle");
   const columnWidth = () => js(() => document.querySelector(".history-column").getBoundingClientRect().width);
   const keyOn = (selector, key) => js((selector, key) => document.querySelector(selector).dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })), selector, key);
   await js(() => document.querySelector(".history-resizer").focus());
@@ -665,13 +666,25 @@ async function verifyShellUi(window, js) {
   await click(history);
   await until("history drawer opens", () => js(() => Boolean(document.querySelector(".history-head button"))));
   assert(await js(() => document.querySelector(".agent-panel").inert), "the history drawer makes the underlying Agent panel inert");
+  assert(await js(() => document.querySelector(".history-overlay").getAttribute("aria-modal") === "true" &&
+    Boolean(document.querySelector(".history-backdrop"))), "the sidebar history is a floating modal with a backdrop");
   assert(await js(() => document.querySelectorAll(".history-tabs .history-tab").length === 3 &&
     Boolean(document.querySelector('.history-search input[aria-label="搜索历史记录"]')) &&
     Boolean(document.querySelector(".history-live")) &&
     Boolean(document.querySelector(".history-empty"))), "history shows mode filters, title search and an empty state");
   await until("history drawer takes focus", () => focused(".history-head button"));
+  await focus(".history-body");
+  await keyOn(".history-body", "Tab");
+  assert(await focused(".history-head button"), "Tab wraps the last history control to the first");
   await key("Escape");
-  await until("history drawer returns focus", () => focused(history));
+  await until("history drawer returns focus before its exit finishes", async () => await focused(history) &&
+    await js(() => !document.querySelector(".agent-panel").inert));
+  await click(history);
+  await until("history can reopen during its exit transition", () => js(() => Boolean(document.querySelector(".history-overlay:not(.closing)"))));
+  await until("reopened history recovers its initial focus", () => focused(".history-head button"));
+  await click(".history-backdrop");
+  await until("backdrop click dismisses history and returns focus", () => focused(history));
+  await until("history exit copy unmounts", () => js(() => !document.querySelector(".history")));
 
   await focus(".omnibox input");
   const active = await js(async () => (await window.oab.tabs.list()).find((tab) => tab.active).id);
@@ -824,6 +837,24 @@ async function verifyShellUi(window, js) {
   await focus(".panel-resizer");
   await key("Home");
   await until("keyboard resize to 280", () => js(() => document.querySelector(".panel-resizer").getAttribute("aria-valuenow") === "280"));
+  const panelGrip = await js(() => {
+    const grip = document.querySelector(".panel-resizer").getBoundingClientRect();
+    const sidebar = document.querySelector(".sidebar").getBoundingClientRect();
+    return { x: grip.left + grip.width / 2, y: grip.top + 200, width: grip.width, inside: grip.left === sidebar.left };
+  });
+  assert(panelGrip.width === 12 && panelGrip.inside, "the panel has a 12px grip inside the sidebar edge");
+  window.webContents.debugger.attach("1.3");
+  try {
+    await window.webContents.debugger.sendCommand("Input.dispatchMouseEvent", { type: "mousePressed", x: panelGrip.x, y: panelGrip.y, button: "left", buttons: 1, clickCount: 1 });
+    await until("panel drag state appears on press", () => js(() => document.querySelector(".panel-resizer").classList.contains("dragging") &&
+      document.body.classList.contains("panel-dragging")));
+    await window.webContents.debugger.sendCommand("Input.dispatchMouseEvent", { type: "mouseMoved", x: panelGrip.x - 64, y: panelGrip.y, button: "left", buttons: 1 });
+    await until("panel and native page follow the same drag frame", async () => await js(() => document.querySelector(".panel-resizer").getAttribute("aria-valuenow") === "344") &&
+      page.getBounds().x + page.getBounds().width === Math.round(panelGrip.x - 6 - 64));
+    await window.webContents.debugger.sendCommand("Input.dispatchMouseEvent", { type: "mouseReleased", x: panelGrip.x - 64, y: panelGrip.y, button: "left", buttons: 0, clickCount: 1 });
+    await until("panel drag state clears on release", () => js(() => !document.querySelector(".panel-resizer").classList.contains("dragging") &&
+      !document.body.classList.contains("panel-dragging")));
+  } finally { window.webContents.debugger.detach(); }
   await click(".downloads-indicator");
   await until("download surface", async () => !page.getVisible() && await focused('button[aria-label="Close downloads"]'));
   await key("Escape");
@@ -845,6 +876,26 @@ async function verifyShellUi(window, js) {
   } finally { window.webContents.debugger.detach(); }
   console.log("PASS: omnibox site button and native popup stacking, shell focus, keyboard tab switch and resize, light/dark, both tab layouts, bookmarks bar, sidebar 280/360/560, native view alignment and visibility, downloads, Find IME guard, reduced motion and Agent Markdown/tool detail scrolling");
   await verifyFullScreenLights(window, js);
+  await verifyStreamingReply(window, js);
+}
+
+// Streamed replies: deltas grow one agent row in place and the final `message` settles it.
+async function verifyStreamingReply(window, js) {
+  // A fresh blank tab guarantees the full-page panel (and its event subscription) is mounted.
+  await js(() => window.oab.tabs.create());
+  await until("streaming test tab ready", () => js(() => Boolean(document.querySelector(".agent-panel.new-tab.empty"))));
+  const agentEvent = (event) => window.webContents.send("agent:event", event);
+  const reply = () => js(() => {
+    const rows = [...document.querySelectorAll(".entry.agent")];
+    return { count: rows.length, streaming: rows.filter((row) => row.classList.contains("streaming")).length, text: rows.at(-1)?.querySelector(".md")?.textContent.trim() };
+  });
+  agentEvent({ kind: "text_delta", delta: "你好" });
+  await until("first delta opens a streaming row", async () => JSON.stringify(await reply()) === JSON.stringify({ count: 1, streaming: 1, text: "你好" }));
+  agentEvent({ kind: "text_delta", delta: "，世界" });
+  await until("next delta appends to the same row", async () => JSON.stringify(await reply()) === JSON.stringify({ count: 1, streaming: 1, text: "你好，世界" }));
+  agentEvent({ kind: "message", text: "你好，世界" });
+  await until("the final message settles the row", async () => JSON.stringify(await reply()) === JSON.stringify({ count: 1, streaming: 0, text: "你好，世界" }));
+  console.log("PASS: streamed reply text grows one agent row in place and settles on the final message");
 }
 
 // Native macOS fullscreen hides the system traffic lights; the strip draws stand-ins and the title

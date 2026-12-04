@@ -1,4 +1,4 @@
-import { forwardRef, useEffect, useEffectEvent, useImperativeHandle, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { forwardRef, useCallback, useEffect, useEffectEvent, useImperativeHandle, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import type { AgentEvent, AgentMode, AgentState, ConversationDetail, TabSummary } from "../../shared/ipc";
 import { copyText, Markdown } from "./Markdown";
 import productLogo from "./assets/product-logo.png";
@@ -20,6 +20,8 @@ interface Entry {
   durationMs?: number;
   /** Tool rows: start timestamp for the live elapsed timer while running. */
   startedAt?: number;
+  /** Agent rows: text is still streaming in; the caret shows and the final `message` replaces it. */
+  streaming?: boolean;
 }
 
 export interface AgentPanelHandle {
@@ -32,6 +34,7 @@ export interface AgentPanelHandle {
 const MODE_LABEL: Record<AgentMode, string> = { chat: "对话", local: "本机" };
 const SEARCH_MODIFIER = navigator.platform.startsWith("Mac") ? "Meta" : "Control";
 const SEARCH_SUGGEST_DELAY_MS = 250;
+const MODE_MENU_EXIT_MS = 120;
 
 const ICON_PATH = {
   new: "M4 5h16v14H4zM12 8v8M8 12h8",
@@ -146,6 +149,7 @@ function entriesFor(event: AgentEvent, key: { current: number }, task: TaskCount
       return [{ key: ++key.current, kind: "result", text: outcomeLine("done", task) }];
     case "cancelled":
       return [{ key: ++key.current, kind: "result", text: outcomeLine("cancelled", task) }];
+    case "text_delta":
     case "usage":
     case "session":
       return [];
@@ -249,9 +253,12 @@ export const AgentPanel = forwardRef<
   const [groupOverrides, setGroupOverrides] = useState<ReadonlyMap<number, boolean>>(new Map());
   const [atBottom, setAtBottom] = useState(true);
   const [modeOpen, setModeOpen] = useState(false);
+  const [modeClosing, setModeClosing] = useState(false);
   const [copiedKey, setCopiedKey] = useState<number | null>(null);
   const key = useRef(0);
   const pendingStarts = useRef(new Map<string, number>());
+  // Key of the agent row that streamed text is accumulating into, or null before the first delta.
+  const streamingKey = useRef<number | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const atBottomRef = useRef(true);
   const task = useRef<TaskCounters>({ startedAt: 0, tools: 0, files: 0 });
@@ -264,6 +271,7 @@ export const AgentPanel = forwardRef<
   const modeSwitchRef = useRef<HTMLDivElement>(null);
   const modeTriggerRef = useRef<HTMLButtonElement>(null);
   const modeMenuRef = useRef<HTMLDivElement>(null);
+  const modeExitTimer = useRef<number | null>(null);
   const searchPosition = useRef({ top: 0, atBottom: true });
   const restoreSearchPosition = useRef(false);
   const wasSearchOpen = useRef(false);
@@ -325,7 +333,14 @@ export const AgentPanel = forwardRef<
       if (next !== "running") {
         stopLock.current = false;
         setStopPending(false);
-      } else setStatus("");
+      } else {
+        setStatus("");
+        // An externally started task closes the mode menu without reopening it when the task ends.
+        setModeOpen(false);
+        setModeClosing(false);
+        if (modeExitTimer.current !== null) window.clearTimeout(modeExitTimer.current);
+        modeExitTimer.current = null;
+      }
     });
     const offMode = window.oab.agent.onMode((next) => {
       modeReceived = true;
@@ -352,7 +367,32 @@ export const AgentPanel = forwardRef<
         stopLock.current = false;
         setStopPending(false);
         pendingStarts.current.clear();
-        setEntries((current) => current.map((entry) => entry.running ? { ...entry, running: false, incomplete: true, text: `${entry.text} · 未收到完成结果` } : entry));
+        streamingKey.current = null;
+        setEntries((current) => current.map((entry) => {
+          if (entry.running) return { ...entry, running: false, incomplete: true, text: `${entry.text} · 未收到完成结果` };
+          return entry.streaming ? { ...entry, streaming: false } : entry;
+        }));
+      }
+      if (event.kind === "text_delta") {
+        // First delta opens an agent row; later ones append to it, so the reply grows in place.
+        const openKey = streamingKey.current;
+        if (openKey === null) {
+          const entry: Entry = { key: ++key.current, kind: "agent", text: event.delta, streaming: true };
+          streamingKey.current = entry.key;
+          setEntries((current) => [...current, entry]);
+        } else {
+          setEntries((current) => current.map((entry) => entry.key === openKey ? { ...entry, text: entry.text + event.delta } : entry));
+        }
+        return;
+      }
+      if (event.kind === "message") {
+        // The finished text supersedes what streamed in; without a streamed row it is a plain append.
+        const openKey = streamingKey.current;
+        streamingKey.current = null;
+        if (openKey !== null) {
+          setEntries((current) => current.map((entry) => entry.key === openKey ? { ...entry, text: event.text.trim(), streaming: false } : entry));
+          return;
+        }
       }
       if (event.kind === "usage") {
         setUsage((current) => ({ input: current.input + event.input, output: current.output + event.output }));
@@ -478,25 +518,43 @@ export const AgentPanel = forwardRef<
     };
   }, [suggests, tabId, draft]);
 
+  const closeModeMenu = useCallback((restoreFocus = false) => {
+    setModeOpen(false);
+    if (modeExitTimer.current !== null) window.clearTimeout(modeExitTimer.current);
+    modeExitTimer.current = null;
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) setModeClosing(false);
+    else {
+      setModeClosing(true);
+      modeExitTimer.current = window.setTimeout(() => {
+        modeExitTimer.current = null;
+        setModeClosing(false);
+      }, MODE_MENU_EXIT_MS);
+    }
+    if (restoreFocus) modeTriggerRef.current?.focus({ preventScroll: true });
+  }, []);
+
+  useEffect(() => () => {
+    if (modeExitTimer.current !== null) window.clearTimeout(modeExitTimer.current);
+  }, []);
+
   useEffect(() => {
     if (!modeOpen || busy) return;
     const frame = requestAnimationFrame(() => modeMenuRef.current?.querySelector<HTMLButtonElement>('[aria-checked="true"]')?.focus());
     const outside = (event: PointerEvent) => {
-      if (!modeSwitchRef.current?.contains(event.target as Node)) setModeOpen(false);
+      if (!modeSwitchRef.current?.contains(event.target as Node)) closeModeMenu();
     };
     document.addEventListener("pointerdown", outside);
     return () => {
       cancelAnimationFrame(frame);
       document.removeEventListener("pointerdown", outside);
     };
-  }, [modeOpen, busy]);
+  }, [modeOpen, busy, closeModeMenu]);
 
   const modeKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (event.key === "Escape") {
+    if (event.key === "Escape" && modeOpen) {
       event.preventDefault();
       event.stopPropagation();
-      setModeOpen(false);
-      modeTriggerRef.current?.focus();
+      closeModeMenu(true);
       return;
     }
     if (!modeOpen || !["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
@@ -522,8 +580,7 @@ export const AgentPanel = forwardRef<
   };
 
   const chooseMode = (next: AgentMode) => {
-    setModeOpen(false);
-    modeTriggerRef.current?.focus();
+    closeModeMenu(true);
     void switchMode(next);
   };
 
@@ -536,6 +593,7 @@ export const AgentPanel = forwardRef<
       await window.oab.agent.reset();
       if (!mounted.current) return;
       setEntries([]);
+      streamingKey.current = null;
       if (fromNewTab || variant === "newTab") setInput((draft) => draft === input ? "" : draft);
       setUsage({ input: 0, output: 0 });
       setExpanded(new Set());
@@ -702,7 +760,7 @@ export const AgentPanel = forwardRef<
       case "user":
       case "agent":
         return (
-          <div key={entry.key} className={`entry ${entry.kind} ${entry.error ? "error" : ""}`}>
+          <div key={entry.key} className={`entry ${entry.kind} ${entry.error ? "error" : ""} ${entry.streaming ? "streaming" : ""}`} aria-busy={entry.streaming || undefined}>
             <Markdown text={entry.text} />
             {entry.kind === "agent" && !entry.error ? (
               <div className="message-footer">
@@ -941,14 +999,29 @@ export const AgentPanel = forwardRef<
                 data-mode={mode}
                 disabled={busy}
                 title={running ? "任务运行中不能切换模式" : "模式在下发任务时生效"}
-                onClick={() => setModeOpen((open) => !open)}
+                onClick={() => {
+                  if (modeOpen) closeModeMenu();
+                  else {
+                    if (modeExitTimer.current !== null) window.clearTimeout(modeExitTimer.current);
+                    modeExitTimer.current = null;
+                    setModeClosing(false);
+                    setModeOpen(true);
+                  }
+                }}
               >
                 <PanelIcon name={mode} />
                 <span>{MODE_LABEL[mode]}</span>
                 <PanelIcon name="down" />
               </button>
-              {modeOpen && !busy ? (
-                <div className="mode-menu" role="menu" aria-label="选择权限模式" ref={modeMenuRef}>
+              {(modeOpen && !busy) || modeClosing ? (
+                <div
+                  className={`mode-menu ${modeOpen && !busy ? "" : "closing"}`}
+                  role="menu"
+                  aria-label="选择权限模式"
+                  aria-hidden={!modeOpen || busy || undefined}
+                  inert={!modeOpen || busy}
+                  ref={modeMenuRef}
+                >
                   {(["chat", "local"] as const).map((value) => (
                     <button type="button" role="menuitemradio" aria-checked={mode === value} className="mode-option" key={value} onClick={() => chooseMode(value)}>
                       <PanelIcon name={value} />

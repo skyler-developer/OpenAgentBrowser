@@ -121,7 +121,8 @@ export class AgentProcess {
     if (msg.type === "tabs.request") this.pushTabs();
     else if (msg.type === "event" && msg.event) {
       this.options.onEvent(this.taskId, msg.event);
-      if (this.taskId) this.options.tasks.append(this.taskId, msg.event);
+      // Streamed text is transient: the final `message` event is what the history replays.
+      if (this.taskId && msg.event.kind !== "text_delta") this.options.tasks.append(this.taskId, msg.event);
       const event = msg.event;
       if (event.kind === "session" && this.taskId) this.options.tasks.attachSession(this.taskId, event.sessionFile);
       if (event.kind === "done" || event.kind === "cancelled" || event.kind === "error") {

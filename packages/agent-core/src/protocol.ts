@@ -76,6 +76,8 @@ export type HostToAgent = AgentInit | AgentSettingsUpdate | AgentTabsUpdate | Ag
 export type AgentEvent =
   | { kind: "tool"; phase: "start" | "end"; callId: string; tool: string; input?: string; /** Tool result summary, end events only (A3 detail). */ output?: string; isError?: boolean; durationMs?: number }
   | { kind: "message"; text: string }
+  /** Assistant reply text as it streams; transient (never persisted) and superseded by the final `message`. */
+  | { kind: "text_delta"; delta: string }
   /** A terminal action was withheld: the user must finish it themselves before asking the agent to continue. */
   | { kind: "handoff"; callId: string; category: TerminalCategory; reason: string }
   /** A site in the user's blocklist was refused. */

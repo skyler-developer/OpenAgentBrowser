@@ -111,6 +111,21 @@ async function run(port: PortLike, debuggingPort: number, initialSettings: Agent
       sessionManager,
     });
     const sessionFile = sessionManager.getSessionFile() ?? "";
+    // Text deltas are forwarded in ~30 Hz batches: one MessagePort message and one re-render per token
+    // would be wasteful, and the final `message` event still carries the authoritative text.
+    let deltaBuffer = "";
+    let deltaTimer: NodeJS.Timeout | null = null;
+    const flushDeltas = () => {
+      if (deltaTimer) clearTimeout(deltaTimer);
+      deltaTimer = null;
+      if (!deltaBuffer) return;
+      event({ kind: "text_delta", delta: deltaBuffer });
+      deltaBuffer = "";
+    };
+    const queueDelta = (delta: string) => {
+      deltaBuffer += delta;
+      if (!deltaTimer) deltaTimer = setTimeout(flushDeltas, 33);
+    };
     session.subscribe((e) => {
       if (e.type === "tool_execution_start" && e.toolCallId && e.toolName) {
         sessionStarts.set(e.toolCallId, Date.now());
@@ -125,7 +140,10 @@ async function run(port: PortLike, debuggingPort: number, initialSettings: Agent
         if (e.toolName === "write" && !e.isError && typeof writeArgs?.path === "string") {
           event({ kind: "file", path: resolve(settings.workspaceDir, writeArgs.path) });
         }
+      } else if (e.type === "message_update" && (e as { assistantMessageEvent?: { type: string; delta?: string } }).assistantMessageEvent?.type === "text_delta") {
+        queueDelta((e as { assistantMessageEvent: { delta: string } }).assistantMessageEvent.delta);
       } else if (e.type === "message_end" && e.message?.role === "assistant") {
+        flushDeltas();
         const text = (e.message.content as { type: string; text?: string }[] | undefined)
           ?.filter((c) => c.type === "text")
           .map((c) => c.text ?? "")
@@ -142,6 +160,7 @@ async function run(port: PortLike, debuggingPort: number, initialSettings: Agent
     conversations.set(mode, entry);
     return entry;
   }
+
 
   /** Settings changed: drop open conversations so the next prompt uses the new provider, key and blocklist. */
   function applySettings(next: AgentSettings): void {

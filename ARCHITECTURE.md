@@ -108,7 +108,9 @@ band) and `--panel-top` (sidebar top: vertical layout keeps it beside the bookma
 
 The Agent panel follows Tabbit 1.23.15's measured interaction and visual structure (ADR 0012): four
 header actions, a local conversation stream with lightweight execution-step disclosure, page context,
-a rounded composer and an upward mode menu. The mode menu supports arrow/Home/End keys, Escape focus
+a rounded composer and an upward mode menu. Assistant text streams: the agent forwards `text_delta`
+events in ~30 Hz batches (never persisted), the panel grows one agent row in place with a caret, and
+the final `message` event settles the row. The mode menu supports arrow/Home/End keys, Escape focus
 restoration and outside-click dismissal. 新对话 stays available in every header state, including the
 empty new tab. The history drawer uses the same structure: back to the conversation, an 全部/对话/本机
 scope filter, title search, and date-grouped rows (今天/昨天/近 7 天/更早) carrying a status dot and a

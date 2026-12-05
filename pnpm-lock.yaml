@@ -182,6 +182,7 @@ settings:
   excludeLinksFromLockfile: false
 
 patchedDependencies:
+  electron-chrome-extensions@4.10.0: 5303c25165680d40c72c7ab8e8285d60080fe00b47f00fbbcb2e677f913527c8
   electron-chrome-web-store@0.13.0: 1b424b085cba216af2e3fab38456ccce4f4f7d1f64708c5c08e61f476222a8fd
 
 importers:
@@ -223,7 +224,7 @@ importers:
         version: link:../../packages/plugin-vertical-tabs
       electron-chrome-extensions:
         specifier: 4.10.0
-        version: 4.10.0(supports-color@7.2.0)
+        version: 4.10.0(patch_hash=5303c25165680d40c72c7ab8e8285d60080fe00b47f00fbbcb2e677f913527c8)(supports-color@7.2.0)
       electron-chrome-web-store:
         specifier: 0.13.0
         version: 0.13.0(patch_hash=1b424b085cba216af2e3fab38456ccce4f4f7d1f64708c5c08e61f476222a8fd)(supports-color@7.2.0)
@@ -4792,7 +4793,7 @@ snapshots:
       - electron-builder-squirrel-windows
       - supports-color
 
-  electron-chrome-extensions@4.10.0(supports-color@7.2.0):
+  electron-chrome-extensions@4.10.0(patch_hash=5303c25165680d40c72c7ab8e8285d60080fe00b47f00fbbcb2e677f913527c8)(supports-color@7.2.0):
     dependencies:
       debug: 4.4.3(supports-color@7.2.0)
     transitivePeerDependencies:

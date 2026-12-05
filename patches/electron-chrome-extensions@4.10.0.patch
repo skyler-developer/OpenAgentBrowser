@@ -1,0 +1,86 @@
+diff --git a/dist/cjs/index.js b/dist/cjs/index.js
+index a91ca8fd07194abb081e9bb35fad0060fefddf91..7b3aef36b9eb6ac372934c56361ce07789963d3a 100644
+--- a/dist/cjs/index.js
++++ b/dist/cjs/index.js
+@@ -215,6 +215,22 @@ var _PopupView = class _PopupView extends import_node_events.EventEmitter {
+     this.hidden = false;
+     this.browserWindow?.show();
+   }
++  // Some environments never emit preferred-size-changed (observed with Chromium's remote-debugging
++  // endpoint active and an agent auto-attached to targets), which leaves the popup hidden forever.
++  // Fall back to measuring the document directly after a short delay.
++  async showWithMeasuredSize() {
++    if (this.destroyed || !this.hidden || !this.browserWindow || this.browserWindow.isDestroyed()) return;
++    try {
++      const rect = await this.browserWindow.webContents.executeJavaScript(
++        "(() => { const el = document.documentElement; const body = document.body; return { width: Math.max(el.scrollWidth, body ? body.scrollWidth : 0), height: Math.max(el.scrollHeight, body ? body.scrollHeight : 0) }; })()"
++      );
++      // preferred-size-changed may have arrived while the measurement was pending.
++      if (this.destroyed || !this.hidden || !this.browserWindow || this.browserWindow.isDestroyed()) return;
++      this.setSize({ width: rect?.width || 0, height: rect?.height || 0 });
++    } catch { /* keep the minimum bounds */ }
++    this.updatePosition();
++    this.show();
++  }
+   async load(url) {
+     const win = this.browserWindow;
+     try {
+@@ -225,6 +241,7 @@ var _PopupView = class _PopupView extends import_node_events.EventEmitter {
+     if (this.destroyed) return;
+     if (this.usingPreferredSize) {
+       this.setSize({ width: _PopupView.BOUNDS.minWidth, height: _PopupView.BOUNDS.minHeight });
++      setTimeout(() => this.showWithMeasuredSize(), _PopupView.MEASURE_FALLBACK_DELAY_MS);
+     } else {
+       this.setSize({ width: _PopupView.BOUNDS.maxWidth, height: _PopupView.BOUNDS.maxHeight });
+       await new Promise((resolve) => setTimeout(resolve, 100));
+@@ -295,6 +312,7 @@ var _PopupView = class _PopupView extends import_node_events.EventEmitter {
+   }
+ };
+ _PopupView.POSITION_PADDING = 5;
++_PopupView.MEASURE_FALLBACK_DELAY_MS = 250;
+ _PopupView.BOUNDS = {
+   minWidth: 25,
+   minHeight: 25,
+diff --git a/dist/esm/index.mjs b/dist/esm/index.mjs
+index 43929222572e4d6875cc192aca0750da79d8ff14..369ba0220151f9cd79e0a22bd672c4e0ed4bd2d6 100644
+--- a/dist/esm/index.mjs
++++ b/dist/esm/index.mjs
+@@ -178,6 +178,22 @@ var _PopupView = class _PopupView extends EventEmitter {
+     this.hidden = false;
+     this.browserWindow?.show();
+   }
++  // Some environments never emit preferred-size-changed (observed with Chromium's remote-debugging
++  // endpoint active and an agent auto-attached to targets), which leaves the popup hidden forever.
++  // Fall back to measuring the document directly after a short delay.
++  async showWithMeasuredSize() {
++    if (this.destroyed || !this.hidden || !this.browserWindow || this.browserWindow.isDestroyed()) return;
++    try {
++      const rect = await this.browserWindow.webContents.executeJavaScript(
++        "(() => { const el = document.documentElement; const body = document.body; return { width: Math.max(el.scrollWidth, body ? body.scrollWidth : 0), height: Math.max(el.scrollHeight, body ? body.scrollHeight : 0) }; })()"
++      );
++      // preferred-size-changed may have arrived while the measurement was pending.
++      if (this.destroyed || !this.hidden || !this.browserWindow || this.browserWindow.isDestroyed()) return;
++      this.setSize({ width: rect?.width || 0, height: rect?.height || 0 });
++    } catch { /* keep the minimum bounds */ }
++    this.updatePosition();
++    this.show();
++  }
+   async load(url) {
+     const win = this.browserWindow;
+     try {
+@@ -188,6 +204,7 @@ var _PopupView = class _PopupView extends EventEmitter {
+     if (this.destroyed) return;
+     if (this.usingPreferredSize) {
+       this.setSize({ width: _PopupView.BOUNDS.minWidth, height: _PopupView.BOUNDS.minHeight });
++      setTimeout(() => this.showWithMeasuredSize(), _PopupView.MEASURE_FALLBACK_DELAY_MS);
+     } else {
+       this.setSize({ width: _PopupView.BOUNDS.maxWidth, height: _PopupView.BOUNDS.maxHeight });
+       await new Promise((resolve) => setTimeout(resolve, 100));
+@@ -258,6 +275,7 @@ var _PopupView = class _PopupView extends EventEmitter {
+   }
+ };
+ _PopupView.POSITION_PADDING = 5;
++_PopupView.MEASURE_FALLBACK_DELAY_MS = 250;
+ _PopupView.BOUNDS = {
+   minWidth: 25,
+   minHeight: 25,

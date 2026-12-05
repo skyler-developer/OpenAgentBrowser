@@ -14,7 +14,11 @@ export interface ProductTab {
 /** Capabilities injected by the host into trusted product UI providers. */
 export interface ProductTabs {
   readonly items: readonly ProductTab[];
-  create(): Promise<ProductTab>;
+  /** Opens a new tab; with an address (a link dropped on the strip) it opens after the active tab. */
+  create(url?: string): Promise<ProductTab>;
+  /** A drag of tab `id` ended at this screen point. Off every window the tab gets its own window
+   * there; on another window it joins that window. */
+  dragEnd(id: string, screenX: number, screenY: number): Promise<void>;
   activate(id: string): Promise<void>;
   close(id: string): Promise<void>;
   move(id: string, toIndex: number): Promise<void>;
@@ -24,6 +28,23 @@ export interface ProductTabs {
   /** Shows a bounded native menu in window coordinates and returns the chosen item id. */
   openMenu(request: ProductMenuRequest): Promise<string | null>;
 }
+
+/** The address a drag carries, as from a link dragged out of a page, or null when it carries none.
+ * While the pointer is only over the strip the data is still hidden: an empty string then means
+ * "an address, readable once dropped". */
+export function draggedAddress(data: DataTransfer): string | null {
+  // A tab dragged from another window's strip carries its id, not an address to open.
+  if (data.types.includes(TAB_DRAG_TYPE)) return null;
+  if (!data.types.includes("text/uri-list") && !data.types.includes("text/plain")) return null;
+  const text = (data.getData("text/uri-list") || data.getData("text/plain")).split("\r\n").join("\n").split("\n")[0]?.trim();
+  return text || "";
+}
+
+/** The clipboard type a tab strip drag carries: the dragged tab's id. */
+export const TAB_DRAG_TYPE = "application/x-oab-tab";
+
+/** A tab drag becomes a move to another window only once the pointer has clearly left where it began. */
+export const TAB_TEAR_OFF_DISTANCE = 24;
 
 export interface ProductMenuRequest {
   readonly x: number;

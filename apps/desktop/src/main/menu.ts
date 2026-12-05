@@ -24,6 +24,8 @@ export interface MenuActions {
   onReload: () => void;
   onHardReload: () => void;
   onStop: () => void;
+  onNextTab: () => void;
+  onPreviousTab: () => void;
   onDevTools: () => void;
   onBack: () => void;
   onForward: () => void;
@@ -121,6 +123,8 @@ export function buildAppMenu(actions: MenuActions): Menu {
         { label: "Show Vertical Tabs", type: "checkbox", checked: actions.verticalTabs, click: actions.onToggleVerticalTabs },
         { label: "Collapse Tab Rail", accelerator: "CmdOrCtrl+Shift+L", enabled: actions.verticalTabs, click: actions.onToggleRail },
         { label: "Toggle Agent Panel", accelerator: "CmdOrCtrl+\\", click: actions.onTogglePanel },
+        { label: "Show Next Tab", accelerator: "Alt+CmdOrCtrl+Right", click: actions.onNextTab },
+        { label: "Show Previous Tab", accelerator: "Alt+CmdOrCtrl+Left", click: actions.onPreviousTab },
         { type: "separator" },
         { label: "Always Show Full URLs", type: "checkbox", checked: actions.showFullUrls, click: actions.onToggleShowFullUrls },
         { type: "separator" },
@@ -132,6 +136,8 @@ export function buildAppMenu(actions: MenuActions): Menu {
       submenu: [
         { label: "Back", accelerator: "CmdOrCtrl+[", click: actions.onBack },
         { label: "Forward", accelerator: "CmdOrCtrl+]", click: actions.onForward },
+        { label: "Back", accelerator: "CmdOrCtrl+Left", visible: false, click: actions.onBack },
+        { label: "Forward", accelerator: "CmdOrCtrl+Right", visible: false, click: actions.onForward },
         { type: "separator" },
         { label: "Reopen Closed Tab", accelerator: "CmdOrCtrl+Shift+T", click: actions.onReopenTab },
         { type: "separator" },

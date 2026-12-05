@@ -6,7 +6,7 @@ const { readFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { promisify } = require("node:util");
-const { app, BrowserWindow, ipcMain, Menu, nativeTheme, session } = require("electron");
+const { app, BrowserWindow, clipboard, ipcMain, Menu, nativeTheme, screen, session } = require("electron");
 
 async function until(label, predicate) {
   const end = Date.now() + 5000;
@@ -75,6 +75,8 @@ async function main() {
     await verifyThemeRestart(settingsFile);
     await verifyNewTabWindow(window, js);
     await verifyPagePopups(window, js);
+    await verifyServerAsks(window, js);
+    await verifyTabInteractions(window, js);
     await verifyLastTabClosesWindow(window, js);
   } finally {
     nativeTheme.themeSource = sourceTheme;
@@ -784,6 +786,276 @@ async function verifyPagePopups(window, js) {
     await js((id) => window.oab.tabs.closeOthers(id), remaining[0].id);
     const views = window.contentView.children.filter((view) => view.webContents && view.webContents !== window.webContents);
     await Promise.all(views.map((view) => view.webContents.loadFile(join(__dirname, "pages", "tab-a.html"))));
+  }
+}
+
+// A server's login, a page's mailto: link, a trackpad swipe and a certificate error must all end the way
+// Chrome ends them: a login form, the system handler after a confirmation, history navigation, and a choice.
+async function verifyServerAsks(window, js) {
+  const shown = [];
+  const opened = [];
+  const answer = { choice: 1 };
+  const electron = require("electron");
+  const realBox = electron.dialog.showMessageBoxSync;
+  const realOpen = electron.shell.openExternal;
+  electron.dialog.showMessageBoxSync = (options) => { shown.push(options); return answer.choice; };
+  electron.shell.openExternal = async (url) => { opened.push(url); };
+  const protocol = session.fromPartition("persist:oab-main").protocol;
+  protocol.handle("https", (request) => new Response(
+    `<!doctype html><meta charset=utf-8><title>${new URL(request.url).pathname.slice(1)}</title><a id="mail" href="mailto:someone@example.com">mail</a>`,
+    { headers: { "Content-Type": "text/html" } }));
+  const cancellable = () => ({ defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } });
+  try {
+    const openerTab = await js(() => window.oab.tabs.create("https://asks.example/first"));
+    const view = window.contentView.children.find((child) => child.webContents?.id === openerTab.webContentsId);
+    const wc = view.webContents;
+    const waitFor = (url) => until(`${url} loaded`, () => wc.executeJavaScript("document.title === '" + url + "'"));
+    await waitFor("first");
+
+    // HTTP login: the strip form answers the server, and Escape cancels the request.
+    let credentials;
+    wc.emit("login", cancellable(), {}, { isProxy: false, scheme: "basic", host: "intranet.example", port: 443, realm: "Admin" }, (username, password) => { credentials = [username, password]; });
+    const form = () => js(() => {
+      const form = [...document.querySelectorAll("form.permission-pop")].at(-1);
+      return form ? { title: form.querySelector("strong").textContent, message: form.querySelector("p").textContent, username: form.querySelector("input").value } : null;
+    });
+    await until("the login form names the realm and server", async () => {
+      const state = await form();
+      return state?.title === "登录到“Admin”" && state.message === "intranet.example:443 要求输入用户名和密码。";
+    });
+    await js(() => {
+      const form = [...document.querySelectorAll("form.permission-pop")].at(-1);
+      const [username, password] = form.querySelectorAll("input");
+      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+      set.call(username, "alice"); username.dispatchEvent(new Event("input", { bubbles: true }));
+      set.call(password, "s3cret"); password.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await until("the login form takes the input", async () => (await form())?.username === "alice");
+    await js(() => [...document.querySelectorAll("form.permission-pop")].at(-1).querySelector("button[type=submit]").click());
+    await until("Login hands the credentials to the server", () => JSON.stringify(credentials) === JSON.stringify(["alice", "s3cret"]));
+    await until("the login form closes after submitting", async () => !(await form()));
+    credentials = undefined;
+    wc.emit("login", cancellable(), {}, { isProxy: false, scheme: "basic", host: "intranet.example", port: 443, realm: "Admin" }, (username, password) => { credentials = [username, password]; });
+    await until("the login form reopens", async () => Boolean(await form()));
+    await js(() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
+    await until("Escape cancels the login", () => credentials !== undefined);
+    assert.deepEqual(credentials, [undefined, undefined], "a cancelled login sends no credentials");
+    console.log("PASS: HTTP authentication shows a login form and submits or cancels it");
+
+    // External protocol: a page's mailto: link asks first, then goes to the system; nothing navigates.
+    shown.length = 0;
+    opened.length = 0;
+    answer.choice = 0;
+    await wc.executeJavaScript("document.getElementById('mail').click()");
+    await until("Declining leaves the page alone", () => shown.length === 1);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    assert.equal(opened.length, 0, "nothing opens when the user cancels");
+    assert.equal(wc.getURL(), "https://asks.example/first", "the page stays where it was");
+    assert.deepEqual(shown[0].buttons, ["取消", "打开"]);
+    answer.choice = 1;
+    const tabsBefore = (await js(() => window.oab.tabs.list())).length;
+    await wc.executeJavaScript("document.getElementById('mail').click(); void window.open('tel:+8610')");
+    await until("Confirming opens the system handler", () => opened.length === 2);
+    assert.deepEqual(opened, ["mailto:someone@example.com", "tel:+8610"]);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    assert.equal(wc.getURL(), "https://asks.example/first", "a mailto: link does not navigate");
+    assert.equal((await js(() => window.oab.tabs.list())).length, tabsBefore, "window.open('tel:') does not leave a blank tab");
+    assert.equal(BrowserWindow.getAllWindows().length, 1, "no second window is created");
+    console.log("PASS: mailto: and tel: links from a page go to the system after a confirmation");
+
+    // Trackpad swipe: fingers right go back, left go forward.
+    await wc.loadURL("https://asks.example/second");
+    await waitFor("second");
+    window.emit("swipe", {}, "right");
+    await until("swiping right goes back", () => wc.getURL() === "https://asks.example/first");
+    window.emit("swipe", {}, "left");
+    await until("swiping left goes forward", () => wc.getURL() === "https://asks.example/second");
+    console.log("PASS: a swipe navigates back and forward in the active tab");
+
+    // Certificate error: the user chooses; proceeding is remembered for the host.
+    shown.length = 0;
+    answer.choice = 0;
+    let allowed;
+    app.emit("certificate-error", cancellable(), wc, "https://self-signed.example/page", "ERR_CERT_AUTHORITY_INVALID", {}, (value) => { allowed = value; });
+    assert.equal(allowed, false, "going back does not load the page");
+    answer.choice = 1;
+    app.emit("certificate-error", cancellable(), wc, "https://self-signed.example/page", "ERR_CERT_AUTHORITY_INVALID", {}, (value) => { allowed = value; });
+    assert.equal(allowed, true, "proceeding loads the page");
+    assert.equal(shown.length, 2, "each decision asks once");
+    app.emit("certificate-error", cancellable(), wc, "https://self-signed.example/other", "ERR_CERT_AUTHORITY_INVALID", {}, (value) => { allowed = value; });
+    assert.equal(allowed, true, "the same host is not asked again");
+    assert.equal(shown.length, 2, "a remembered host shows no dialog");
+    console.log("PASS: a certificate error offers to go back or proceed, and remembers the choice per host");
+
+    // Closing the tab that asked cancels its login and takes the form with it.
+    const extraTab = await js(() => window.oab.tabs.create("https://asks.example/third"));
+    const extraView = window.contentView.children.find((child) => child.webContents?.id === extraTab.webContentsId);
+    let closed;
+    extraView.webContents.emit("login", cancellable(), {}, { isProxy: false, scheme: "basic", host: "intranet.example", port: 443, realm: "Admin" }, (username, password) => { closed = [username, password]; });
+    await until("the login form opens for the new tab", async () => Boolean(await form()));
+    await js((id) => window.oab.tabs.close(id), extraTab.id);
+    await until("closing the tab cancels its login and form", async () => closed !== undefined && !(await form()));
+    console.log("PASS: closing the tab that asked for a login cancels it");
+  } finally {
+    electron.dialog.showMessageBoxSync = realBox;
+    electron.shell.openExternal = realOpen;
+    protocol.unhandle("https");
+    const remaining = await js(() => window.oab.tabs.list());
+    await js((id) => window.oab.tabs.closeOthers(id), remaining[0].id);
+    await Promise.all(window.contentView.children.filter((child) => child.webContents && child.webContents !== window.webContents)
+      .map((child) => child.webContents.loadFile(join(__dirname, "pages", "tab-a.html"))));
+  }
+}
+
+// Chrome's tab and address-bar conventions: where Enter and Cmd-T open things, what closes into what,
+// which keys stop and step, the window title, the link under the pointer, and tabs that change window
+// with their page intact.
+async function verifyTabInteractions(window, js) {
+  const protocol = session.fromPartition("persist:oab-main").protocol;
+  const requests = [];
+  protocol.handle("https", (request) => {
+    const path = new URL(request.url).pathname;
+    requests.push(path);
+    const page = "<!doctype html><meta charset=utf-8><title>" + path.slice(1) + "</title><p>page</p>";
+    // A page that answers slowly, so that Escape has a load left to stop.
+    return path === "/slow" ? new Promise((resolve) => setTimeout(() => resolve(new Response(page, { headers: { "Content-Type": "text/html" } })), 4000))
+      : new Response(page, { headers: { "Content-Type": "text/html" } });
+  });
+  const tabs = () => js(() => window.oab.tabs.list());
+  const active = async () => (await tabs()).find((tab) => tab.active);
+  const viewOf = (tab) => window.contentView.children.find((child) => child.webContents?.id === tab.webContentsId);
+  const key = async (target, keyCode, modifiers) => {
+    target.focus();
+    target.sendInputEvent({ type: "keyDown", keyCode, modifiers });
+    target.sendInputEvent({ type: "keyUp", keyCode, modifiers });
+  };
+  const openWindows = () => BrowserWindow.getAllWindows().filter((win) => !win.isDestroyed());
+  // Menu accelerators are native; the harness triggers the same menu items instead of key presses.
+  const menuItem = (...path) => {
+    let items = Menu.getApplicationMenu().items;
+    let item;
+    for (const label of path) {
+      item = items.find((entry) => entry.label === label);
+      items = item.submenu?.items ?? [];
+    }
+    item.click();
+  };
+  try {
+    // The window is titled after the active page; Cmd-T opens next to the active tab.
+    const first = await js(() => window.oab.tabs.create("https://tabs.example/first"));
+    await until("first page loaded", () => viewOf(first).webContents.executeJavaScript("document.title === 'first'"));
+    assert.equal(window.getTitle(), "first", "the window is titled after the active page");
+    const other = await js(() => window.oab.tabs.create("https://tabs.example/other"));
+    await js((id) => window.oab.tabs.activate(id), first.id);
+    assert.equal(window.getTitle(), "first", "the title follows the active tab");
+    menuItem("File", "New Tab");
+    await until("Cmd-T opens a tab after the active one", async () => {
+      const list = await tabs();
+      return list.length >= 4 && list[list.findIndex((tab) => tab.id === first.id) + 1]?.active && list[list.findIndex((tab) => tab.id === first.id) + 2]?.id === other.id;
+    });
+    await js((id) => window.oab.tabs.close(id), (await active()).id);
+    await js((id) => window.oab.tabs.activate(id), first.id);
+
+    // Escape stops a loading page; Cmd-ArrowLeft goes back once a second page has loaded.
+    await js(() => window.oab.tabs.navigate("https://tabs.example/slow"));
+    await until("slow page started loading", () => requests.includes("/slow"));
+    await key(viewOf(first).webContents, "Escape", []);
+    await until("Escape stops loading", () => !viewOf(first).webContents.isLoading());
+    await js(() => window.oab.tabs.navigate("https://tabs.example/second"));
+    await until("second page loaded", () => viewOf(first).webContents.executeJavaScript("document.title === 'second'"));
+    menuItem("History", "Back");
+    await until("Cmd-Left goes back", () => viewOf(first).webContents.getURL() === "https://tabs.example/first");
+
+    // Enter variants: a background tab next to the active one, a foreground tab, a new window.
+    const before = await tabs();
+    const opened = await js(() => window.oab.tabs.navigate("https://tabs.example/background", "new-tab"));
+    const after = await tabs();
+    assert.equal(after.length, before.length + 1, "Cmd-Enter opens one tab");
+    assert.equal(after[after.findIndex((tab) => tab.id === opened.id) - 1].id, first.id, "the new tab follows the active one");
+    assert.equal((await active()).id, first.id, "Cmd-Enter keeps the current tab in front");
+    const front = await js(() => window.oab.tabs.navigate("https://tabs.example/front", "foreground-tab"));
+    assert.equal((await active()).id, front.id, "Cmd-Shift-Enter opens in front");
+    await js((id) => window.oab.tabs.close(id), front.id);
+    await js((id) => window.oab.tabs.close(id), opened.id);
+    const windows = openWindows().length;
+    await js(() => window.oab.tabs.navigate("https://tabs.example/window", "new-window"));
+    await until("Option-Enter opens a window", () => openWindows().length === windows + 1);
+    const extra = openWindows().find((win) => win !== window);
+    await until("the new window shows the address", () => extra.contentView.children.some((child) => child.webContents?.getURL() === "https://tabs.example/window"));
+    extra.close();
+    await until("the extra window closes", () => openWindows().length === windows);
+
+    // Shift-Cmd-V reads the clipboard into the active tab.
+    clipboard.writeText("https://tabs.example/pasted");
+    await js(() => window.oab.shell.pasteAndGo());
+    await until("Paste and Go opens the clipboard's address", async () => viewOf(await active()).webContents.getURL() === "https://tabs.example/pasted");
+
+    // Cmd-Option-ArrowRight selects the neighbouring tab and stays at the end.
+    menuItem("View", "Show Next Tab");
+    await until("Show Next Tab selects the next tab", async () => (await active()).id !== first.id);
+    for (let step = 0; step < 12; step++) menuItem("View", "Show Next Tab");
+    const atEnd = await active();
+    menuItem("View", "Show Next Tab");
+    assert.equal((await active()).id, atEnd.id, "the last tab stays selected");
+
+    // Closing a tab returns to the tab that opened it; otherwise to its right-hand neighbour.
+    await js((id) => window.oab.tabs.activate(id), first.id);
+    await viewOf(first).webContents.executeJavaScript("void window.open('https://tabs.example/popup', 'p')");
+    await until("the popup becomes the active tab", async () => (await active()).url === "https://tabs.example/popup");
+    const popup = await active();
+    await js((id) => window.oab.tabs.close(id), popup.id);
+    assert.equal((await active()).id, first.id, "closing a popup returns to the tab that opened it");
+    const neighbour = await js(() => window.oab.tabs.navigate("https://tabs.example/neighbour", "foreground-tab"));
+    await js((id) => window.oab.tabs.activate(id), first.id);
+    await js((id) => window.oab.tabs.close(id), first.id);
+    assert.equal((await active()).id, neighbour.id, "closing a tab selects the one to its right");
+
+    // The link under the pointer is shown in the shell.
+    const hovered = await active();
+    viewOf(hovered).webContents.emit("update-target-url", null, "https://tabs.example/hovered");
+    await until("the hovered link is shown", () => js(() => document.querySelector(".status-bubble")?.textContent === "https://tabs.example/hovered"));
+    viewOf(hovered).webContents.emit("update-target-url", null, "");
+    await until("leaving the link clears the bubble", () => js(() => !document.querySelector(".status-bubble")));
+
+    // A tab dragged off every window gets a window of its own there, reopened at its address.
+    await until("the page to drag has an address", async () => (await active()).url === "https://tabs.example/neighbour");
+    const dragged = await active();
+    const windowsBeforeDrag = openWindows().length;
+    // A point on the display but outside every window: where a tab would be dropped to tear it off.
+    const work = screen.getPrimaryDisplay().workArea;
+    const outside = { x: work.x + 8, y: work.y + work.height - 8 };
+    await js((id, point) => window.oab.tabs.dragEnd(id, point.x, point.y), dragged.id, outside).catch((error) => console.log("DRAG-ERR", error.message));
+    await until("a tab dropped off the window gets its own", () => openWindows().length === windowsBeforeDrag + 1);
+    const torn = openWindows().find((win) => win !== window);
+    await until("the torn-off window shows the tab's address", () => torn.contentView.children.some((child) => child.webContents?.getURL() === "https://tabs.example/neighbour" && child.getVisible()));
+    await until("the new window is titled after its page", () => torn.getTitle() === "neighbour");
+    assert.equal(window.contentView.children.some((child) => child.webContents?.getURL() === "https://tabs.example/neighbour"), false, "the old window lets the tab go");
+
+    // Dropped onto another window, the tab joins it the same way.
+    const bounds = window.getBounds();
+    const tornTab = await torn.webContents.executeJavaScript("window.oab.tabs.list().then((list) => list.find((tab) => tab.active).id)");
+    await torn.webContents.executeJavaScript(`window.oab.tabs.dragEnd(${JSON.stringify(tornTab)}, ${bounds.x + 200}, ${bounds.y + 200})`).catch((error) => console.log("DRAG-ERR", error.message));
+    await until("a tab dropped on a window joins it", () => window.contentView.children.some((child) => child.webContents?.getURL() === "https://tabs.example/neighbour" && child.getVisible()));
+    await until("the window it left closes with its last tab", () => torn.isDestroyed());
+
+    // A link dropped on the tab strip opens as a tab.
+    const stripBefore = (await tabs()).length;
+    await js(() => {
+      const data = new DataTransfer();
+      data.setData("text/uri-list", "https://tabs.example/dropped");
+      const strip = document.querySelector(".tabstrip");
+      strip.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: data }));
+      strip.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: data }));
+    });
+    await until("a link dropped on the strip opens a tab", async () => (await tabs()).length === stripBefore + 1);
+    console.log("PASS: tab and address-bar interactions follow Chrome (placement, Enter variants, keys, close order, title, hover, moves, dropped links)");
+  } finally {
+    protocol.unhandle("https");
+    for (const win of openWindows()) if (win !== window) win.close();
+    const remaining = await js(() => window.oab.tabs.list());
+    await js((id) => window.oab.tabs.closeOthers(id), remaining[0].id);
+    await Promise.all(window.contentView.children.filter((child) => child.webContents && child.webContents !== window.webContents)
+      .map((child) => child.webContents.loadFile(join(__dirname, "pages", "tab-a.html"))));
   }
 }
 

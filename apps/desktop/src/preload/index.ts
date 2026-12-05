@@ -2,7 +2,7 @@
 
 import { contextBridge, ipcRenderer } from "electron";
 import { injectBrowserAction } from "electron-chrome-extensions/browser-action";
-import { IPC, type AgentApi, type AgentEvent, type AgentMode, type AgentState, type BookmarksApi, type BrowserHistoryApi, type ChromeExtensionsApi, type DownloadsApi, type HistoryApi, type OmniboxApi, type PermissionsApi, type SettingsApi, type ShellApi, type TabsApi } from "../shared/ipc";
+import { IPC, type AgentApi, type AgentEvent, type AgentMode, type AgentState, type BookmarksApi, type BrowserHistoryApi, type ChromeExtensionsApi, type DownloadsApi, type HistoryApi, type OmniboxApi, type AuthApi, type PermissionsApi, type SettingsApi, type ShellApi, type TabsApi } from "../shared/ipc";
 
 import type { PluginsApi } from "../shared/plugins";
 
@@ -24,7 +24,8 @@ const tabs: TabsApi = {
   create: (url) => ipcRenderer.invoke(IPC.TABS_CREATE, url),
   activate: (id) => ipcRenderer.invoke(IPC.TABS_ACTIVATE, id),
   close: (id) => ipcRenderer.invoke(IPC.TABS_CLOSE, id),
-  navigate: (input) => ipcRenderer.invoke(IPC.TABS_NAVIGATE, input),
+  navigate: (input, disposition) => ipcRenderer.invoke(IPC.TABS_NAVIGATE, input, disposition ?? null),
+  dragEnd: (id, x, y) => ipcRenderer.invoke(IPC.TABS_DRAG_END, id, x, y),
   back: () => ipcRenderer.invoke(IPC.TABS_BACK),
   forward: () => ipcRenderer.invoke(IPC.TABS_FORWARD),
   reload: () => ipcRenderer.invoke(IPC.TABS_RELOAD),
@@ -92,6 +93,12 @@ const permissions: PermissionsApi = {
   onRequest: (listener) => on(IPC.PERMISSION_REQUEST, listener),
 };
 
+const auth: AuthApi = {
+  respond: (id, credentials) => ipcRenderer.invoke(IPC.AUTH_RESPOND, id, credentials),
+  onRequest: (listener) => on(IPC.AUTH_REQUEST, listener),
+  onCancel: (listener) => on(IPC.AUTH_CANCEL, listener),
+};
+
 const settings: SettingsApi = {
   get: () => ipcRenderer.invoke(IPC.SETTINGS_GET),
   save: (next) => ipcRenderer.invoke(IPC.SETTINGS_SAVE, next),
@@ -115,6 +122,8 @@ const shell: ShellApi = {
   setRailCollapsed: (collapsed) => ipcRenderer.invoke(IPC.SHELL_SET_RAIL_COLLAPSED, collapsed),
   onLayoutChanged: (listener) => on(IPC.SHELL_LAYOUT_CHANGED, listener),
   onFocusAddressBar: (listener) => on(IPC.SHELL_FOCUS_ADDRESS_BAR, listener),
+  onTargetUrl: (listener) => on(IPC.SHELL_TARGET_URL, listener),
+  pasteAndGo: () => ipcRenderer.invoke(IPC.SHELL_PASTE_AND_GO),
   popupOmniboxMenu: () => ipcRenderer.invoke(IPC.SHELL_POPUP_OMNIBOX_MENU),
   newTabSearchSuggest: (tabId, draft) => ipcRenderer.invoke(IPC.SHELL_NEW_TAB_SEARCH_SUGGEST, tabId, draft),
   popupReloadMenu: () => ipcRenderer.invoke(IPC.SHELL_POPUP_RELOAD_MENU),
@@ -163,5 +172,5 @@ if (process.argv.includes("--oab-site-info")) {
   contextBridge.exposeInMainWorld("oabSiteInfo", { close: (focusAddress = false) => ipcRenderer.send(IPC.SITE_INFO_CLOSE, focusAddress) });
 } else {
   if (process.argv.includes("--oab-extension-actions")) injectBrowserAction();
-  contextBridge.exposeInMainWorld("oab", { tabs, omnibox, agent, history, browserHistory, bookmarks, downloads, permissions, settings, shell, plugins, chromeExtensions });
+  contextBridge.exposeInMainWorld("oab", { tabs, omnibox, agent, history, browserHistory, bookmarks, downloads, permissions, auth, settings, shell, plugins, chromeExtensions });
 }

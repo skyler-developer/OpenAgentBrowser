@@ -4,7 +4,7 @@
 import { dialog, WebContentsView, type Rectangle, type View, type WebContents } from "electron";
 import type { TabInfo } from "@oab/agent-core";
 import type { FindResult, NavigationError, SearchEngine, TabSummary } from "../shared/ipc";
-import { resolveInput } from "./address";
+import { externalProtocolOf, resolveInput } from "./address";
 import { describeNavigationError } from "./error-page";
 import type { NetworkLog, TabNetworkLog } from "./network-log";
 
@@ -24,6 +24,8 @@ interface Tab {
   pinned: boolean;
   /** Opened by the page itself (window.open / target=_blank), so its about:blank is page content. */
   fromPage: boolean;
+  /** The tab that opened this one; Chrome returns to it when this tab closes. */
+  openerId?: string;
 }
 
 /** A closed tab, kept so Shift-Cmd-T can reopen it. */
@@ -62,6 +64,16 @@ export interface TabManagerOptions {
   onExtensionTabActivated?: (contents: WebContents) => void;
   /** chrome_url_overrides.newtab; null keeps OAB's built-in Agent new-tab surface. */
   newTabOverride?: () => string | null;
+  /** Hands a `mailto:`, `tel:` or app link to the system; `ask` is set when a page asked, not the user. */
+  openExternal: (url: string, ask: boolean) => void;
+  /** Asks for the username and password a server requires, shown in the shell strip above the page views. */
+  requestAuth: (webContentsId: number, server: string, realm: string, answer: (credentials: string[] | null) => void) => void;
+  /** The page that asked is gone: its request is cancelled and its form closed. */
+  cancelAuth: (webContentsId: number) => void;
+  /** The link under the pointer in the active page ("" when none), for the shell's status bubble. */
+  onTargetUrl: (url: string) => void;
+  /** The window title for the active tab, or null when the window has no tab. */
+  onTitle: (title: string | null) => void;
 }
 
 /** The webContents 'context-menu' fields the shell needs to build Chrome's four menu variants. */
@@ -90,6 +102,8 @@ export class TabManager {
   /** Hosts the user muted (Chrome's Mute Site is site-wide). */
   private readonly mutedSites = new Set<string>();
   private readonly closed: ClosedTab[] = [];
+  /** True while `create` wires a tab that must open in the background; see `activate`. */
+  private openingInBackground = false;
   /** Current find query on the active tab; equal text on the next call means "next match". */
   private findText = "";
 
@@ -98,7 +112,9 @@ export class TabManager {
   async create(url: string, options?: { atIndex?: number; activate?: boolean }): Promise<TabSummary> {
     const initialUrl = url === HOME_URL ? this.options.newTabOverride?.() ?? url : url;
     const view = new WebContentsView({ webPreferences: { partition: this.options.partition } });
+    this.openingInBackground = options?.activate === false;
     const tab = this.register(view, initialUrl, options?.atIndex ?? this.order.length, false);
+    this.openingInBackground = false;
     await this.identify(tab);
     this.loadUrl(tab, initialUrl);
     if (options?.activate !== false) this.activate(tab.id);
@@ -154,6 +170,12 @@ export class TabManager {
     // Cmd+1..8 select by absolute position, Cmd+9 selects the last tab, out-of-range presses do nothing.
     view.webContents.on("before-input-event", (event, input) => {
       if (input.type !== "keyDown") return;
+      // Esc stops a loading page, as in Chrome; once loaded the page keeps the key for its own dialogs.
+      if (input.key === "Escape" && !input.meta && !input.control && !input.alt && !input.shift && tab.loading) {
+        event.preventDefault();
+        view.webContents.stop();
+        return;
+      }
       if (input.control && !input.meta && !input.alt && input.key === "Tab") {
         event.preventDefault();
         this.cycle(input.shift ? -1 : 1);
@@ -169,13 +191,18 @@ export class TabManager {
     });
     view.webContents.on("destroyed", () => {
       tab.log.close();
+      const index = this.order.indexOf(id);
       this.tabs.delete(id);
       this.order = this.order.filter((tabId) => tabId !== id);
-      if (this.activeId === id) this.activate(this.order[0] ?? null);
+      if (this.activeId === id) this.activateReplacementOf(tab, index);
       this.notify();
       if (this.order.length === 0) this.options.onEmpty();
     });
     // E1: hand the click context to the shell, which owns the native menu and the open-in-tab policy.
+    // The link under the pointer, for the shell's status bubble; empty when there is none.
+    view.webContents.on("update-target-url", (_e, url: string) => {
+      if (this.activeId === id) this.options.onTargetUrl(url);
+    });
     view.webContents.on("context-menu", (_e, params) => {
       this.options.onContextMenu(id, {
         raw: params,
@@ -219,6 +246,27 @@ export class TabManager {
     // Chrome gives what a page launches with window.open / target=_blank a tab beside the opener.
     // With no handler Electron would create an unmanaged BrowserWindow instead.
     view.webContents.setWindowOpenHandler((details) => this.openFromPage(tab, details));
+    // With no handler Chromium cancels HTTP authentication, so a Basic-auth site could not open.
+    // The id is read now: the webContents object is gone by the time the page is destroyed.
+    const webContentsId = view.webContents.id;
+    view.webContents.on("login", (event, _request, authInfo, callback) => {
+      event.preventDefault();
+      const server = authInfo.isProxy ? `代理服务器 ${authInfo.host}:${authInfo.port}` : `${authInfo.host}:${authInfo.port}`;
+      this.options.requestAuth(webContentsId, server, authInfo.realm, (credentials) => callback(credentials?.[0], credentials?.[1]));
+    });
+    view.webContents.on("destroyed", () => this.options.cancelAuth(webContentsId));
+    // A mailto:, tel: or app link opens in its application (Chrome asks first when a page asked).
+    // A file dropped on the page opens as a tab of its own instead of replacing the page, as in Chrome;
+    // links between local files stay in the tab.
+    view.webContents.on("will-navigate", (event, url) => {
+      if (externalProtocolOf(url)) {
+        event.preventDefault();
+        this.options.openExternal(url, true);
+      } else if (url.startsWith("file:") && !view.webContents.getURL().startsWith("file:")) {
+        event.preventDefault();
+        void this.create(url, { atIndex: this.order.indexOf(id) + 1 });
+      }
+    });
     this.options.onExtensionTabCreated?.(view.webContents);
     return tab;
   }
@@ -239,6 +287,11 @@ export class TabManager {
    * `deny` plus create(url) loses: window.opener, window.close() from the popup, and POST form targets.
    * Chrome opens Shift-click in a new window; it gets a foreground tab here like the other kinds. */
   private openFromPage(opener: Tab, details: Electron.HandlerDetails): Electron.WindowOpenHandlerResponse {
+    // window.open("mailto:…") has no page to show, so the application opens instead of a blank tab.
+    if (externalProtocolOf(details.url)) {
+      this.options.openExternal(details.url, true);
+      return { action: "deny" };
+    }
     if (details.disposition !== "foreground-tab" && details.disposition !== "background-tab" && details.disposition !== "new-window") {
       return { action: "deny" };
     }
@@ -251,6 +304,7 @@ export class TabManager {
         const guest = (options as { webContents: WebContents }).webContents;
         const view = new WebContentsView({ webContents: guest });
         const tab = this.register(view, details.url, this.order.indexOf(opener.id) + 1, true);
+        tab.openerId = opener.id;
         void this.identify(tab).catch(() => { /* The page closed before Chromium answered; it is already gone from the rail. */ });
         if (details.disposition === "background-tab") this.notify();
         else this.activate(tab.id);
@@ -261,6 +315,9 @@ export class TabManager {
   }
 
   activate(id: string | null): void {
+    // The extension store selects each tab it has not seen and asks the shell to show it; a tab
+    // opening in the background must stay behind.
+    if (this.openingInBackground) return;
     const changed = this.activeId !== id;
     this.activeId = id;
     const active = this.activeTab();
@@ -280,6 +337,12 @@ export class TabManager {
   }
 
   /** Cycles to the next or previous tab in the rail, wrapping around. */
+  /** Cmd-Option-Left/Right: the neighbouring tab, staying at either end as Chrome does. */
+  selectNeighbour(delta: 1 | -1): void {
+    const current = this.activeId ? this.order.indexOf(this.activeId) : -1;
+    this.activateIndex(Math.max(0, Math.min(this.order.length - 1, current + delta)));
+  }
+
   cycle(delta: 1 | -1): void {
     if (this.order.length === 0) return;
     const current = this.activeId ? this.order.indexOf(this.activeId) : -1;
@@ -301,14 +364,16 @@ export class TabManager {
     if (this.activeId) this.close(this.activeId);
   }
 
-  /** Removes a tab from this window without closing its page, for Move Tab to New Window. */
+  /** Closes the tab without keeping it for Reopen Closed Tab: the shell reopens it in another window. */
   detach(id: string): void {
-    const tab = this.tabs.get(id);
-    if (!tab) return;
-    this.tabs.delete(id);
-    this.order = this.order.filter((tabId) => tabId !== id);
-    if (this.activeId === id) this.activate(this.order[0] ?? null);
-    this.notify();
+    this.tabs.get(id)?.view.webContents.close();
+  }
+
+  /** Chrome's rule after a tab closes: the tab that opened it, if still open; else the tab that was
+   * to its right, else the one to its left. */
+  private activateReplacementOf(closed: Tab, index: number): void {
+    const opener = closed.openerId ? this.order.indexOf(closed.openerId) : -1;
+    this.activate(this.order[opener >= 0 ? opener : Math.min(index, this.order.length - 1)] ?? null);
   }
 
   indexOf(id: string): number {
@@ -400,7 +465,19 @@ export class TabManager {
     if (tab) this.loadUrl(tab, url);
   }
   private loadUrl(tab: Tab, url: string): void {
+    // An address such as mailto:someone@example.com has no page to load; the system opens it, as in Chrome.
+    if (externalProtocolOf(url)) {
+      this.options.openExternal(url, false);
+      return;
+    }
     void tab.view.webContents.loadURL(url).catch(() => { /* Navigation errors are handled by did-fail-load. */ });
+  }
+
+  /** Trackpad swipe between pages: fingers moving right go back, left go forward, as in Chrome. */
+  swipe(direction: string): void {
+    const history = this.activeTab()?.view.webContents.navigationHistory;
+    if (direction === "right") history?.goBack();
+    else if (direction === "left") history?.goForward();
   }
   back(): void {
     this.activeTab()?.view.webContents.navigationHistory.goBack();
@@ -584,7 +661,18 @@ export class TabManager {
     };
   }
 
+  /** The window title for the active tab, as Chrome shows it: the page title, else its address. */
+  activeTitle(): string | null {
+    const tab = this.activeTab();
+    if (!tab) return null;
+    const { title, url } = this.summary(tab);
+    return title || url || "新标签页";
+  }
+
   private notify(): void {
+    this.options.onTitle(this.activeTitle());
+    // The link under the pointer belongs to the page that was active when it was reported.
+    this.options.onTargetUrl("");
     for (const listener of this.listeners) listener();
   }
 }

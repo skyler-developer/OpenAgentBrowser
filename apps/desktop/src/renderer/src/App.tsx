@@ -9,6 +9,8 @@ import type { ModelSelectionView } from "./ModelSwitcher";
 import { BookmarksBar } from "./BookmarksBar";
 import { TrafficLights } from "./TrafficLights";
 import { ChromeExtensionActions } from "./ChromeExtensions";
+import { AuthPrompt } from "./AuthPrompt";
+import { StatusBubble } from "./StatusBubble";
 import { DownloadsIndicator, DownloadsPage } from "./Downloads";
 import { FindBar } from "./FindBar";
 import { HistoryDrawer } from "./HistoryDrawer";
@@ -547,6 +549,8 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
       {overlay === "browserHistory" ? <HistoryPage railWidth={railWidth} onClose={() => closeOverlay()} /> : null}
       {overlay === "downloads" ? <DownloadsPage railWidth={railWidth} onClose={() => closeOverlay()} /> : null}
       <PermissionPrompt railWidth={railWidth} top={stripTop} />
+      <AuthPrompt railWidth={railWidth} top={stripTop} />
+      <StatusBubble top={stripTop} />
     </>
   );
 }

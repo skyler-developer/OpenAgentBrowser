@@ -72,15 +72,18 @@ export interface TabsApi {
   create(url?: string): Promise<TabSummary>;
   activate(id: string): Promise<void>;
   close(id: string): Promise<void>;
-  /** Navigates the active tab; the input may be a URL or a search term. */
-  navigate(input: string): Promise<void>;
+  /** Navigates the active tab, or opens the input elsewhere when `disposition` says so; the input
+   * may be a URL or a search term. Resolves to the tab it opened, when it opened one. */
+  navigate(input: string, disposition?: NavigateDisposition): Promise<TabSummary | void>;
+  /** A tab strip drag of `id` ended at the screen point: outside every window the tab becomes its own window. */
+  dragEnd(id: string, x: number, y: number): Promise<void>;
   back(): Promise<void>;
   forward(): Promise<void>;
   reload(): Promise<void>;
   /** Closes and reopens the most recently closed tab (Shift-Cmd-T). */
   reopenClosedTab(): Promise<TabSummary | null>;
   duplicate(id: string): Promise<void>;
-  /** Moves a tab within the rail; drop-outside-to-new-window is not implemented yet. */
+  /** Moves a tab within the rail. */
   moveTab(id: string, toIndex: number): Promise<void>;
   togglePin(id: string): Promise<void>;
   /** Mutes or unmutes every tab on the tab's site. */
@@ -197,6 +200,24 @@ export interface PermissionRequest {
 export interface PermissionsApi {
   respond(id: number, decision: PermissionDecision): Promise<void>;
   onRequest(listener: (request: PermissionRequest) => void): () => void;
+}
+
+/** Where an address typed in the omnibox opens; the active tab when omitted, as in Chrome. */
+export type NavigateDisposition = "new-tab" | "foreground-tab" | "new-window";
+
+/** A server asking for a username and password before it shows a page. */
+export interface AuthRequest {
+  id: number;
+  title: string;
+  message: string;
+}
+
+export interface AuthApi {
+  /** `null` cancels; otherwise `[username, password]`. */
+  respond(id: number, credentials: string[] | null): Promise<void>;
+  onRequest(listener: (request: AuthRequest) => void): () => void;
+  /** The page that asked closed before the form was answered. */
+  onCancel(listener: (id: number) => void): () => void;
 }
 
 export interface AgentApi {
@@ -413,6 +434,10 @@ export interface ShellApi {
   onLayoutChanged(listener: (state: LayoutState) => void): () => void;
   /** Cmd-L from the menu: focuses the address bar in the focused window's renderer. */
   onFocusAddressBar(listener: () => void): () => void;
+  /** The link under the pointer in the active page, "" when none (the status bubble). */
+  onTargetUrl(listener: (url: string) => void): () => void;
+  /** Opens the clipboard's address or search in the active tab (Shift-Cmd-V). */
+  pasteAndGo(): Promise<void>;
   /** The omnibox context menu (D5): Paste and Go / Paste and Search, handled in the main process. */
   popupOmniboxMenu(): Promise<void>;
   /** Bing completions for a draft in the active new tab, independent of the address-bar engine. */
@@ -529,6 +554,12 @@ export const IPC = {
   TABS_FIND_RESULT: "tabs:find-result",
   PERMISSION_REQUEST: "permission:request",
   PERMISSION_RESPOND: "permission:respond",
+  AUTH_REQUEST: "auth:request",
+  AUTH_RESPOND: "auth:respond",
+  AUTH_CANCEL: "auth:cancel",
+  SHELL_TARGET_URL: "shell:target-url",
+  SHELL_PASTE_AND_GO: "shell:paste-and-go",
+  TABS_DRAG_END: "tabs:drag-end",
   SHELL_OPEN_HISTORY: "shell:open-history",
   SHELL_OPEN_DOWNLOADS: "shell:open-downloads",
   SHELL_TOGGLE_BOOKMARK: "shell:toggle-bookmark",

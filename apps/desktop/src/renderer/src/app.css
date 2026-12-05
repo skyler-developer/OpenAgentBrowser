@@ -651,6 +651,24 @@ button {
   gap: 8px;
 }
 
+.status-bubble {
+  position: absolute;
+  right: 8px;
+  z-index: 55;
+  max-width: 46vw;
+  padding: 0 10px;
+  border-radius: 12px;
+  background: var(--panel);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.16);
+  color: var(--text, inherit);
+  font-size: 12px;
+  line-height: 32px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
 .permission-pop p {
   margin: 0;
   font-size: 13px;

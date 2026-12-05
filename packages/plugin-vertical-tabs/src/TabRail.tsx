@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { ProductTabs, ProductUiRegions } from "@oab/plugin-sdk";
+import { draggedAddress, TAB_DRAG_TYPE, TAB_TEAR_OFF_DISTANCE, type ProductTabs, type ProductUiRegions } from "@oab/plugin-sdk";
 
 // The vertical tab rail (matrix C1): favicon (spinner while loading), audio indicator,
 // pinned tabs as a top block, right-click for Chrome's native tab menu, middle-click to close,
@@ -8,7 +8,9 @@ export function TabRail({ tabs, collapsed }: ProductUiRegions["window.verticalTa
   const [dragId, setDragId] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<number | null>(null);
   const scroll = useRef<HTMLDivElement>(null);
-  const clearDrag = () => { setDragId(null); setDropTarget(null); };
+  // Where a tab drag began, in screen coordinates: a drop that barely moved reorders nothing.
+  const dragFrom = useRef<[number, number] | null>(null);
+  const clearDrag = () => { setDragId(null); setDropTarget(null); dragFrom.current = null; };
   const activeId = tabs.items.find((tab) => tab.active)?.id;
   useEffect(() => {
     scroll.current?.querySelector(".rail-tab.active")?.scrollIntoView({ block: "nearest" });
@@ -23,7 +25,13 @@ export function TabRail({ tabs, collapsed }: ProductUiRegions["window.verticalTa
         aria-label="标签页"
         aria-orientation="vertical"
         onDragOver={(event) => {
-          if (!dragId) return;
+          // A link dragged from a page opens as a tab when it is dropped here.
+          if (!dragId) {
+            if (draggedAddress(event.dataTransfer) === null) return;
+            event.preventDefault();
+            event.dataTransfer.dropEffect = "link";
+            return;
+          }
           const target = verticalDropIndex(event.currentTarget, event.clientY, tabs.items);
           if (target === null) return;
           event.preventDefault();
@@ -35,7 +43,11 @@ export function TabRail({ tabs, collapsed }: ProductUiRegions["window.verticalTa
           setDropTarget(null);
         }}
         onDrop={(event) => {
-          if (!dragId) return;
+          if (!dragId) {
+            const address = draggedAddress(event.dataTransfer);
+            if (address) void tabs.create(address);
+            return;
+          }
           const boundary = verticalDropIndex(event.currentTarget, event.clientY, tabs.items);
           if (boundary !== null) {
             event.preventDefault();
@@ -94,11 +106,19 @@ export function TabRail({ tabs, collapsed }: ProductUiRegions["window.verticalTa
             }}
             draggable={!tab.pinned}
             onDragStart={(event) => {
+              dragFrom.current = [window.screenX + event.clientX, window.screenY + event.clientY];
               setDragId(tab.id);
               event.dataTransfer.effectAllowed = "move";
-              event.dataTransfer.setData("text/plain", tab.id);
+              event.dataTransfer.setData(TAB_DRAG_TYPE, tab.id);
             }}
-            onDragEnd={clearDrag}
+            onDragEnd={(event) => {
+              clearDrag();
+              // Dropped off every window, the tab becomes its own window where the pointer is, as in Chrome.
+              const from = dragFrom.current;
+              const x = window.screenX + event.clientX;
+              const y = window.screenY + event.clientY;
+              if (from && Math.hypot(x - from[0], y - from[1]) >= TAB_TEAR_OFF_DISTANCE) void tabs.dragEnd(tab.id, x, y);
+            }}
           >
             {tab.loading ? (
               <span className="spinner" aria-label="Loading" />

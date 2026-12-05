@@ -48,6 +48,16 @@ function hasExplicitScheme(text: string): boolean {
 
 const KNOWN_SCHEMES = new Set(["http", "https", "file", "ftp", "about", "data", "javascript", "chrome", "view-source", "mailto", "ws", "wss", "oab"]);
 
+/** Schemes a browser page can show itself; every other scheme (`mailto:`, `tel:`, app links) belongs
+ * to another application, as in Chrome. */
+const PAGE_SCHEMES = new Set(["http", "https", "file", "ftp", "about", "data", "blob", "javascript", "view-source", "chrome", "devtools", "ws", "wss", "oab"]);
+
+/** The scheme of `url` when another application should open it, else null. */
+export function externalProtocolOf(url: string): string | null {
+  const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(url.trim())?.[1]?.toLowerCase();
+  return scheme && !PAGE_SCHEMES.has(scheme) ? scheme : null;
+}
+
 /** True for host[/path][:port] inputs Chrome treats as URLs (not searches). */
 function looksLikeHost(text: string): boolean {
   // A path or query means the user meant a URL even for otherwise ambiguous hosts.

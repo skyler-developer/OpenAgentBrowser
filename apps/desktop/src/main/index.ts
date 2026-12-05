@@ -73,6 +73,8 @@ interface Shell {
   /** Agent sidebar visibility (A6); toggled by Cmd-\ or the View menu. */
   panelVisible: boolean;
   temporary: boolean;
+  /** Session partition of the window's tabs; a window opened from it keeps the same login state. */
+  partition: string;
   siteInfo?: { context: string; close(focus?: SiteInfoPopupState["focus"]): void };
 }
 
@@ -100,6 +102,10 @@ export class ShellApp {
   private panelWidthSaveTimer: NodeJS.Timeout | null = null;
   private historyColumnWidthSaveTimer: NodeJS.Timeout | null = null;
   private readonly pendingPermissions = new Map<number, { webContentsId: number; origin: string; permission: PermissionKind; callback: (granted: boolean) => void }>();
+  private readonly pendingAuth = new Map<number, { webContentsId: number; win: BrowserWindow; answer: (credentials: string[] | null) => void }>();
+  private nextAuthId = 1;
+  /** Hosts whose certificate error the user chose to ignore; forgotten when the app quits. */
+  private readonly insecureHosts = new Set<string>();
   /** Distinguishes the network log directories of successive windows (tab ids restart at tab-1 in each). */
   private windowSeq = 0;
 
@@ -145,6 +151,7 @@ export class ShellApp {
     await this.plugins.load();
     app.once("will-quit", () => this.plugins.dispose());
     this.registerQuitGuard();
+    this.registerCertificateOverride();
     // Downloads and permission prompts are per-session (main profile plus every temporary window).
     app.on("session-created", (created) => this.attachSession(created));
     this.downloads.onChange(() => {
@@ -206,6 +213,81 @@ export class ShellApp {
       if (!kind) return false;
       const key = `${originOf(webContents.getURL())}|${kind}`;
       return this.permissionDecisions.get(key) === "allow-always";
+    });
+  }
+
+  /** Opens a mailto:, tel: or app link in its application. When a page asked for it, the user confirms
+   * first, as Chrome does; an address the user typed opens directly. */
+  private openExternal(url: string, ask: boolean): void {
+    if (ask) {
+      const choice = dialog.showMessageBoxSync({
+        type: "warning",
+        message: "要打开外部应用吗？",
+        detail: `${url}\n此链接将由其他应用打开。`,
+        buttons: ["取消", "打开"],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+      });
+      if (choice !== 1) return;
+    }
+    void shell.openExternal(url).catch(() => { /* No application claims the scheme; nothing opens. */ });
+  }
+
+  /** Shows a server's login form in the strip of the window that owns the tab. */
+  private requestAuth(webContentsId: number, server: string, realm: string, answer: (credentials: string[] | null) => void): void {
+    const win = [...this.shells.values()].find((s) => s.tabs.findByWebContentsId(webContentsId))?.win;
+    if (!win || win.isDestroyed()) {
+      answer(null);
+      return;
+    }
+    // A second request from the same page (a rejected retry) replaces the form; the first is
+    // cancelled so its request does not wait forever.
+    this.cancelAuth(webContentsId);
+    const id = this.nextAuthId++;
+    this.pendingAuth.set(id, { webContentsId, win, answer });
+    win.webContents.send(IPC.AUTH_REQUEST, {
+      id,
+      title: realm ? `登录到“${realm}”` : `登录到 ${server}`,
+      message: `${server} 要求输入用户名和密码。`,
+    });
+  }
+
+  /** The page that asked for a login closed: nothing can receive the answer, so the form closes too.
+   * Runs after the tab has left its manager, hence the window is kept with the request. */
+  private cancelAuth(webContentsId: number): void {
+    for (const [id, pending] of this.pendingAuth) {
+      if (pending.webContentsId !== webContentsId) continue;
+      this.pendingAuth.delete(id);
+      pending.answer(null);
+      if (!pending.win.isDestroyed()) pending.win.webContents.send(IPC.AUTH_CANCEL, id);
+    }
+  }
+
+  /** Chromium refuses to load a page whose certificate fails verification; Chrome offers to proceed.
+   * Proceeding is remembered for the host until the app quits, as Chrome remembers it for the session. */
+  private registerCertificateOverride(): void {
+    app.on("certificate-error", (event, _webContents, url, _error, _certificate, callback) => {
+      event.preventDefault();
+      let host = url;
+      try { host = new URL(url).host || url; } catch { /* A URL Chromium rejected has no host to remember. */ }
+      if (!this.insecureHosts.has(host)) {
+        const choice = dialog.showMessageBoxSync({
+          type: "warning",
+          message: "要访问此网站吗？",
+          detail: `${host} 的安全证书无效。攻击者可能会窃取你的信息。`,
+          buttons: ["返回", "仍要访问"],
+          defaultId: 0,
+          cancelId: 0,
+          noLink: true,
+        });
+        if (choice !== 1) {
+          callback(false);
+          return;
+        }
+        this.insecureHosts.add(host);
+      }
+      callback(true);
     });
   }
 
@@ -298,13 +380,14 @@ export class ShellApp {
     return this.settings.showBookmarksBar ? 32 : 0;
   }
 
-  private async openWindow(options: { partition: string; initialUrls?: string[] }): Promise<Shell> {
+  private async openWindow(options: { partition: string; initialUrls?: string[]; bounds?: { x: number; y: number } }): Promise<Shell> {
     // The main partition's session may exist before start() registered session-created; attach here too.
     this.attachSession(session.fromPartition(options.partition));
     const temporary = !options.partition.startsWith("persist:");
     const win = new BrowserWindow({
       width: 1400,
       height: 900,
+      ...(options.bounds ? { x: options.bounds.x, y: options.bounds.y } : {}),
       title: APP_NAME,
       // hiddenInset keeps the traffic lights while letting the top bar run underneath them (C12).
       // That chrome and vibrancy are macOS-only; Windows keeps its native frame and hides the menu
@@ -320,7 +403,7 @@ export class ShellApp {
     });
     const windowTitle = () => (temporary ? `${APP_NAME} — 临时窗口` : APP_NAME);
     win.setTitle(windowTitle());
-    const shellRecord: Shell = { win, tabs: null as unknown as TabManager, agent: null as unknown as AgentProcess, railCollapsed: false, panelVisible: true, temporary };
+    const shellRecord: Shell = { win, tabs: null as unknown as TabManager, agent: null as unknown as AgentProcess, railCollapsed: false, panelVisible: true, temporary, partition: options.partition };
     const networkLog = new NetworkLog(join(this.userData, "network", `w-${++this.windowSeq}`));
     let closing = false;
     const tabs = new TabManager({
@@ -340,17 +423,29 @@ export class ShellApp {
       onExtensionTabCreated: (contents) => this.chromeExtensions?.addTab(contents, win),
       onExtensionTabActivated: (contents) => this.chromeExtensions?.selectTab(contents),
       newTabOverride: () => temporary ? null : this.chromeExtensions?.newTabOverride() ?? null,
+      openExternal: (url, ask) => this.openExternal(url, ask),
+      requestAuth: (webContentsId, server, realm, answer) => this.requestAuth(webContentsId, server, realm, answer),
+      cancelAuth: (webContentsId) => this.cancelAuth(webContentsId),
+      onTargetUrl: (url) => sendToShell(IPC.SHELL_TARGET_URL, url),
+      onTitle: (title) => {
+        // Chrome titles a window after its page; native fullscreen leaves the bar to the system.
+        if (win.isDestroyed() || win.isFullScreen()) return;
+        win.setTitle(title ? (temporary ? `${title} — 临时窗口` : title) : windowTitle());
+      },
     });
     shellRecord.tabs = tabs;
     // macOS hides the native traffic lights in native fullscreen. The renderer draws stand-ins in
     // the strip's clearance, and a blank title keeps the revealed title bar free of the app name.
     const syncFullScreen = () => win.webContents.send(IPC.SHELL_LAYOUT_CHANGED, this.layoutState(shellRecord));
     win.on("enter-full-screen", () => { win.setTitle(""); syncFullScreen(); });
-    win.on("leave-full-screen", () => { win.setTitle(windowTitle()); syncFullScreen(); });
+    win.on("leave-full-screen", () => { win.setTitle(tabs.activeTitle() ?? windowTitle()); syncFullScreen(); });
     win.on("resize", () => {
       shellRecord.siteInfo?.close();
       tabs.layout();
     });
+    // Two-finger swipe goes back and forward between pages, as in Chrome. macOS reports it only when
+    // Trackpad Settings is set to "Swipe with two or three fingers".
+    win.on("swipe", (_event, direction) => tabs.swipe(direction));
     win.on("blur", () => shellRecord.siteInfo?.close());
     win.on("close", () => {
       closing = true;
@@ -626,14 +721,13 @@ export class ShellApp {
   }
 
   /** Drag-out-to-new-window (C6, rail part): move one tab into a fresh window. */
-  private async moveTabToNewWindow(shell: Shell, id: string): Promise<void> {
-    const tab = shell.tabs.tab(id);
-    if (!tab) return;
-    const url = shell.tabs.urlForTab(id);
+  /** Moves a tab into a window of its own, placed at `at` when the tab was dragged there. The page
+   * is reopened from its address: Chromium tears a page down when its view leaves the window. */
+  private async moveTabToNewWindow(shell: Shell, id: string, at?: { x: number; y: number }): Promise<void> {
+    const url = this.addressOfTab(shell, id);
+    if (!url) return;
     shell.tabs.detach(id);
-    const target = await this.openWindow({ partition: MAIN_PARTITION });
-    // The new window starts with a home tab; replace it with the moved tab's URL.
-    void target.tabs.navigate(url);
+    await this.openWindow({ partition: shell.partition, initialUrls: [url], bounds: at });
   }
 
   /** E1: Chrome's page context menu variants from the click context. */
@@ -699,6 +793,49 @@ export class ShellApp {
       for (const item of extensionItems) menu.append(item);
     }
     menu.popup({ window: shell.win });
+  }
+
+  /** A tab strip drag that ends off every window gives the tab a window of its own there, as in
+   * Chrome; one that ends on another window moves the tab into that window. */
+  private async dropTab(shell: Shell, id: unknown, x: unknown, y: unknown): Promise<void> {
+    if (typeof id !== "string" || typeof x !== "number" || typeof y !== "number") return;
+    const target = [...this.shells.values()].find((candidate) => {
+      if (candidate.win.isDestroyed()) return false;
+      const bounds = candidate.win.getBounds();
+      return x >= bounds.x && x < bounds.x + bounds.width && y >= bounds.y && y < bounds.y + bounds.height;
+    });
+    if (!target) return this.moveTabToNewWindow(shell, id, { x: x - 160, y: y - 20 });
+    if (target === shell) return;
+    const url = this.addressOfTab(shell, id);
+    if (!url) return;
+    await target.tabs.create(url);
+    shell.tabs.detach(id);
+  }
+
+  /** An omnibox entry opens in the active tab, or in a new tab or window when the user held a
+   * modifier (⌘-Enter, ⌘⇧-Enter, ⌥-Enter), as in Chrome. */
+  private async navigateFromOmnibox(shell: Shell, input: string, disposition: unknown): Promise<TabSummary | void> {
+    const { url } = resolveInput(input, this.settings.searchEngine);
+    if (disposition === "new-window") {
+      await this.openWindow({ partition: shell.partition, initialUrls: [url] });
+      return;
+    }
+    if (disposition === "new-tab" || disposition === "foreground-tab") {
+      return shell.tabs.create(url, { activate: disposition === "foreground-tab", atIndex: shell.tabs.indexOf(shell.tabs.activeTabId() ?? "") + 1 });
+    }
+    shell.tabs.navigateUrl(url);
+  }
+
+  /** The tab's full address: the rail shows addresses without their scheme, which loading needs. */
+  private addressOfTab(shell: Shell, id: string): string | undefined {
+    const shown = shell.tabs.list().find((tab) => tab.id === id)?.url;
+    return shown ? resolveInput(shown, this.settings.searchEngine).url : undefined;
+  }
+
+  /** Shift-Cmd-V: the clipboard's address or search opens in the active tab. */
+  private async pasteAndGo(shell: Shell): Promise<void> {
+    const text = (await clipboard.readText()).trim();
+    if (text) shell.tabs.navigate(text);
   }
 
   private async openWindowWithUrl(url: string): Promise<void> {
@@ -922,7 +1059,9 @@ export class ShellApp {
     ipcMain.handle(IPC.TABS_CREATE, perWindow((s, url) => s.tabs.create(typeof url === "string" && url ? url : HOME_URL)));
     ipcMain.handle(IPC.TABS_ACTIVATE, perWindow((s, id) => s.tabs.activate(String(id))));
     ipcMain.handle(IPC.TABS_CLOSE, perWindow((s, id) => s.tabs.close(String(id))));
-    ipcMain.handle(IPC.TABS_NAVIGATE, perWindow((s, input) => s.tabs.navigate(String(input))));
+    ipcMain.handle(IPC.TABS_NAVIGATE, perWindow((s, input, disposition) => this.navigateFromOmnibox(s, String(input), disposition)));
+    ipcMain.handle(IPC.TABS_DRAG_END, perWindow((s, id, x, y) => this.dropTab(s, id, x, y)));
+    ipcMain.handle(IPC.SHELL_PASTE_AND_GO, perWindow((s) => this.pasteAndGo(s)));
     ipcMain.handle(IPC.TABS_BACK, perWindow((s) => s.tabs.back()));
     ipcMain.handle(IPC.TABS_FORWARD, perWindow((s) => s.tabs.forward()));
     ipcMain.handle(IPC.TABS_RELOAD, perWindow((s) => s.tabs.reload()));
@@ -966,6 +1105,14 @@ export class ShellApp {
       this.pendingPermissions.delete(Number(id));
       if (decision !== "allow-once") this.permissionDecisions.set(`${pending.origin}|${pending.permission}`, decision);
       pending.callback(decision !== "deny");
+    });
+    ipcMain.handle(IPC.AUTH_RESPOND, (event, id: unknown, credentials: unknown) => {
+      // Only the window showing the form may answer it, with a username and a password or nothing.
+      const valid = credentials === null || (Array.isArray(credentials) && credentials.length === 2 && credentials.every((entry) => typeof entry === "string"));
+      const pending = typeof id === "number" ? this.pendingAuth.get(id) : undefined;
+      if (!pending || !valid || pending.win.webContents.id !== event.sender.id) return;
+      this.pendingAuth.delete(id as number);
+      pending.answer(credentials as string[] | null);
     });
     ipcMain.handle(IPC.SHELL_SET_PAGE_HIDDEN, perWindow((s, hidden) => {
       if (hidden) s.siteInfo?.close();
@@ -1108,7 +1255,8 @@ export class ShellApp {
           this.settingsStore.save(this.settings);
           this.rebuildMenu();
         },
-        onNewTab: () => this.forEachShell((s) => s.tabs.create(HOME_URL)),
+        // Cmd-T opens next to the active tab; the strip's "+" button still appends, as in Chrome.
+        onNewTab: () => this.forEachShell((s) => s.tabs.create(HOME_URL, { atIndex: s.tabs.indexOf(s.tabs.activeTabId() ?? "") + 1 })),
         onReopenTab: () => this.forEachShell((s) => void s.tabs.reopenClosedTab()),
         onNewWindow: () => void this.openWindow({ partition: MAIN_PARTITION }),
         onNewTempWindow: () => void this.openWindow({ partition: `oab-temp-${Date.now().toString(36)}` }),
@@ -1131,6 +1279,8 @@ export class ShellApp {
         onReload: () => this.forEachShell((s) => s.tabs.reload()),
         onHardReload: () => this.forEachShell((s) => s.tabs.hardReload()),
         onStop: () => this.forEachShell((s) => s.tabs.stopLoading()),
+        onNextTab: () => this.forEachShell((s) => s.tabs.selectNeighbour(1)),
+        onPreviousTab: () => this.forEachShell((s) => s.tabs.selectNeighbour(-1)),
         onDevTools: () => this.forEachShell((s) => s.tabs.activeDevTools()),
         onBack: () => this.forEachShell((s) => s.tabs.back()),
         onForward: () => this.forEachShell((s) => s.tabs.forward()),

@@ -99,7 +99,7 @@ export function HistoryPage({ railWidth, onClose }: { railWidth: number; onClose
             <h3>{day}</h3>
             {rows.map((row) => (
               <div key={row.id} className="history-row">
-                <button className="history-open" onClick={() => void runAction("打开历史记录", () => window.oab.tabs.navigate(row.url))} disabled={busy} title={`${row.title || row.url}\n${row.url}`}>
+                <button className="history-open" onClick={(event) => void runAction("打开历史记录", () => window.oab.tabs.navigate(row.url, event.metaKey || event.ctrlKey ? "new-tab" : undefined).then(() => undefined))} disabled={busy} title={`${row.title || row.url}\n${row.url}`}>
                   <span className="history-title">{row.title || row.url}</span>
                   <span className="history-url">{row.url}</span>
                 </button>

@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import type { OmniboxSuggestion, TabSummary } from "../../shared/ipc";
+import type { NavigateDisposition, OmniboxSuggestion, TabSummary } from "../../shared/ipc";
 
 // Address bar (matrix D2–D9): URL/search input with a suggestions dropdown (history + engine
 // suggestions), inline completion of the top suggestion, site-info popup, zoom indicator, and
@@ -112,11 +112,12 @@ export function AddressBar({ active, showFullUrls, bookmarked, onToggleBookmark 
     input.current.select();
   }, [draft]);
 
-  const choose = (row: OmniboxSuggestion) => {
+  /** `held` carries the modifier state of the click or key press that chose the entry. */
+  const choose = (row: OmniboxSuggestion, held?: Pick<React.KeyboardEvent, "metaKey" | "ctrlKey" | "shiftKey" | "altKey"> | Pick<React.MouseEvent, "metaKey" | "ctrlKey" | "shiftKey" | "altKey">) => {
     const target = row.kind === "history" ? row.url ?? row.text : row.text;
     setDraft(null);
     input.current?.blur();
-    if (target.trim()) void window.oab.tabs.navigate(target);
+    if (target.trim()) void window.oab.tabs.navigate(target, held ? "detail" in held ? dispositionForKey(held as React.KeyboardEvent) : dispositionForClick(held as React.MouseEvent) : undefined);
   };
 
   const removeRow = async (row: OmniboxSuggestion) => {
@@ -132,20 +133,28 @@ export function AddressBar({ active, showFullUrls, bookmarked, onToggleBookmark 
 
   const onKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
     if (composition.current || event.nativeEvent.isComposing || event.keyCode === 229) return;
-    if (event.metaKey || event.ctrlKey || event.altKey) return;
     if (event.key === "Enter") {
       event.preventDefault();
       const row = open && selected >= 0 ? suggestions[selected] : null;
-      if (row) choose(row);
+      if (row) choose(row, event);
       else {
         const target = value.trim();
         setDraft(null);
         setSuggestions([]);
         input.current?.blur();
-        if (target) void window.oab.tabs.navigate(target);
+        if (target) void window.oab.tabs.navigate(target, dispositionForKey(event));
       }
       return;
     }
+    // Shift-Cmd-V pastes the clipboard and opens it; the main process reads the clipboard.
+    if (event.metaKey && event.shiftKey && !event.altKey && !event.ctrlKey && event.key.toLowerCase() === "v") {
+      event.preventDefault();
+      setDraft(null);
+      input.current?.blur();
+      void window.oab.shell.pasteAndGo();
+      return;
+    }
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
@@ -352,7 +361,7 @@ export function AddressBar({ active, showFullUrls, bookmarked, onToggleBookmark 
                 id={`${ids}-option-${index}`}
                 aria-selected={index === selected}
                 onMouseDown={(event) => event.preventDefault()}
-                onClick={() => choose(row)}
+                onClick={(event) => choose(row, event)}
                 onMouseEnter={() => { ++requestSeq.current; setSelected(index); }}
               >
                 <span className="suggest-icon"><Icon name={row.kind === "history" ? "history" : "search"} /></span>
@@ -432,6 +441,22 @@ export function SiteInfoPanel({ host, secure, onClose }: { host: string; secure:
       <button type="button" disabled title="随权限批次提供">Cookie 与网站数据</button>
     </section>
   );
+}
+
+type Modifiers = Pick<React.KeyboardEvent, "metaKey" | "ctrlKey" | "shiftKey" | "altKey">;
+
+/** Chrome's keyboard rules: ⌘-Enter opens a background tab, ⌘⇧-Enter or ⌥-Enter one in front. */
+function dispositionForKey(held: Modifiers): NavigateDisposition | undefined {
+  if (held.metaKey || held.ctrlKey) return held.shiftKey ? "foreground-tab" : "new-tab";
+  return held.altKey ? "foreground-tab" : undefined;
+}
+
+/** Chrome's rules for clicking an omnibox entry: ⌘ opens a background tab, ⌘⇧ one in front, and
+ * ⌥ or ⇧ a new window. */
+function dispositionForClick(held: Modifiers): NavigateDisposition | undefined {
+  if (held.metaKey || held.ctrlKey) return held.shiftKey ? "foreground-tab" : "new-tab";
+  if (held.altKey || held.shiftKey) return "new-window";
+  return undefined;
 }
 
 /** D2: unfocused shows the URL without the https:// scheme, the www. prefix and the root slash

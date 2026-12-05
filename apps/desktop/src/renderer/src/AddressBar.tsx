@@ -112,12 +112,12 @@ export function AddressBar({ active, showFullUrls, bookmarked, onToggleBookmark 
     input.current.select();
   }, [draft]);
 
-  /** `held` carries the modifier state of the click or key press that chose the entry. */
-  const choose = (row: OmniboxSuggestion, held?: Pick<React.KeyboardEvent, "metaKey" | "ctrlKey" | "shiftKey" | "altKey"> | Pick<React.MouseEvent, "metaKey" | "ctrlKey" | "shiftKey" | "altKey">) => {
+  /** `disposition` says where the entry opens when the choosing click or key press held a modifier. */
+  const choose = (row: OmniboxSuggestion, disposition?: NavigateDisposition) => {
     const target = row.kind === "history" ? row.url ?? row.text : row.text;
     setDraft(null);
     input.current?.blur();
-    if (target.trim()) void window.oab.tabs.navigate(target, held ? "detail" in held ? dispositionForKey(held as React.KeyboardEvent) : dispositionForClick(held as React.MouseEvent) : undefined);
+    if (target.trim()) void window.oab.tabs.navigate(target, disposition);
   };
 
   const removeRow = async (row: OmniboxSuggestion) => {
@@ -136,7 +136,7 @@ export function AddressBar({ active, showFullUrls, bookmarked, onToggleBookmark 
     if (event.key === "Enter") {
       event.preventDefault();
       const row = open && selected >= 0 ? suggestions[selected] : null;
-      if (row) choose(row, event);
+      if (row) choose(row, dispositionForKey(event));
       else {
         const target = value.trim();
         setDraft(null);
@@ -361,7 +361,7 @@ export function AddressBar({ active, showFullUrls, bookmarked, onToggleBookmark 
                 id={`${ids}-option-${index}`}
                 aria-selected={index === selected}
                 onMouseDown={(event) => event.preventDefault()}
-                onClick={(event) => choose(row, event)}
+                onClick={(event) => choose(row, dispositionForClick(event))}
                 onMouseEnter={() => { ++requestSeq.current; setSelected(index); }}
               >
                 <span className="suggest-icon"><Icon name={row.kind === "history" ? "history" : "search"} /></span>

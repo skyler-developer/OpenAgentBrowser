@@ -318,6 +318,8 @@ export class TabManager {
     // The extension store selects each tab it has not seen and asks the shell to show it; a tab
     // opening in the background must stay behind.
     if (this.openingInBackground) return;
+    // The link under the pointer belongs to the page that was in front when it was reported.
+    if (id !== this.activeId) this.options.onTargetUrl("");
     const changed = this.activeId !== id;
     this.activeId = id;
     const active = this.activeTab();
@@ -336,7 +338,6 @@ export class TabManager {
     this.activate(this.order[this.order.length - 1] ?? null);
   }
 
-  /** Cycles to the next or previous tab in the rail, wrapping around. */
   /** Cmd-Option-Left/Right: the neighbouring tab, staying at either end as Chrome does. */
   selectNeighbour(delta: 1 | -1): void {
     const current = this.activeId ? this.order.indexOf(this.activeId) : -1;
@@ -671,8 +672,6 @@ export class TabManager {
 
   private notify(): void {
     this.options.onTitle(this.activeTitle());
-    // The link under the pointer belongs to the page that was active when it was reported.
-    this.options.onTargetUrl("");
     for (const listener of this.listeners) listener();
   }
 }

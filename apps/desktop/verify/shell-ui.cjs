@@ -796,9 +796,10 @@ async function verifyServerAsks(window, js) {
   const opened = [];
   const answer = { choice: 1 };
   const electron = require("electron");
-  const realBox = electron.dialog.showMessageBoxSync;
+  const realBox = electron.dialog.showMessageBox;
   const realOpen = electron.shell.openExternal;
-  electron.dialog.showMessageBoxSync = (options) => { shown.push(options); return answer.choice; };
+  // The app asks asynchronously; the stub answers on a later tick, as a click would.
+  electron.dialog.showMessageBox = async (options) => { shown.push(options); return { response: answer.choice, checkboxChecked: false }; };
   electron.shell.openExternal = async (url) => { opened.push(url); };
   const protocol = session.fromPartition("persist:oab-main").protocol;
   protocol.handle("https", (request) => new Response(
@@ -848,6 +849,7 @@ async function verifyServerAsks(window, js) {
     answer.choice = 0;
     await wc.executeJavaScript("document.getElementById('mail').click()");
     await until("Declining leaves the page alone", () => shown.length === 1);
+    await new Promise((resolve) => setTimeout(resolve, 300));
     await new Promise((resolve) => setTimeout(resolve, 500));
     assert.equal(opened.length, 0, "nothing opens when the user cancels");
     assert.equal(wc.getURL(), "https://asks.example/first", "the page stays where it was");
@@ -856,6 +858,7 @@ async function verifyServerAsks(window, js) {
     const tabsBefore = (await js(() => window.oab.tabs.list())).length;
     await wc.executeJavaScript("document.getElementById('mail').click(); void window.open('tel:+8610')");
     await until("Confirming opens the system handler", () => opened.length === 2);
+    await new Promise((resolve) => setTimeout(resolve, 300));
     assert.deepEqual(opened, ["mailto:someone@example.com", "tel:+8610"]);
     await new Promise((resolve) => setTimeout(resolve, 500));
     assert.equal(wc.getURL(), "https://asks.example/first", "a mailto: link does not navigate");
@@ -877,13 +880,15 @@ async function verifyServerAsks(window, js) {
     answer.choice = 0;
     let allowed;
     app.emit("certificate-error", cancellable(), wc, "https://self-signed.example/page", "ERR_CERT_AUTHORITY_INVALID", {}, (value) => { allowed = value; });
-    assert.equal(allowed, false, "going back does not load the page");
+    await until("going back does not load the page", () => allowed === false);
     answer.choice = 1;
+    allowed = undefined;
     app.emit("certificate-error", cancellable(), wc, "https://self-signed.example/page", "ERR_CERT_AUTHORITY_INVALID", {}, (value) => { allowed = value; });
-    assert.equal(allowed, true, "proceeding loads the page");
+    await until("proceeding loads the page", () => allowed === true);
     assert.equal(shown.length, 2, "each decision asks once");
+    allowed = undefined;
     app.emit("certificate-error", cancellable(), wc, "https://self-signed.example/other", "ERR_CERT_AUTHORITY_INVALID", {}, (value) => { allowed = value; });
-    assert.equal(allowed, true, "the same host is not asked again");
+    await until("the same host is not asked again", () => allowed === true);
     assert.equal(shown.length, 2, "a remembered host shows no dialog");
     console.log("PASS: a certificate error offers to go back or proceed, and remembers the choice per host");
 
@@ -897,7 +902,7 @@ async function verifyServerAsks(window, js) {
     await until("closing the tab cancels its login and form", async () => closed !== undefined && !(await form()));
     console.log("PASS: closing the tab that asked for a login cancels it");
   } finally {
-    electron.dialog.showMessageBoxSync = realBox;
+    electron.dialog.showMessageBox = realBox;
     electron.shell.openExternal = realOpen;
     protocol.unhandle("https");
     const remaining = await js(() => window.oab.tabs.list());
@@ -984,6 +989,26 @@ async function verifyTabInteractions(window, js) {
     await until("the new window shows the address", () => extra.contentView.children.some((child) => child.webContents?.getURL() === "https://tabs.example/window"));
     extra.close();
     await until("the extra window closes", () => openWindows().length === windows);
+
+    // Holding a modifier while pressing Enter in the address bar follows Chrome's keyboard rules.
+    const typeAddress = (text, held) => js(([value, keys]) => {
+      const input = document.querySelector("input[aria-label='搜索或输入网址']");
+      input.focus();
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...keys }));
+    }, [text, held]);
+    const enterBefore = await tabs();
+    await typeAddress("tabs.example/typed", { metaKey: true });
+    await until("Cmd-Enter in the address bar opens a background tab", async () => {
+      const list = await tabs();
+      const typed = list.find((tab) => tab.url === "https://tabs.example/typed");
+      return typed && list.length === enterBefore.length + 1 && !typed.active && list[list.indexOf(typed) - 1].active;
+    });
+    await typeAddress("tabs.example/typed-front", { altKey: true });
+    await until("Option-Enter in the address bar opens a foreground tab", async () => (await active()).url === "https://tabs.example/typed-front");
+    await typeAddress("tabs.example/typed-same", {});
+    await until("Enter alone navigates the active tab", async () => (await active()).url === "https://tabs.example/typed-same");
 
     // Shift-Cmd-V reads the clipboard into the active tab.
     clipboard.writeText("https://tabs.example/pasted");
@@ -1428,9 +1453,12 @@ async function verifyShellUi(window, js) {
   const bookmarksBar = () => appItems("Bookmarks").find((item) => item.label === "Show Bookmarks Bar");
   // The strip is only rendered once a bookmark exists; the preference alone must not leave a blank band.
   if (!bookmarksBar().checked) bookmarksBar().click();
-  await until("empty bookmarks bar stays hidden with the preference on", () => js(() => !document.querySelector(".bookmarks-bar")));
+  // The native page view follows the same rule: flush with the header while the bar is not drawn.
+  await until("empty bookmarks bar stays hidden with the preference on", async () => !await js(() => document.querySelector(".bookmarks-bar")) &&
+    page.getBounds().y === await js(() => document.querySelector(".topbar").getBoundingClientRect().bottom));
   await js(() => window.oab.bookmarks.add("示例站点", "https://example.com/", ""));
-  await until("first bookmark reveals the bar", () => js(() => Boolean(document.querySelector(".bookmarks-bar"))));
+  await until("first bookmark reveals the bar", async () => await js(() => Boolean(document.querySelector(".bookmarks-bar"))) &&
+    page.getBounds().y === await js(() => document.querySelector(".bookmarks-bar").getBoundingClientRect().bottom));
   for (const vertical of [false, true]) {
     const layout = vertical ? "vertical" : "horizontal";
     if (verticalTabs().checked !== vertical) verticalTabs().click();

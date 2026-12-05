@@ -158,7 +158,12 @@ export class ShellApp {
       for (const shell of this.shells.values()) shell.win.webContents.send(IPC.DOWNLOADS_CHANGED, this.downloads.list());
     });
     this.bookmarks.onChange(() => {
-      for (const shell of this.shells.values()) shell.win.webContents.send(IPC.BOOKMARKS_CHANGED, this.bookmarks.list());
+      for (const shell of this.shells.values()) {
+        // The first or last bookmark adds or removes the band the page views sit below.
+        shell.tabs.layout();
+        shell.win.webContents.send(IPC.BOOKMARKS_CHANGED, this.bookmarks.list());
+        shell.win.webContents.send(IPC.SHELL_LAYOUT_CHANGED, this.layoutState(shell));
+      }
     });
     const browserSession = session.fromPartition(MAIN_PARTITION);
     this.attachSession(browserSession);
@@ -219,19 +224,23 @@ export class ShellApp {
   /** Opens a mailto:, tel: or app link in its application. When a page asked for it, the user confirms
    * first, as Chrome does; an address the user typed opens directly. */
   private openExternal(url: string, ask: boolean): void {
-    if (ask) {
-      const choice = dialog.showMessageBoxSync({
-        type: "warning",
-        message: "要打开外部应用吗？",
-        detail: `${url}\n此链接将由其他应用打开。`,
-        buttons: ["取消", "打开"],
-        defaultId: 0,
-        cancelId: 0,
-        noLink: true,
-      });
-      if (choice !== 1) return;
+    // The question is asynchronous: the main process keeps serving every window while it is up.
+    const open = () => void shell.openExternal(url).catch(() => { /* No application claims the scheme; nothing opens. */ });
+    if (!ask) {
+      open();
+      return;
     }
-    void shell.openExternal(url).catch(() => { /* No application claims the scheme; nothing opens. */ });
+    void dialog.showMessageBox({
+      type: "warning",
+      message: "要打开外部应用吗？",
+      detail: `${url}\n此链接将由其他应用打开。`,
+      buttons: ["取消", "打开"],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+    }).then(({ response }) => {
+      if (response === 1) open();
+    });
   }
 
   /** Shows a server's login form in the strip of the window that owns the tab. */
@@ -260,7 +269,8 @@ export class ShellApp {
       if (pending.webContentsId !== webContentsId) continue;
       this.pendingAuth.delete(id);
       pending.answer(null);
-      if (!pending.win.isDestroyed()) pending.win.webContents.send(IPC.AUTH_CANCEL, id);
+      if (pending.win.isDestroyed()) continue;
+      pending.win.webContents.send(IPC.AUTH_CANCEL, id);
     }
   }
 
@@ -271,23 +281,28 @@ export class ShellApp {
       event.preventDefault();
       let host = url;
       try { host = new URL(url).host || url; } catch { /* A URL Chromium rejected has no host to remember. */ }
-      if (!this.insecureHosts.has(host)) {
-        const choice = dialog.showMessageBoxSync({
-          type: "warning",
-          message: "要访问此网站吗？",
-          detail: `${host} 的安全证书无效。攻击者可能会窃取你的信息。`,
-          buttons: ["返回", "仍要访问"],
-          defaultId: 0,
-          cancelId: 0,
-          noLink: true,
-        });
-        if (choice !== 1) {
+      if (this.insecureHosts.has(host)) {
+        callback(true);
+        return;
+      }
+      // Chromium accepts the answer late, so the question is asynchronous and the main process
+      // keeps serving every window while it is up.
+      void dialog.showMessageBox({
+        type: "warning",
+        message: "要访问此网站吗？",
+        detail: `${host} 的安全证书无效。攻击者可能会窃取你的信息。`,
+        buttons: ["返回", "仍要访问"],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+      }).then(({ response }) => {
+        if (response !== 1) {
           callback(false);
           return;
         }
         this.insecureHosts.add(host);
-      }
-      callback(true);
+        callback(true);
+      });
     });
   }
 
@@ -375,9 +390,13 @@ export class ShellApp {
     };
   }
 
-  /** Height of the bookmarks bar band (matrix H5); page views start below it when shown. */
+  /**
+   * Height of the bookmarks bar band (matrix H5); page views start below it when shown. The bar is
+   * only drawn with a bookmark in it (as the renderer decides too); a reserved empty band would show
+   * the window background above the page.
+   */
   private bookmarksBand(): number {
-    return this.settings.showBookmarksBar ? 32 : 0;
+    return this.settings.showBookmarksBar && this.bookmarks.list().length > 0 ? 32 : 0;
   }
 
   private async openWindow(options: { partition: string; initialUrls?: string[]; bounds?: { x: number; y: number } }): Promise<Shell> {
@@ -720,14 +739,14 @@ export class ShellApp {
     });
   }
 
-  /** Drag-out-to-new-window (C6, rail part): move one tab into a fresh window. */
   /** Moves a tab into a window of its own, placed at `at` when the tab was dragged there. The page
    * is reopened from its address: Chromium tears a page down when its view leaves the window. */
   private async moveTabToNewWindow(shell: Shell, id: string, at?: { x: number; y: number }): Promise<void> {
     const url = this.addressOfTab(shell, id);
     if (!url) return;
-    shell.tabs.detach(id);
+    // The page closes only once its address is open elsewhere, so a failed window loses nothing.
     await this.openWindow({ partition: shell.partition, initialUrls: [url], bounds: at });
+    shell.tabs.detach(id);
   }
 
   /** E1: Chrome's page context menu variants from the click context. */

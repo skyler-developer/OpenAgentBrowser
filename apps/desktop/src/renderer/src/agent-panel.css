@@ -298,7 +298,7 @@
 .mode-option-copy small { color: var(--muted); font-size: 12px; line-height: 18px; white-space: normal; }
 .mode-check { display: grid; place-items: center; flex: none; width: 18px; height: 20px; }
 .mode-check .panel-icon { width: 14px; height: 14px; }
-.agent-foot { flex: 1; display: flex; align-items: baseline; justify-content: flex-end; gap: 7px; min-width: 0; margin-left: auto; color: var(--muted); font-size: 11px; line-height: 16px; font-variant-numeric: tabular-nums; }
+.agent-foot { flex: 1; display: flex; align-items: center; justify-content: flex-end; gap: 7px; min-width: 0; margin-left: auto; color: var(--muted); font-size: 11px; line-height: 16px; font-variant-numeric: tabular-nums; }
 .agent-tokens { flex: none; white-space: nowrap; }
 /* Quick project/model switchers: settings searchable selects restyled as quiet panel controls. Menus
 open upward (forceUp) like the mode menu and share the panel's surface tokens. */

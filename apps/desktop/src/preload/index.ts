@@ -2,7 +2,7 @@
 
 import { contextBridge, ipcRenderer } from "electron";
 import { injectBrowserAction } from "electron-chrome-extensions/browser-action";
-import { IPC, type AgentApi, type AgentEvent, type AgentMode, type AgentState, type BookmarksApi, type BrowserHistoryApi, type ChromeExtensionsApi, type DownloadsApi, type HistoryApi, type OmniboxApi, type AuthApi, type PermissionsApi, type ProjectsApi, type SettingsApi, type ShellApi, type TabsApi } from "../shared/ipc";
+import { IPC, type AgentApi, type AgentEvent, type AgentMode, type AgentState, type BookmarksApi, type BrowserHistoryApi, type ChromeExtensionsApi, type DownloadsApi, type HistoryApi, type OmniboxApi, type OmniboxPopupApi, type AuthApi, type PermissionsApi, type ProjectsApi, type SettingsApi, type ShellApi, type TabsApi } from "../shared/ipc";
 
 import type { PluginsApi } from "../shared/plugins";
 
@@ -15,6 +15,13 @@ function on<T>(channel: string, listener: (value: T) => void): () => void {
 /** Like `on`, for channels that carry a routing key (task id) before the payload. */
 function onKeyed<K, T>(channel: string, listener: (key: K, value: T) => void): () => void {
   const handler = (_event: unknown, key: K, value: T) => listener(key, value);
+  ipcRenderer.on(channel, handler);
+  return () => ipcRenderer.removeListener(channel, handler);
+}
+
+/** Like `on`, for channels that carry several positional arguments. */
+function onArgs<A extends unknown[]>(channel: string, listener: (...args: A) => void): () => void {
+  const handler = (_event: unknown, ...args: A) => listener(...args);
   ipcRenderer.on(channel, handler);
   return () => ipcRenderer.removeListener(channel, handler);
 }
@@ -140,6 +147,12 @@ const shell: ShellApi = {
   toggleSiteInfo: (tabId, url, x, y) => ipcRenderer.invoke(IPC.SHELL_TOGGLE_SITE_INFO, tabId, url, x, y),
   dismissSiteInfo: () => ipcRenderer.invoke(IPC.SHELL_DISMISS_SITE_INFO),
   onSiteInfoChanged: (listener) => on(IPC.SHELL_SITE_INFO_CHANGED, listener),
+  setOmniboxPopup: (state) => ipcRenderer.invoke(IPC.SHELL_SET_OMNIBOX_POPUP, state),
+  onOmniboxPopupHover: (listener) => onArgs(IPC.SHELL_OMNIBOX_POPUP_HOVER, listener),
+  onOmniboxPopupChoose: (listener) => onArgs(IPC.SHELL_OMNIBOX_POPUP_CHOOSE, listener),
+  onOmniboxPopupRemove: (listener) => onArgs(IPC.SHELL_OMNIBOX_POPUP_REMOVE, listener),
+  resolveOmniboxBlur: () => ipcRenderer.invoke(IPC.SHELL_RESOLVE_OMNIBOX_BLUR),
+  onOmniboxPopupDismiss: (listener) => on(IPC.SHELL_OMNIBOX_POPUP_DISMISS, listener),
   onOpenHistory: (listener) => on(IPC.SHELL_OPEN_HISTORY, listener),
   onOpenDownloads: (listener) => on(IPC.SHELL_OPEN_DOWNLOADS, listener),
   onToggleBookmark: (listener) => on(IPC.SHELL_TOGGLE_BOOKMARK, listener),
@@ -180,6 +193,16 @@ const chromeExtensions: ChromeExtensionsApi = {
 if (process.argv.includes("--oab-site-info")) {
   // The floating view cannot access the shell's browser, settings, or Agent APIs.
   contextBridge.exposeInMainWorld("oabSiteInfo", { close: (focusAddress = false) => ipcRenderer.send(IPC.SITE_INFO_CLOSE, focusAddress) });
+} else if (process.argv.includes("--oab-omnibox-popup")) {
+  // Same restriction for the omnibox suggestions view: it only receives rows and reports pointer intent.
+  const omniboxPopup: OmniboxPopupApi = {
+    onState: (listener) => on(IPC.OMNIBOX_POPUP_STATE, listener),
+    ready: () => ipcRenderer.send(IPC.OMNIBOX_POPUP_READY),
+    hover: (version, index) => ipcRenderer.send(IPC.OMNIBOX_POPUP_HOVER, version, index),
+    choose: (version, index, disposition) => ipcRenderer.send(IPC.OMNIBOX_POPUP_CHOOSE, version, index, disposition),
+    remove: (version, index) => ipcRenderer.send(IPC.OMNIBOX_POPUP_REMOVE, version, index),
+  };
+  contextBridge.exposeInMainWorld("oabOmniboxPopup", omniboxPopup);
 } else {
   if (process.argv.includes("--oab-extension-actions")) injectBrowserAction();
   contextBridge.exposeInMainWorld("oab", { tabs, omnibox, agent, history, browserHistory, bookmarks, downloads, permissions, auth, settings, projects, shell, plugins, chromeExtensions });

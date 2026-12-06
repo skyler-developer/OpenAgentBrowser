@@ -1,9 +1,11 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import type { NavigateDisposition, OmniboxSuggestion, TabSummary } from "../../shared/ipc";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import type { NavigateDisposition, OmniboxPopupState, OmniboxSuggestion, TabSummary } from "../../shared/ipc";
 
 // Address bar (matrix D2–D9): URL/search input with a suggestions dropdown (history + engine
 // suggestions), inline completion of the top suggestion, site-info popup, zoom indicator, and
 // Chrome's reload variants. Enter navigates via the main process; editing always shows the full URL.
+// The dropdown hangs into the page area, which the tab's native view covers, so it is drawn by
+// OmniboxSuggestions in a native view the main process stacks above the pages.
 type AddressBarProps = {
   active?: TabSummary;
   showFullUrls: boolean;
@@ -18,7 +20,16 @@ export function AddressBar({ active, showFullUrls, bookmarked, onToggleBookmark 
   const secure = /^https:/i.test(url);
   const [edit, setEdit] = useState<{ context: string; text: string } | null>(null);
   const draft = edit?.context === context ? edit.text : null;
-  const [suggestions, setSuggestions] = useState<OmniboxSuggestion[]>([]);
+  // The rows carry a version that changes whenever they are replaced. The suggestions view reports pointer
+  // intent with the version it rendered, so a report about replaced rows is dropped instead of landing
+  // on a different row.
+  const [rows, setRows] = useState<{ rows: OmniboxSuggestion[]; version: number }>({ rows: [], version: 0 });
+  const suggestions = rows.rows;
+  const setSuggestions = (next: OmniboxSuggestion[] | ((current: OmniboxSuggestion[]) => OmniboxSuggestion[])) =>
+    setRows((current) => {
+      const updated = typeof next === "function" ? next(current.rows) : next;
+      return { rows: updated, version: updated === current.rows ? current.version : current.version + 1 };
+    });
   const [selected, setSelected] = useState(-1);
   const [dismissed, setDismissed] = useState(false);
   const [composing, setComposing] = useState(false);
@@ -32,6 +43,7 @@ export function AddressBar({ active, showFullUrls, bookmarked, onToggleBookmark 
   const zoomTrigger = useRef<HTMLButtonElement>(null);
   const zoomPanel = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
+  const omnibox = useRef<HTMLDivElement>(null);
   const ids = useId();
   const requestSeq = useRef(0);
   const mounted = useRef(false);
@@ -40,13 +52,13 @@ export function AddressBar({ active, showFullUrls, bookmarked, onToggleBookmark 
     return () => { mounted.current = false; };
   }, []);
 
-  const setDraft = (text: string | null) => {
+  const setDraft = useCallback((text: string | null) => {
     ++requestSeq.current;
     setEdit(text === null ? null : { context, text });
     setSuggestions([]);
     setSelected(-1);
     setDismissed(false);
-  };
+  }, [context]);
   /** Set on focus; the layout effect selects all once the full-URL value has committed. Selecting
    * inside the focus handler is too early: React re-renders with the full URL afterwards and moves
    * the caret to the end, so typing would append instead of replace. */
@@ -249,11 +261,74 @@ export function AddressBar({ active, showFullUrls, bookmarked, onToggleBookmark 
     if (longPress.current !== null) window.clearTimeout(longPress.current);
   }, []);
 
-  useEffect(() => {
-    if (open && selected >= 0) document.getElementById(`${ids}-option-${selected}`)?.scrollIntoView({ block: "nearest" });
-  }, [open, selected, ids]);
-
   const zoom = active?.zoomPercent ?? 100;
+
+  // A resize moves the omnibox without a React render of the rows, so the view is placed again.
+  const [windowWidth, setWindowWidth] = useState(0);
+  useEffect(() => {
+    const resized = () => setWindowWidth(window.innerWidth);
+    window.addEventListener("resize", resized);
+    return () => window.removeEventListener("resize", resized);
+  }, []);
+  const popupShown = useRef(false);
+  useEffect(() => {
+    if (!open) {
+      if (popupShown.current) {
+        popupShown.current = false;
+        void window.oab.shell.setOmniboxPopup(null).catch(() => undefined);
+      }
+      return;
+    }
+    const box = omnibox.current?.getBoundingClientRect();
+    if (!box) return;
+    popupShown.current = true;
+    const highlighted = selected < suggestions.length ? selected : -1;
+    void window.oab.shell.setOmniboxPopup({
+      version: rows.version,
+      rows: suggestions.map(({ kind, text }) => ({ kind, text })),
+      selected: highlighted,
+      draft: draft ?? "",
+      bounds: { x: box.left, y: box.bottom + 6, width: box.width },
+    }).catch(() => undefined);
+  }, [open, suggestions, rows.version, selected, draft, windowWidth]);
+  // Pointer reports arrive between renders, so they are resolved against the latest rows and handlers.
+  const latest = useRef({ suggestions, rowsVersion: rows.version, choose, removeRow });
+  useEffect(() => { latest.current = { suggestions, rowsVersion: rows.version, choose, removeRow }; });
+  useEffect(() => {
+    // A report about rows the shell has since replaced must not land on the row now at that index.
+    const current = (version: number, index: number) =>
+      latest.current.rowsVersion === version ? latest.current.suggestions[index] : undefined;
+    const hover = window.oab.shell.onOmniboxPopupHover((version, index) => {
+      if (latest.current.rowsVersion === version) { ++requestSeq.current; setSelected(index); }
+    });
+    const remove = window.oab.shell.onOmniboxPopupRemove((version, index) => {
+      const row = current(version, index);
+      if (row) void latest.current.removeRow(row);
+    });
+    const chooseRow = window.oab.shell.onOmniboxPopupChoose((version, index, disposition) => {
+      const row = current(version, index);
+      if (row) latest.current.choose(row, disposition);
+    });
+    return () => { hover(); remove(); chooseRow(); };
+  }, []);
+  // As in Chrome, the dropdown closes when the window loses focus (a click on the page, another app)
+  // or when the main process reports that a page took focus; the address bar shows the page URL again.
+  useEffect(() => {
+    if (!open) return;
+    const close = () => setDraft(null);
+    const left = () => {
+      void window.oab.shell.resolveOmniboxBlur().then((where) => { if (where === "other") close(); }).catch(close);
+    };
+    window.addEventListener("blur", left);
+    const off = window.oab.shell.onOmniboxPopupDismiss(close);
+    return () => { window.removeEventListener("blur", left); off(); };
+  }, [open, setDraft]);
+  // The tab strip and the toolbar's empty space are window-drag regions that get no click events; while
+  // the suggestions show they take the click, so clicking there closes the dropdown as in Chrome.
+  useEffect(() => {
+    document.body.classList.toggle("omnibox-editing", open);
+    return () => document.body.classList.remove("omnibox-editing");
+  }, [open]);
 
   return (
     <div className="address">
@@ -285,7 +360,7 @@ export function AddressBar({ active, showFullUrls, bookmarked, onToggleBookmark 
       >
         <Icon name="reload" />
       </button>
-      <div className="omnibox">
+      <div className="omnibox" ref={omnibox}>
         {host ? (
           <button
             className={`nav site-trigger ${siteOpen ? "on" : ""}`}
@@ -312,8 +387,6 @@ export function AddressBar({ active, showFullUrls, bookmarked, onToggleBookmark 
           aria-label="搜索或输入网址"
           aria-autocomplete="both"
           aria-expanded={open}
-          aria-controls={open ? `${ids}-suggestions` : undefined}
-          aria-activedescendant={selectedRow ? `${ids}-option-${selected}` : undefined}
           autoComplete="off"
           onChange={(event) => {
             const native = event.nativeEvent as InputEvent;
@@ -334,14 +407,24 @@ export function AddressBar({ active, showFullUrls, bookmarked, onToggleBookmark 
           }}
           onKeyDown={onKeyDown}
           onFocus={() => {
-            selectPending.current = true;
+            // Focus returning from the suggestions view keeps the draft; a fresh focus shows the full URL.
+            const resuming = edit?.context === context;
+            selectPending.current = !resuming;
             setInlineAllowed(false);
             setZoomContext(null);
-            setDraft(active?.url === "about:blank" ? "" : active?.url ?? "");
+            if (!resuming) setDraft(active?.url === "about:blank" ? "" : active?.url ?? "");
           }}
-          onBlur={() => {
+          onBlur={(event) => {
             composition.current = false;
             setComposing(false);
+            // A press in the suggestions view moves native keyboard focus to it without a related
+            // target; the main process tells that apart from a page click and returns focus to the shell.
+            if (event.relatedTarget === null && edit?.context === context) {
+              void window.oab.shell.resolveOmniboxBlur().then((where) => {
+                if (where === "other") setDraft(null);
+              }).catch(() => setDraft(null));
+              return;
+            }
             setDraft(null);
           }}
           onContextMenu={(event) => {
@@ -351,40 +434,6 @@ export function AddressBar({ active, showFullUrls, bookmarked, onToggleBookmark 
           placeholder="搜索或输入网址"
           spellCheck={false}
         />
-        {open ? (
-          <div className="suggestions" role="listbox" id={`${ids}-suggestions`} aria-label="地址与搜索建议">
-            {suggestions.map((row, index) => (
-              <div
-                key={`${row.kind}-${row.id ?? row.text}-${index}`}
-                className={`suggest-row ${index === selected ? "on" : ""}`}
-                role="option"
-                id={`${ids}-option-${index}`}
-                aria-selected={index === selected}
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={(event) => choose(row, dispositionForClick(event))}
-                onMouseEnter={() => { ++requestSeq.current; setSelected(index); }}
-              >
-                <span className="suggest-icon"><Icon name={row.kind === "history" ? "history" : "search"} /></span>
-                <span className="suggest-text">{highlight(row.text, draft ?? "")}</span>
-                {row.kind === "history" ? (
-                  <button
-                    className="suggest-remove"
-                    aria-label="Remove from history"
-                    title="从历史记录移除（Shift+Backspace）"
-                    tabIndex={-1}
-                    onMouseDown={(event) => event.preventDefault()}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      void removeRow(row);
-                    }}
-                  >
-                    <Icon name="close" />
-                  </button>
-                ) : null}
-              </div>
-            ))}
-          </div>
-        ) : null}
         <button
           className={`nav star ${bookmarked ? "on" : ""}`}
           title={bookmarked ? "取消收藏（⌘D）" : "收藏此页（⌘D）"}
@@ -440,6 +489,59 @@ export function SiteInfoPanel({ host, secure, onClose }: { host: string; secure:
       <button type="button" disabled title="随书签批次提供">网站设置</button>
       <button type="button" disabled title="随权限批次提供">Cookie 与网站数据</button>
     </section>
+  );
+}
+
+/** The omnibox suggestions in their own native view (matrix D4), stacked above the page by the main
+ * process. It only renders the state the shell sends and reports pointer intent back; keyboard input
+ * and focus stay in the shell's address bar. */
+export function OmniboxSuggestions() {
+  const [state, setState] = useState<OmniboxPopupState | null>(null);
+  const popup = window.oabOmniboxPopup;
+  if (!popup) throw new Error("missing omnibox popup bridge");
+  useEffect(() => {
+    const off = popup.onState(setState);
+    popup.ready();
+    return off;
+  }, [popup]);
+  const selectedId = state && state.selected >= 0 ? `omnibox-option-${state.selected}` : "";
+  useEffect(() => {
+    if (selectedId) document.getElementById(selectedId)?.scrollIntoView({ block: "nearest" });
+  }, [selectedId]);
+  if (!state) return null;
+  return (
+    <div className="suggestions" role="listbox" aria-label="地址与搜索建议">
+      {state.rows.map((row, index) => (
+        <div
+          key={index}
+          className={`suggest-row ${index === state.selected ? "on" : ""}`}
+          role="option"
+          id={`omnibox-option-${index}`}
+          aria-selected={index === state.selected}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={(event) => popup.choose(state.version, index, dispositionForClick(event) ?? null)}
+          onMouseEnter={() => popup.hover(state.version, index)}
+        >
+          <span className="suggest-icon"><Icon name={row.kind === "history" ? "history" : "search"} /></span>
+          <span className="suggest-text">{highlight(row.text, state.draft)}</span>
+          {row.kind === "history" ? (
+            <button
+              className="suggest-remove"
+              aria-label="Remove from history"
+              title="从历史记录移除（Shift+Backspace）"
+              tabIndex={-1}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={(event) => {
+                event.stopPropagation();
+                popup.remove(state.version, index);
+              }}
+            >
+              <Icon name="close" />
+            </button>
+          ) : null}
+        </div>
+      ))}
+    </div>
   );
 }
 

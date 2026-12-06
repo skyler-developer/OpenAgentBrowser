@@ -57,6 +57,8 @@ export interface TabManagerOptions {
   onFindResult: (result: FindResult) => void;
   /** Where each tab's API traffic is logged (ADR 0008). */
   networkLog: NetworkLog;
+  /** Called when a tab's page is pressed or takes keyboard focus, so the shell can close what it shows over it. */
+  onPageInteract: () => void;
   /** Closes the owning window after its final tab is gone, matching Chrome. */
   onEmpty: () => void;
   /** Chrome extension API tracking is restricted to the persistent main session by the shell. */
@@ -139,6 +141,10 @@ export class TabManager {
     view.webContents.on("page-title-updated", () => {
       this.notify();
       this.onVisitIfLoaded(tab);
+    });
+    view.webContents.on("focus", () => this.options.onPageInteract());
+    view.webContents.on("before-mouse-event", (_event, input: Electron.MouseInputEvent) => {
+      if (input.type === "mouseDown" || input.type === "contextMenu") this.options.onPageInteract();
     });
     view.webContents.on("page-favicon-updated", (_e, favicons: string[]) => {
       tab.favicon = favicons[favicons.length - 1] ?? tab.favicon;

@@ -1,10 +1,11 @@
-import type { TabsApi, AgentApi, AuthApi, BookmarksApi, BrowserHistoryApi, ChromeExtensionsApi, DownloadsApi, HistoryApi, OmniboxApi, PermissionsApi, ProjectsApi, SettingsApi, ShellApi } from "../../shared/ipc";
+import type { TabsApi, AgentApi, AuthApi, BookmarksApi, BrowserHistoryApi, ChromeExtensionsApi, DownloadsApi, HistoryApi, OmniboxApi, OmniboxPopupApi, PermissionsApi, ProjectsApi, SettingsApi, ShellApi } from "../../shared/ipc";
 
 import type { PluginsApi } from "../../shared/plugins";
 
 declare global {
   interface Window {
     oabSiteInfo?: { close(focusAddress?: boolean): void };
+    oabOmniboxPopup?: OmniboxPopupApi;
     oab: {
       tabs: TabsApi;
       omnibox: OmniboxApi;

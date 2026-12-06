@@ -134,6 +134,36 @@ export interface OmniboxApi {
   removeHistory(id: number): Promise<void>;
 }
 
+/** One row of the omnibox suggestions view: what the shell shows, without navigation targets. */
+export interface OmniboxPopupRow {
+  kind: "history" | "suggest";
+  text: string;
+}
+
+/** The omnibox suggestions view's content. The shell owns the rows and the selection; the native view
+ * only renders this state and reports pointer intent back by row index. */
+export interface OmniboxPopupState {
+  /** Changes whenever the rows change, so a pointer report about rows that are gone is dropped. */
+  version: number;
+  rows: OmniboxPopupRow[];
+  /** Index of the highlighted row, -1 when none. */
+  selected: number;
+  /** The address-bar draft; its first occurrence in a row's text is bolded. */
+  draft: string;
+  /** Where the view goes, in window content coordinates (CSS pixels). */
+  bounds: { x: number; y: number; width: number };
+}
+
+/** The suggestions view's bridge: it receives the shell's state and reports pointer intent. */
+export interface OmniboxPopupApi {
+  onState(listener: (state: OmniboxPopupState) => void): () => void;
+  /** Asks for the current state once subscribed, since the first state may have arrived before that. */
+  ready(): void;
+  hover(version: number, index: number): void;
+  choose(version: number, index: number, disposition: NavigateDisposition | null): void;
+  remove(version: number, index: number): void;
+}
+
 /** A browser-history row (H2 history page). */
 export interface HistoryVisit {
   id: number;
@@ -498,6 +528,18 @@ export interface ShellApi {
   toggleSiteInfo(tabId: string, url: string, x: number, y: number): Promise<void>;
   dismissSiteInfo(): Promise<void>;
   onSiteInfoChanged(listener: (state: SiteInfoPopupState) => void): () => void;
+  /** Shows, moves or updates the omnibox suggestions view stacked above the page; null hides it. */
+  setOmniboxPopup(state: OmniboxPopupState | null): Promise<void>;
+  /** The suggestions view reports pointer intent by row index of the rows it was given, with their version;
+   * the shell drops a report whose version is no longer the current rows. */
+  onOmniboxPopupHover(listener: (version: number, index: number) => void): () => void;
+  onOmniboxPopupChoose(listener: (version: number, index: number, disposition: NavigateDisposition | undefined) => void): () => void;
+  onOmniboxPopupRemove(listener: (version: number, index: number) => void): () => void;
+  /** Called when the address bar loses focus to no other element: "popup" means keyboard focus moved
+   * to the suggestions view and the main process has returned it to the shell; "other" means elsewhere. */
+  resolveOmniboxBlur(): Promise<"popup" | "other">;
+  /** The main process closes the suggestions when a page takes focus or the window is hidden. */
+  onOmniboxPopupDismiss(listener: () => void): () => void;
   /** ⌘Y: open the browser history page. */
   onOpenHistory(listener: () => void): () => void;
   /** ⌘⇧J: open the downloads list. */
@@ -594,6 +636,17 @@ export const IPC = {
   SHELL_DISMISS_SITE_INFO: "shell:dismiss-site-info",
   SHELL_SITE_INFO_CHANGED: "shell:site-info-changed",
   SITE_INFO_CLOSE: "site-info:close",
+  SHELL_SET_OMNIBOX_POPUP: "shell:set-omnibox-popup",
+  SHELL_RESOLVE_OMNIBOX_BLUR: "shell:resolve-omnibox-blur",
+  SHELL_OMNIBOX_POPUP_DISMISS: "shell:omnibox-popup-dismiss",
+  SHELL_OMNIBOX_POPUP_HOVER: "shell:omnibox-popup-hover",
+  SHELL_OMNIBOX_POPUP_CHOOSE: "shell:omnibox-popup-choose",
+  SHELL_OMNIBOX_POPUP_REMOVE: "shell:omnibox-popup-remove",
+  OMNIBOX_POPUP_STATE: "omnibox-popup:state",
+  OMNIBOX_POPUP_READY: "omnibox-popup:ready",
+  OMNIBOX_POPUP_HOVER: "omnibox-popup:hover",
+  OMNIBOX_POPUP_CHOOSE: "omnibox-popup:choose",
+  OMNIBOX_POPUP_REMOVE: "omnibox-popup:remove",
   OMNIBOX_SUGGEST: "omnibox:suggest",
   OMNIBOX_SEARCH_SUGGEST: "omnibox:search-suggest",
   OMNIBOX_REMOVE_HISTORY: "omnibox:remove-history",

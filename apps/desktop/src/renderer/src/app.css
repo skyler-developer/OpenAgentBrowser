@@ -116,6 +116,13 @@ button {
   box-shadow: inset 0 -1px var(--line);
 }
 
+/* While the address bar shows suggestions, the drag regions take the click that closes them (Chrome
+   closes the dropdown on a click in the tab strip or the toolbar's empty space). */
+body.omnibox-editing .topbar,
+body.omnibox-editing .top-tabs-slot {
+  -webkit-app-region: no-drag;
+}
+
 .topbar .address,
 .topbar .strip-actions {
   -webkit-app-region: no-drag;
@@ -138,7 +145,7 @@ button {
 .address > .nav:not(:disabled):hover { background: var(--hover); }
 .address > .nav:not(:disabled):active { background: var(--pressed); }
 
-/* ---- omnibox suggestions (D4) ---- */
+/* ---- omnibox ---- */
 .omnibox {
   min-width: 0;
   position: relative;
@@ -146,19 +153,18 @@ button {
   display: flex;
 }
 
+/* Omnibox suggestions (D4) fill their own native view, stacked above the page (see OmniboxSuggestions). */
 .suggestions {
-  position: absolute;
-  top: 36px;
-  left: 0;
-  right: 0;
+  height: 100%;
+  box-sizing: border-box;
   padding: 6px;
-  border-radius: 10px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
   background: var(--panel);
-  box-shadow: var(--shadow-pop);
-  z-index: 40;
   display: flex;
   flex-direction: column;
   gap: 1px;
+  overflow: hidden;
 }
 
 .suggest-row {
@@ -752,7 +758,7 @@ button {
 }
 .panel-resizer::before { inset-block: 0; width: 2px; }
 .panel-resizer::after { top: calc(50% - 20px); width: 3px; height: 40px; border-radius: 2px; }
-.panel-resizer:is(:hover, :active, .dragging)::before { opacity: .65; }
+.panel-resizer:is(:hover, :active, .dragging, :focus-visible)::before { opacity: .65; }
 .panel-resizer:is(:hover, :active, .dragging, :focus-visible)::after { opacity: .9; }
 body.panel-dragging { cursor: col-resize; user-select: none; }
 
@@ -825,7 +831,7 @@ body.panel-dragging { cursor: col-resize; user-select: none; }
 .chrome-extension-actions::part(action):focus-visible { outline: 2px solid var(--accent-ink); outline-offset: 1px; }
 .input:focus-visible { border-color: var(--accent-ink); outline: 2px solid var(--accent-ink); outline-offset: -2px; }
 .suggest-icon { flex: none; opacity: 1; color: var(--muted); }
-.suggestions, .zoom-panel, .findbar, .permission-pop {
+.zoom-panel, .findbar, .permission-pop {
   -webkit-app-region: no-drag;
   border: 1px solid var(--line);
   border-radius: 12px;
@@ -1363,7 +1369,8 @@ body.panel-dragging { cursor: col-resize; user-select: none; }
 .surface-state[role="alert"] .surface-state-title { color: var(--danger); }
 .surface-state-action { min-height: 32px; padding: 0 12px; border: 1px solid var(--control-line); border-radius: 8px; color: var(--accent-ink); }
 .surface-state-action:not(:disabled):hover { background: var(--accent-soft); }
-.panel-resizer:focus-visible { outline: 2px solid var(--accent-ink); outline-offset: -2px; }
+/* The edge and grip indicate keyboard focus without outlining the full-height hit area. */
+.panel-resizer:focus-visible { outline: none; }
 .sidebar[hidden] { display: none; }
 
 @container (max-width: 720px) {

@@ -16,6 +16,8 @@ import {
   type CustomModelConfig,
   type LayoutState,
   type ModelProviderSettings,
+  type OmniboxPopupRow,
+  type OmniboxPopupState,
   type OmniboxSuggestion,
   type PermissionDecision,
   type PermissionKind,
@@ -56,6 +58,38 @@ function shellBackgroundColor(): string {
   return nativeTheme.shouldUseDarkColors ? "#1f1f23" : "#f4f4f5";
 }
 
+/** Row height, row gap, inner padding and border of the suggestions view, from the `.suggestions`
+ * and `.suggest-row` rules in app.css; the view's height follows from the row count. */
+const OMNIBOX_POPUP_ROW = 31;
+const OMNIBOX_POPUP_FRAME = 14;
+/** The most rows and text the suggestions view accepts; the shell shows at most 8 rows. */
+const OMNIBOX_POPUP_MAX_ROWS = 8;
+const OMNIBOX_POPUP_MAX_TEXT = 2048;
+
+/** Checks the shell's suggestions state at the IPC boundary: bounded rows, an in-range selection
+ * and finite geometry. Returns null for anything else, which the caller treats as "hide". */
+function parseOmniboxPopupState(input: unknown): OmniboxPopupState | null {
+  if (typeof input !== "object" || input === null) return null;
+  const value = input as Record<string, unknown>;
+  const { version, rows, selected, draft, bounds } = value;
+  if (typeof version !== "number" || !Number.isSafeInteger(version) || version < 0) return null;
+  if (!Array.isArray(rows) || rows.length === 0 || rows.length > OMNIBOX_POPUP_MAX_ROWS) return null;
+  if (typeof selected !== "number" || !Number.isInteger(selected) || selected < -1 || selected >= rows.length) return null;
+  if (typeof draft !== "string" || draft.length > OMNIBOX_POPUP_MAX_TEXT) return null;
+  if (typeof bounds !== "object" || bounds === null) return null;
+  const { x, y, width } = bounds as Record<string, unknown>;
+  if (typeof x !== "number" || typeof y !== "number" || typeof width !== "number" ||
+    ![x, y, width].every((n) => Number.isFinite(n)) || width <= 0) return null;
+  const parsed: OmniboxPopupRow[] = [];
+  for (const row of rows) {
+    if (typeof row !== "object" || row === null) return null;
+    const { kind, text } = row as Record<string, unknown>;
+    if ((kind !== "history" && kind !== "suggest") || typeof text !== "string" || text.length > OMNIBOX_POPUP_MAX_TEXT) return null;
+    parsed.push({ kind, text });
+  }
+  return { version, rows: parsed, selected, draft, bounds: { x, y, width } };
+}
+
 function freeLoopbackPort(): Promise<number> {
   return new Promise((resolve, reject) => {
     const server = http.createServer();
@@ -79,6 +113,10 @@ interface Shell {
   /** Session partition of the window's tabs; a window opened from it keeps the same login state. */
   partition: string;
   siteInfo?: { context: string; close(focus?: SiteInfoPopupState["focus"]): void };
+  /** The omnibox suggestions view (D4), kept per window and shown while the shell has rows for it.
+   * `request` numbers the latest show or hide so a load finishing late cannot show rows the shell closed;
+   * `attached` says whether the view is in the window's content view (it is attached only once loaded). */
+  omniboxPopup?: { view: WebContentsView; state: OmniboxPopupState | null; request: number; attached: boolean };
 }
 
 export class ShellApp {
@@ -443,6 +481,7 @@ export class ShellApp {
       onZoomChange: (host, level) => this.zoom.set(host, level),
       onFindResult: (result) => win.webContents.send(IPC.TABS_FIND_RESULT, result),
       networkLog,
+      onPageInteract: () => this.dismissOmniboxPopup(shellRecord),
       onEmpty: () => {
         if (!closing) win.close();
       },
@@ -477,7 +516,10 @@ export class ShellApp {
       closing = true;
       shellRecord.siteInfo?.close();
     });
-    win.webContents.on("render-process-gone", () => shellRecord.siteInfo?.close());
+    win.webContents.on("render-process-gone", () => {
+      shellRecord.siteInfo?.close();
+      this.hideOmniboxPopup(shellRecord);
+    });
     win.webContents.on("did-start-navigation", ({ isMainFrame }) => {
       if (isMainFrame) shellRecord.siteInfo?.close();
     });
@@ -508,6 +550,7 @@ export class ShellApp {
     win.on("focus", () => this.rebuildMenu());
     win.on("closed", () => {
       shellRecord.siteInfo?.close();
+      this.destroyOmniboxPopup(shellRecord);
       agent.kill();
       this.shells.delete(windowId);
       this.plugins.forgetWindow(windowId);
@@ -615,6 +658,116 @@ export class ShellApp {
     } catch {
       popup.close();
     }
+  }
+
+  /** The suggestions dropdown hangs below the address bar into the page area, which the tab's native
+   * view covers regardless of DOM z-order. It therefore lives in its own native view stacked above the
+   * tab views. The shell keeps the rows, the selection and keyboard focus; this process places the view
+   * and relays the view's pointer intent back by row index, dropping reports about rows it no longer shows. */
+  private async setOmniboxPopup(owner: Shell, input: unknown): Promise<void> {
+    const state = parseOmniboxPopupState(input);
+    const { win } = owner;
+    if (win.isDestroyed()) return;
+    if (!state) {
+      if (owner.omniboxPopup) this.hideOmniboxPopup(owner);
+      return;
+    }
+    let popup = owner.omniboxPopup;
+    if (!popup) {
+      const view = new WebContentsView({ webPreferences: {
+        preload: join(import.meta.dirname, "../preload/index.js"), sandbox: true,
+        additionalArguments: ["--oab-omnibox-popup"],
+      } });
+      view.setBorderRadius(12);
+      view.setBackgroundColor(shellBackgroundColor());
+      const contents = view.webContents;
+      const created: NonNullable<Shell["omniboxPopup"]> = { view, state: null, request: 0, attached: false };
+      popup = created;
+      owner.omniboxPopup = created;
+      const request = ++created.request;
+      contents.on("render-process-gone", () => this.destroyOmniboxPopup(owner));
+      contents.setWindowOpenHandler(() => ({ action: "deny" }));
+      contents.on("will-frame-navigate", (event) => event.preventDefault());
+      // The view's state may arrive before its renderer subscribed; it asks for the current state then.
+      contents.ipc.on(IPC.OMNIBOX_POPUP_READY, (event) => {
+        if (created.state && !event.sender.isDestroyed()) event.sender.send(IPC.OMNIBOX_POPUP_STATE, created.state);
+      });
+      try {
+        const rendererUrl = process.env.ELECTRON_RENDERER_URL;
+        if (rendererUrl) await contents.loadURL(rendererUrl);
+        else await contents.loadFile(join(import.meta.dirname, "../renderer/index.html"));
+      } catch {
+        this.destroyOmniboxPopup(owner);
+        return;
+      }
+      if (owner.omniboxPopup !== popup || win.isDestroyed()) return;
+      // Attached only once loaded, so the first keystrokes never show an empty rectangle. A show or hide that
+      // arrived meanwhile has already placed the view, so only this request's own state is applied below.
+      win.contentView.addChildView(view);
+      popup.attached = true;
+      if (popup.request !== request) return;
+    } else if (popup.attached && popup.state === null) {
+      // Tab views created since the last show stack above it; re-attach so the suggestions stay on top.
+      win.contentView.removeChildView(popup.view);
+      win.contentView.addChildView(popup.view);
+    }
+    popup.request++;
+    popup.state = state;
+    const { width: windowWidth, height: windowHeight } = win.getContentBounds();
+    const width = Math.min(Math.round(state.bounds.width), windowWidth);
+    const height = Math.min(OMNIBOX_POPUP_FRAME + OMNIBOX_POPUP_ROW * state.rows.length, windowHeight);
+    popup.view.setBounds({
+      x: Math.max(0, Math.min(windowWidth - width, Math.round(state.bounds.x))),
+      y: Math.max(0, Math.min(windowHeight - height, Math.round(state.bounds.y))),
+      width, height,
+    });
+    // The view is reused between opens, so the new rows arrive before it is shown; otherwise the
+    // previous rows could paint for a frame at the new position.
+    popup.view.webContents.send(IPC.OMNIBOX_POPUP_STATE, state);
+    popup.view.setVisible(true);
+  }
+
+  private hideOmniboxPopup(owner: Shell): void {
+    const popup = owner.omniboxPopup;
+    if (!popup) return;
+    popup.request++;
+    popup.state = null;
+    if (!owner.win.isDestroyed()) popup.view.setVisible(false);
+  }
+
+  /** A press on a page, or a page taking focus, means the user clicked it or moved on, as in Chrome:
+   * the dropdown closes and the shell restores the page URL in the address bar. */
+  private dismissOmniboxPopup(owner: Shell): void {
+    if (!owner.omniboxPopup?.state) return;
+    this.hideOmniboxPopup(owner);
+    if (!owner.win.isDestroyed()) owner.win.webContents.send(IPC.SHELL_OMNIBOX_POPUP_DISMISS);
+  }
+
+  private destroyOmniboxPopup(owner: Shell): void {
+    const popup = owner.omniboxPopup;
+    if (!popup) return;
+    owner.omniboxPopup = undefined;
+    if (!owner.win.isDestroyed()) owner.win.contentView.removeChildView(popup.view);
+    if (!popup.view.webContents.isDestroyed()) popup.view.webContents.close();
+  }
+
+  /** The suggestions view's sender is not the shell renderer, so it is resolved by its own contents. */
+  private shellForOmniboxPopup(senderId: number): Shell | undefined {
+    for (const shell of this.shells.values()) if (shell.omniboxPopup?.view.webContents.id === senderId) return shell;
+    return undefined;
+  }
+
+  /** Relays one pointer report from the suggestions view to the shell, unless the shell has since
+   * changed the rows (a different `version`), so a click can never land on a row the user did not see. */
+  private relayOmniboxPopupIntent(event: Electron.IpcMainEvent, channel: string, version: unknown, index: unknown, disposition?: unknown): void {
+    const owner = this.shellForOmniboxPopup(event.sender.id);
+    const state = owner?.omniboxPopup?.state;
+    if (!owner || !state || version !== state.version) return;
+    if (typeof index !== "number" || !Number.isInteger(index) || index < 0 || index >= state.rows.length) return;
+    if (channel === IPC.SHELL_OMNIBOX_POPUP_CHOOSE &&
+      disposition !== null && disposition !== "new-tab" && disposition !== "foreground-tab" && disposition !== "new-window") return;
+    // The version travels on, so the shell can also drop a report about rows it has since replaced.
+    if (!owner.win.isDestroyed()) owner.win.webContents.send(channel, version, index, disposition ?? undefined);
   }
 
   private shellFor(senderId: number): Shell {
@@ -1190,6 +1343,17 @@ export class ShellApp {
     ipcMain.handle(IPC.SHELL_POPUP_RELOAD_MENU, perWindow((s) => this.popupReloadMenu(s)));
     ipcMain.handle(IPC.SHELL_TOGGLE_SITE_INFO, perWindow((s, tabId, url, x, y) => this.toggleSiteInfo(s, tabId, url, x, y)));
     ipcMain.handle(IPC.SHELL_DISMISS_SITE_INFO, perWindow((s) => s.siteInfo?.close()));
+    ipcMain.handle(IPC.SHELL_SET_OMNIBOX_POPUP, perWindow((s, state) => this.setOmniboxPopup(s, state)));
+    // A press in the suggestions view moves native keyboard focus to it; the shell keeps editing, so
+    // focus goes straight back and the shell is told the blur was only that.
+    ipcMain.handle(IPC.SHELL_RESOLVE_OMNIBOX_BLUR, perWindow((s): "popup" | "other" => {
+      if (!s.omniboxPopup?.state || !s.omniboxPopup.view.webContents.isFocused()) return "other";
+      if (!s.win.isDestroyed()) s.win.webContents.focus();
+      return "popup";
+    }));
+    ipcMain.on(IPC.OMNIBOX_POPUP_HOVER, (event, version, index) => this.relayOmniboxPopupIntent(event, IPC.SHELL_OMNIBOX_POPUP_HOVER, version, index));
+    ipcMain.on(IPC.OMNIBOX_POPUP_CHOOSE, (event, version, index, disposition) => this.relayOmniboxPopupIntent(event, IPC.SHELL_OMNIBOX_POPUP_CHOOSE, version, index, disposition));
+    ipcMain.on(IPC.OMNIBOX_POPUP_REMOVE, (event, version, index) => this.relayOmniboxPopupIntent(event, IPC.SHELL_OMNIBOX_POPUP_REMOVE, version, index));
     ipcMain.handle(IPC.TABS_FIND, perWindow((s, text, forward) => s.tabs.find(String(text), Boolean(forward))));
     ipcMain.handle(IPC.TABS_FIND_STOP, perWindow((s) => s.tabs.stopFind()));
     ipcMain.handle(IPC.BROWSER_HISTORY_LIST, () => this.history.list());
@@ -1218,7 +1382,10 @@ export class ShellApp {
       pending.answer(credentials as string[] | null);
     });
     ipcMain.handle(IPC.SHELL_SET_PAGE_HIDDEN, perWindow((s, hidden) => {
-      if (hidden) s.siteInfo?.close();
+      if (hidden) {
+        s.siteInfo?.close();
+        this.hideOmniboxPopup(s);
+      }
       s.tabs.setHidden(Boolean(hidden));
     }));
 

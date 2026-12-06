@@ -81,6 +81,7 @@ async function main() {
     await verifyModelSwitcher(window, js, settingsFile);
     await verifyProjectSelection(window, js, profile);
     await verifyShellUi(window, js);
+    await verifyOmniboxSuggestions(window, js);
     await verifyThemeRestart(settingsFile);
     await verifyNewTabWindow(window, js);
     await verifyPagePopups(window, js);
@@ -1019,7 +1020,9 @@ async function verifyServerAsks(window, js) {
     protocol.unhandle("https");
     const remaining = await js(() => window.oab.tabs.list());
     await js((id) => window.oab.tabs.closeOthers(id), remaining[0].id);
-    await Promise.all(window.contentView.children.filter((child) => child.webContents && child.webContents !== window.webContents)
+    // The omnibox suggestions view stays attached and shows the shell's own document; only tab views are reloaded.
+    await Promise.all(window.contentView.children.filter((child) => child.webContents && child.webContents !== window.webContents &&
+      child.webContents.getURL() !== window.webContents.getURL())
       .map((child) => child.webContents.loadFile(join(__dirname, "pages", "tab-a.html"))));
   }
 }
@@ -1191,7 +1194,9 @@ async function verifyTabInteractions(window, js) {
     for (const win of openWindows()) if (win !== window) win.close();
     const remaining = await js(() => window.oab.tabs.list());
     await js((id) => window.oab.tabs.closeOthers(id), remaining[0].id);
-    await Promise.all(window.contentView.children.filter((child) => child.webContents && child.webContents !== window.webContents)
+    // The omnibox suggestions view stays attached and shows the shell's own document; only tab views are reloaded.
+    await Promise.all(window.contentView.children.filter((child) => child.webContents && child.webContents !== window.webContents &&
+      child.webContents.getURL() !== window.webContents.getURL())
       .map((child) => child.webContents.loadFile(join(__dirname, "pages", "tab-a.html"))));
   }
 }
@@ -1495,8 +1500,9 @@ async function verifyShellUi(window, js) {
       const { left, bottom } = document.querySelector(".omnibox input").getBoundingClientRect();
       return { x: Math.round(left), y: Math.round(bottom + 4) };
     });
+    // The omnibox suggestions view stays attached but hidden between uses; the floating view is the visible one.
     const floatingView = () => window.contentView.children.find((child) => child.webContents &&
-      child.webContents !== window.webContents && !views.includes(child));
+      child.webContents !== window.webContents && !views.includes(child) && child.getVisible());
     const openSite = async () => {
       await click(site);
       await until("site information takes focus in a separate native view", async () => {
@@ -1618,8 +1624,22 @@ async function verifyShellUi(window, js) {
     }
   }
   await focus(".panel-resizer");
-  await key("Home");
+  window.webContents.sendInputEvent({ type: "keyDown", keyCode: "Home" });
+  window.webContents.sendInputEvent({ type: "keyUp", keyCode: "Home" });
   await until("keyboard resize to 280", () => js(() => document.querySelector(".panel-resizer").getAttribute("aria-valuenow") === "280"));
+  window.webContents.debugger.attach("1.3");
+  try {
+    const { root } = await window.webContents.debugger.sendCommand("DOM.getDocument");
+    const { nodeId } = await window.webContents.debugger.sendCommand("DOM.querySelector", { nodeId: root.nodeId, selector: ".panel-resizer" });
+    await window.webContents.debugger.sendCommand("CSS.enable");
+    await window.webContents.debugger.sendCommand("CSS.forcePseudoState", { nodeId, forcedPseudoClasses: ["focus-visible"] });
+    await until("keyboard panel focus shows the edge and grip without a rectangular outline", () => js(() => {
+      const grip = document.querySelector(".panel-resizer");
+      return grip.matches(":focus-visible") && getComputedStyle(grip).outlineStyle === "none" &&
+        Number(getComputedStyle(grip, "::before").opacity) > 0 && Number(getComputedStyle(grip, "::after").opacity) > 0;
+    }));
+    await window.webContents.debugger.sendCommand("CSS.forcePseudoState", { nodeId, forcedPseudoClasses: [] });
+  } finally { window.webContents.debugger.detach(); }
   const panelGrip = await js(() => {
     const grip = document.querySelector(".panel-resizer").getBoundingClientRect();
     const sidebar = document.querySelector(".sidebar").getBoundingClientRect();
@@ -1631,6 +1651,8 @@ async function verifyShellUi(window, js) {
     await window.webContents.debugger.sendCommand("Input.dispatchMouseEvent", { type: "mousePressed", x: panelGrip.x, y: panelGrip.y, button: "left", buttons: 1, clickCount: 1 });
     await until("panel drag state appears on press", () => js(() => document.querySelector(".panel-resizer").classList.contains("dragging") &&
       document.body.classList.contains("panel-dragging")));
+    assert(await js(() => getComputedStyle(document.querySelector(".panel-resizer")).outlineStyle === "none"),
+      "pointer dragging never outlines the full-height panel grip");
     await window.webContents.debugger.sendCommand("Input.dispatchMouseEvent", { type: "mouseMoved", x: panelGrip.x - 64, y: panelGrip.y, button: "left", buttons: 1 });
     await until("panel and native page follow the same drag frame", async () => await js(() => document.querySelector(".panel-resizer").getAttribute("aria-valuenow") === "344") &&
       page.getBounds().x + page.getBounds().width === Math.round(panelGrip.x - 6 - 64));
@@ -1949,6 +1971,156 @@ async function verifyAgentScrolling(window, js) {
       await wheel(selector, 0, 70 * direction);
       await until(`vertical wheel at the ${edge} of ${label} scrolls the Agent log`, async () => ((await position(selector)).log - before.log) * direction > 0);
     }
+  }
+}
+
+// The omnibox suggestions dropdown hangs into the page area, so it is drawn in its own native view stacked
+// above the tab view. The shell keeps the rows, the keyboard and the focus; the view only reports
+// pointer intent, and stale reports about replaced rows are dropped.
+async function verifyOmniboxSuggestions(window, js) {
+  const pageUrl = `file://${join(__dirname, "pages", "tab-a.html")}`;
+  await js((url) => window.oab.tabs.create(url), pageUrl);
+  let page = null;
+  await until("local page opens in a visible tab view", () => {
+    page = window.contentView.children.find((child) => child.getVisible() && child.webContents?.getURL().includes("tab-a.html")) ?? null;
+    return Boolean(page?.getVisible());
+  });
+  // The suggestions view is the visible child that is neither the shell nor the tab view under test.
+  const suggestionView = () => window.contentView.children.find((child) => child.webContents &&
+    child.webContents !== window.webContents && child !== page && child.getVisible());
+  const type = (value) => js((value) => {
+    const input = document.querySelector(".omnibox input");
+    input.focus();
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  }, value);
+  const key = (key) => js((key) => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })), key);
+  const focusedInput = () => js(() => document.activeElement?.matches(".omnibox input"));
+  const shownRows = (view) => view.webContents.executeJavaScript(`[...document.querySelectorAll(".suggest-row")].map((row) => ({
+    text: row.querySelector(".suggest-text").textContent, bold: row.querySelector(".suggest-text b")?.textContent ?? null,
+    on: row.classList.contains("on"), history: Boolean(row.querySelector(".suggest-remove")),
+  }))`);
+  const rows = [
+    { kind: "history", text: "OAB first page", url: "https://first.example/", id: 11 },
+    { kind: "history", text: "https://second.example/oab", url: "https://second.example/oab", id: 12 },
+  ];
+  const removed = [];
+  ipcMain.removeHandler("omnibox:suggest");
+  ipcMain.removeHandler("omnibox:search-suggest");
+  ipcMain.removeHandler("omnibox:remove-history");
+  ipcMain.handle("omnibox:suggest", (_e, query) => rows.filter((row) => row.text.toLowerCase().includes(String(query).toLowerCase())));
+  ipcMain.handle("omnibox:search-suggest", () => [{ kind: "suggest", text: "oab engine suggestion" }]);
+  ipcMain.handle("omnibox:remove-history", (_e, id) => { removed.push(id); rows.splice(rows.findIndex((row) => row.id === id), 1); });
+  try {
+    const pageBounds = page.getBounds();
+    await type("oab");
+    await until("suggestions open in a native view above the page", async () => {
+      const view = suggestionView();
+      return view?.getVisible() && await view.webContents.executeJavaScript('document.querySelectorAll(".suggest-row").length === 3');
+    });
+    const view = suggestionView();
+    const bounds = view.getBounds();
+    const field = await js(() => { const r = document.querySelector(".omnibox").getBoundingClientRect(); return { x: r.left, y: r.bottom + 6, width: r.width }; });
+    assert(Math.abs(bounds.x - field.x) <= 1 && Math.abs(bounds.y - field.y) <= 1 && Math.abs(bounds.width - field.width) <= 1,
+      "the suggestions view sits directly under the address pill");
+    assert(bounds.y < pageBounds.y + pageBounds.height && bounds.y + bounds.height > pageBounds.y &&
+      bounds.x < pageBounds.x + pageBounds.width && bounds.x + bounds.width > pageBounds.x, "the suggestions overlap the page area");
+    assert(window.contentView.children.indexOf(view) > window.contentView.children.indexOf(page), "the suggestions view is stacked above the page view");
+    assert(page.getVisible() && page.getBounds().y === pageBounds.y, "the page stays visible and in place under the suggestions");
+    assert(await view.webContents.executeJavaScript('!window.oab && document.querySelector("[role=listbox]").getAttribute("aria-label") === "地址与搜索建议"'),
+      "the suggestions view has the listbox and no shell APIs");
+    assert.deepEqual(await shownRows(view), [
+      { text: "OAB first page", bold: "OAB", on: false, history: true },
+      { text: "https://second.example/oab", bold: "oab", on: false, history: true },
+      { text: "oab engine suggestion", bold: "oab", on: false, history: false },
+    ], "history rows come first, the draft is bolded, and only history rows offer removal");
+    await js(() => document.querySelector(".omnibox input").focus());
+    await key("ArrowDown");
+    await until("ArrowDown highlights the first row in the view and the field shows its address", async () =>
+      (await shownRows(suggestionView())).map((row) => row.on).join() === "true,false,false" &&
+      await js(() => document.querySelector(".omnibox input").value === "https://first.example/"));
+    await key("ArrowDown");
+    await until("ArrowDown moves the highlight to the second row", async () =>
+      (await shownRows(suggestionView())).map((row) => row.on).join() === "false,true,false");
+    const view2 = suggestionView();
+    const { height } = view2.getBounds();
+    view2.webContents.sendInputEvent({ type: "mouseMove", x: 40, y: Math.round(height - 7 - 30 / 2) });
+    await until("hovering a row in the view moves the highlight through the shell", async () =>
+      (await shownRows(view2)).map((row) => row.on).join() === "false,false,true");
+    assert(await focusedInput(), "hovering the suggestions keeps keyboard focus in the address bar");
+    const navigated = new Promise((resolve) => page.webContents.once("did-start-navigation", (_event, url) => resolve(url)));
+    view2.webContents.sendInputEvent({ type: "mouseDown", button: "left", clickCount: 1, x: 40, y: Math.round(height - 7 - 30 / 2) });
+    view2.webContents.sendInputEvent({ type: "mouseUp", button: "left", clickCount: 1, x: 40, y: Math.round(height - 7 - 30 / 2) });
+    // The network is not part of this check: the navigation starting is the proof of the click.
+    assert.equal(await navigated, "https://www.google.com/search?q=oab%20engine%20suggestion", "clicking a search suggestion searches for it");
+    page.webContents.stop();
+    await until("the chosen suggestion closes the suggestions view", async () => !suggestionView()?.getVisible() && !(await focusedInput()));
+
+    await type("oab");
+    await until("typing reopens the suggestions view", async () => {
+      const reopened = suggestionView();
+      return reopened?.getVisible() && await reopened.webContents.executeJavaScript('document.querySelectorAll(".suggest-row").length === 3');
+    });
+    await suggestionView().webContents.executeJavaScript('document.querySelector(".suggest-remove").click()');
+    await until("the row's remove button deletes that history entry and row", async () =>
+      (await shownRows(suggestionView())).map((row) => row.text).join() === "https://second.example/oab,oab engine suggestion");
+    assert.deepEqual(removed, [11], "removal goes through the history store");
+    // A press in the view moved native focus to it; the shell must hold it again for typing and keys.
+    await until("removing a row returns keyboard focus to the address bar", () => js(() => document.hasFocus() && document.activeElement?.matches(".omnibox input")));
+    assert(await js(() => document.querySelector(".omnibox input").value === "oab"), "returning focus keeps the typed draft");
+    await key("Escape");
+    await until("Escape closes the suggestions and keeps the typed text", async () => !suggestionView()?.getVisible() &&
+      await js(() => document.querySelector(".omnibox input").value === "oab"));
+
+    await type("oa");
+    const closed = (label) => until(label, async () => !suggestionView()?.getVisible() &&
+      await js(() => document.querySelector(".omnibox input").getAttribute("aria-expanded") === "false" && document.querySelector(".omnibox input").value !== "oa"));
+    const reopen = async () => {
+      await type("oa");
+      await until("suggestions reopen once the text changes", async () => suggestionView()?.getVisible());
+    };
+    await reopen();
+    // Chrome closes the dropdown on a click in the tab strip or the toolbar's empty space. Those are
+    // window-drag regions that swallow clicks, so they must take the click while the suggestions show.
+    const blank = await js(() => {
+      for (const selector of [".top-tabs-slot", ".topbar"]) {
+        const region = document.querySelector(selector);
+        if (!region) continue;
+        const r = region.getBoundingClientRect();
+        if (r.height === 0) continue;
+        for (let x = r.right - 12; x > r.left; x -= 8) {
+          const y = r.top + r.height / 2;
+          if (document.elementFromPoint(x, y) === region) return { x: Math.round(x), y: Math.round(y), selector };
+        }
+      }
+      return null;
+    });
+    assert(blank, "the chrome has an empty spot to click");
+    assert.equal(await js((selector) => getComputedStyle(document.querySelector(selector)).getPropertyValue("-webkit-app-region"), blank.selector), "no-drag",
+      "drag regions take clicks while the suggestions show");
+    window.webContents.sendInputEvent({ type: "mouseDown", button: "left", clickCount: 1, x: blank.x, y: blank.y });
+    window.webContents.sendInputEvent({ type: "mouseUp", button: "left", clickCount: 1, x: blank.x, y: blank.y });
+    await closed("clicking an empty chrome area closes the suggestions and restores the page URL");
+    assert.equal(await js((selector) => getComputedStyle(document.querySelector(selector)).getPropertyValue("-webkit-app-region"), blank.selector), "drag",
+      "the window can be dragged again once the suggestions are closed");
+
+    await reopen();
+    // A press on the page reaches the main process before the page, which reports it to the shell.
+    page.webContents.sendInputEvent({ type: "mouseDown", button: "left", clickCount: 1, x: 20, y: pageBounds.height - 20 });
+    page.webContents.sendInputEvent({ type: "mouseUp", button: "left", clickCount: 1, x: 20, y: pageBounds.height - 20 });
+    await closed("a click on the page closes the suggestions");
+
+    await reopen();
+    // Another app taking focus closes the dropdown as well; the blur path asks which view took focus.
+    await js(() => window.dispatchEvent(new Event("blur")));
+    await closed("the window losing focus closes the suggestions");
+    await js(() => document.querySelector(".omnibox input").blur());
+    console.log("PASS: omnibox suggestions render above the page in a native view; keyboard, hover, click, remove, Escape, chrome click, page focus and window blur");
+  } finally {
+    ipcMain.removeHandler("omnibox:suggest");
+    ipcMain.removeHandler("omnibox:search-suggest");
+    ipcMain.removeHandler("omnibox:remove-history");
+    ipcMain.handle("omnibox:suggest", (_e, query) => []);
   }
 }
 

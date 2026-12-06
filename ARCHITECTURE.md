@@ -111,6 +111,19 @@ and the main process's `contentBounds` uses the same numbers plus the live `pane
 `--panel-w`, `--rail-w`, `--strip-top`, `--header-h`, `--page-top` (page area, below the bookmarks
 band) and `--panel-top` (sidebar top: vertical layout keeps it beside the bookmarks bar).
 
+Two shell popups hang into the page area, where no DOM element can be shown above a page view, so each
+one is its own `WebContentsView` stacked above the tab views by the main process and loaded from the
+same renderer bundle: the site-info popup and the omnibox suggestions dropdown (`--oab-site-info` and
+`--oab-omnibox-popup` in `additionalArguments` select the view). The shell keeps keyboard focus and
+owns the dropdown's state (`shell.setOmniboxPopup` sends the rows, the selection and the omnibox
+rectangle; the main process keeps the view between uses, re-attaches it on top when it is shown and
+drops pointer reports that name a superseded row set). A press in the dropdown moves native focus to
+its view; `shell.resolveOmniboxBlur` tells the shell whether the address bar's blur was that (focus is
+returned to the shell and editing continues) or a click elsewhere (the dropdown closes). Like Chrome, the
+dropdown also closes when a page is pressed or takes focus (`TabManagerOptions.onPageInteract` →
+`shell.onOmniboxPopupDismiss`) or the shell window loses focus, and the title-bar drag regions take
+clicks while it is open (`body.omnibox-editing`) so a click on empty chrome closes it.
+
 The Agent panel follows Tabbit 1.23.15's measured interaction and visual structure (ADR 0012): four
 header actions, a local conversation stream with lightweight execution-step disclosure, page context,
 a rounded composer and an upward mode menu. Assistant text streams: the agent forwards `text_delta`

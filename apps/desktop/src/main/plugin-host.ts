@@ -1,5 +1,5 @@
 import { constants } from "node:fs";
-import { mkdtemp, open, rename, rm } from "node:fs/promises";
+import { lstat, mkdtemp, open, rename, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { Worker } from "node:worker_threads";
 import { z } from "zod";
@@ -33,7 +33,11 @@ const failure = (error: string): PluginResult => ({ ok: false, error });
 
 /** Bounded regular files only. Reject symlinks, devices and pipes even if selected by the user. */
 async function readPluginFile(path: string, max: number): Promise<string> {
-  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  // Windows does not define O_NOFOLLOW/O_NONBLOCK. Check the directory entry explicitly so a
+  // symlink cannot be silently opened as its target; O_NOFOLLOW still closes the race on Unix.
+  const pathInfo = await lstat(path);
+  if (!pathInfo.isFile() || pathInfo.size > max) throw new Error("插件文件必须是普通文件且未超过大小上限");
+  const file = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   try {
     const info = await file.stat();
     if (!info.isFile() || info.size > max) throw new Error("插件文件必须是普通文件且未超过大小上限");

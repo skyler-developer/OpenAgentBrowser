@@ -4,6 +4,7 @@ const { mkdtemp, mkdir, readFile, rm, symlink, writeFile } = require("node:fs/pr
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { app, BrowserWindow, dialog, Menu } = require("electron");
+const { removeProfile } = require("./cleanup-profile.cjs");
 
 const demo = join(__dirname, "plugins", "tab-inspector");
 const watchdog = setTimeout(() => { console.error("plugin verification timed out"); app.exit(1); }, 45_000);
@@ -261,7 +262,7 @@ async function main() {
     Menu.prototype.popup = originalPopup;
     dialog.showOpenDialog = originalDialog;
     for (const window of BrowserWindow.getAllWindows()) window.destroy();
-    await rm(profile, { recursive: true, force: true, maxRetries: 3 });
+    await removeProfile(profile);
   }
 }
 

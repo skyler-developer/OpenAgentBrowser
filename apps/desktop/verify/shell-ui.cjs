@@ -1,12 +1,13 @@
 // Verify the built desktop shell in Electron with a disposable profile and local pages.
 const assert = require("node:assert/strict");
 const { execFile } = require("node:child_process");
-const { copyFile, mkdtemp, mkdir, readFile, realpath, rm, writeFile } = require("node:fs/promises");
+const { copyFile, mkdtemp, mkdir, readFile, realpath, writeFile } = require("node:fs/promises");
 const { readFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { promisify } = require("node:util");
 const { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, screen, session } = require("electron");
+const { removeProfile } = require("./cleanup-profile.cjs");
 
 async function until(label, predicate) {
   const end = Date.now() + 5000;
@@ -15,6 +16,13 @@ async function until(label, predicate) {
     await new Promise((resolve) => setTimeout(resolve, 30));
   }
   assert.fail(`timed out: ${label}`);
+}
+
+async function writeWindowCapture(file, window) {
+  // Electron 45 can leave both capturePage() and CDP capture pending for this harness on Windows.
+  // Screenshots are diagnostic artifacts; the layout and theme assertions still run everywhere.
+  if (process.platform === "win32") return;
+  await writeFile(file, (await window.capturePage()).toPNG());
 }
 
 async function launchShell(profile) {
@@ -82,7 +90,7 @@ async function main() {
   } finally {
     nativeTheme.themeSource = sourceTheme;
     for (const window of BrowserWindow.getAllWindows()) window.destroy();
-    await rm(profile, { recursive: true, force: true, maxRetries: 3 });
+    await removeProfile(profile);
   }
 }
 
@@ -281,7 +289,7 @@ async function verifySettingsExperience(window, js, settingsFile) {
         getComputedStyle(settings).backgroundColor === (theme === "dark" ? "rgb(31, 31, 35)" : "rgb(244, 244, 245)") &&
         getComputedStyle(content).opacity === "1";
     }, theme));
-    await writeFile(`/tmp/oab-settings-${theme}.png`, (await window.capturePage()).toPNG());
+    await writeWindowCapture(`/tmp/oab-settings-${theme}.png`, window);
     assert(await js(() => {
       const body = document.querySelector(".settings-body");
       const group = document.querySelector(".settings-group");
@@ -294,7 +302,7 @@ async function verifySettingsExperience(window, js, settingsFile) {
     const body = document.querySelector(".settings-body").getBoundingClientRect();
     return body.top >= sidebar.bottom && document.querySelector(".settings-body").scrollWidth <= document.querySelector(".settings-body").clientWidth;
   }));
-  await writeFile("/tmp/oab-settings-narrow-dark.png", (await window.capturePage()).toPNG());
+  await writeWindowCapture("/tmp/oab-settings-narrow-dark.png", window);
   window.setContentSize(1180, 690);
   await click('button[aria-label="Close settings"]');
   await until("settings close after all edits are saved", () => js(() => !document.querySelector(".settings") && document.activeElement?.matches('button[title="设置"]')));
@@ -503,11 +511,11 @@ async function verifyProjectSelection(window, js, profile) {
     nativeTheme.themeSource = "light";
     await until("project picker light screenshot", () => js(() => matchMedia("(prefers-color-scheme: light)").matches));
     await settle();
-    await writeFile("/tmp/oab-project-picker-light.png", (await window.capturePage()).toPNG());
+    await writeWindowCapture("/tmp/oab-project-picker-light.png", window);
     nativeTheme.themeSource = "dark";
     await until("project picker dark screenshot", () => js(() => matchMedia("(prefers-color-scheme: dark)").matches && Boolean(document.querySelector(".project-switcher .settings-select-menu"))));
     await settle();
-    await writeFile("/tmp/oab-project-picker-dark.png", (await window.capturePage()).toPNG());
+    await writeWindowCapture("/tmp/oab-project-picker-dark.png", window);
     nativeTheme.themeSource = originalTheme;
     await key("Escape");
 
@@ -558,7 +566,7 @@ async function verifyNewTabWindow(window, js) {
   window.setContentSize(1280, 800);
   await until("full new-tab window ready", () => js(() => matchMedia("(prefers-color-scheme: dark)").matches &&
     Boolean(document.querySelector(".agent-panel.new-tab.empty") && document.querySelector(".top-tabs-slot"))));
-  await writeFile("/tmp/oab-new-tab-window-dark.png", (await window.capturePage()).toPNG());
+  await writeWindowCapture("/tmp/oab-new-tab-window-dark.png", window);
   window.setContentSize(640, 600);
   await until("narrow new-tab composer stays within the window", () => js(() => {
     const composer = document.querySelector(".agent-panel.new-tab.empty .agent-input");
@@ -566,7 +574,7 @@ async function verifyNewTabWindow(window, js) {
     return rect.left >= 0 && rect.right <= innerWidth && composer.scrollWidth <= composer.clientWidth &&
       document.documentElement.scrollWidth === innerWidth;
   }));
-  await writeFile("/tmp/oab-new-tab-window-narrow-dark.png", (await window.capturePage()).toPNG());
+  await writeWindowCapture("/tmp/oab-new-tab-window-narrow-dark.png", window);
   console.log("PASS: new tab full-window and narrow layouts keep one composer without overflow");
   await verifyNewTabComposerActions(window, js);
   await verifyNewTabSuggestions(window, js);
@@ -1261,7 +1269,7 @@ async function verifyThemeRestart(settingsFile) {
     assert.match(stdout, /PASS: saved theme restored at startup/);
     console.log(stdout.trim());
   } finally {
-    await rm(profile, { recursive: true, force: true, maxRetries: 3 });
+    await removeProfile(profile);
   }
 }
 
@@ -1719,6 +1727,7 @@ async function verifyParallelConversations(window, js, until) {
   // Sending from the new-tab surface keeps the history column open and the header actions in place.
   await js(() => document.querySelector('.agent-head button[aria-label="展开历史会话"]').click());
   await until("history column reopens", () => js(() => Boolean(document.querySelector(".history-column"))));
+  await js(() => Promise.all(document.querySelector(".agent-panel").getAnimations().map((animation) => animation.finished)));
   const toggleRect = () => js(() => { const r = document.querySelector('.agent-head button[aria-label="收起历史会话"]').getBoundingClientRect(); return [Math.round(r.left), Math.round(r.top)]; });
   const before = await toggleRect();
   await submit("第三条");

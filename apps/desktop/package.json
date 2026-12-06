@@ -17,12 +17,14 @@
     "verify:cdp": "electron verify/main.cjs",
     "verify:agent": "electron verify/main.cjs --agent",
     "verify:ui": "electron verify/shell-ui.cjs",
+    "verify:images": "electron verify/composer-images.cjs",
     "verify:plugins": "electron verify/plugins.cjs",
     "verify:extensions": "node verify/extensions.cjs",
     "verify:extensions:store": "node verify/store-extensions.cjs",
     "vendor": "node verify/vendor.mjs"
   },
   "dependencies": {
+    "@lexical/react": "0.53.0",
     "@oab/agent-core": "workspace:*",
     "@oab/plugin-sdk": "workspace:^",
     "@oab/plugin-tab-groups": "workspace:^",
@@ -30,6 +32,7 @@
     "@oab/plugin-vertical-tabs": "workspace:^",
     "electron-chrome-extensions": "4.10.0",
     "electron-chrome-web-store": "0.13.0",
+    "lexical": "0.53.0",
     "quickjs-wasi": "3.6.2",
     "react": "19.3.1",
     "react-dom": "19.3.1",

@@ -8,6 +8,10 @@ const { join } = require("node:path");
 const { promisify } = require("node:util");
 const { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, screen, session } = require("electron");
 const { removeProfile } = require("./cleanup-profile.cjs");
+const { COMPOSER, composerInstall, composerSet } = require("./composer.cjs");
+
+/** Optional, set once the shell window exists: extra state printed with a timeout. */
+let diagState = async () => "";
 
 async function until(label, predicate) {
   const end = Date.now() + 5000;
@@ -15,7 +19,7 @@ async function until(label, predicate) {
     if (await predicate()) return;
     await new Promise((resolve) => setTimeout(resolve, 30));
   }
-  assert.fail(`timed out: ${label}`);
+  assert.fail(`timed out: ${label}${(await diagState()) ? ` — ${await diagState()}` : ""}`);
 }
 
 async function writeWindowCapture(file, window) {
@@ -37,6 +41,9 @@ async function launchShell(profile) {
   // the console so failures name the actual error instead.
   window.webContents.on("console-message", (_event, _level, message) => { if (message.includes("error") || message.includes("Error")) console.log(`[renderer] ${message}`); });
   const js = (fn, ...args) => window.webContents.executeJavaScript(`(${fn})(...${JSON.stringify(args)})`);
+  await js(composerInstall);
+  // Focus-dependent steps cannot pass while another app owns the keyboard; a timeout says so.
+  diagState = async () => `shellFocus=${window.isFocused()} documentFocus=${await js(() => document.hasFocus())} active=${await js(() => document.activeElement?.outerHTML.slice(0, 90))}`;
   // This harness never runs a real agent utility process (its CDP endpoint is not up by the time the
   // shell starts), and the model settings page reads the provider catalog from that process. Stub
   // the catalog IPC with a representative DTO slice; the real catalog is covered by
@@ -424,12 +431,7 @@ async function verifyModelSwitcher(window, js, settingsFile) {
   });
   const listTabs = () => js(async () => await window.oab.tabs.list());
   const submit = async (text) => {
-    await js((text) => {
-      const field = document.querySelector("textarea[aria-label='输入任务']");
-      field.focus();
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(field, text);
-      field.dispatchEvent(new Event("input", { bubbles: true }));
-    }, text);
+    await js(composerSet, COMPOSER, text);
     await until("send button enables", () => js(() => !document.querySelector("button.send[aria-label='发送']").disabled));
     await js(() => document.querySelector("button.send[aria-label='发送']").click());
   };
@@ -440,7 +442,7 @@ async function verifyModelSwitcher(window, js, settingsFile) {
   assert(await js(() => document.querySelectorAll(".agent-log .entry").length === 3), "the model event renders no entry of its own");
 
   await js(() => window.oab.tabs.create());
-  await until("second blank tab starts a fresh conversation", () => js(() => Boolean(document.querySelector(".agent-panel.new-tab.empty textarea[aria-label='输入任务']"))));
+  await until("second blank tab starts a fresh conversation", () => js(() => Boolean(document.querySelector(".agent-panel.new-tab.empty [role='textbox'][aria-label='输入任务']"))));
   const secondTab = (await listTabs()).find((tab) => tab.active).id;
   await submit("第二个会话的模型");
   await until("the second conversation announces its own model", async () => (await footer()).includes("任务模型 model-2"));
@@ -451,7 +453,7 @@ async function verifyModelSwitcher(window, js, settingsFile) {
   // Leave the active tab as the later verifies expect it: a blank tab with an empty conversation.
   // The other tabs stay (Ctrl-Tab cycling needs more than one).
   await js(() => window.oab.tabs.create());
-  await until("a fresh blank tab is active", () => js(() => Boolean(document.querySelector(".agent-panel.new-tab.empty textarea[aria-label='输入任务']"))));
+  await until("a fresh blank tab is active", () => js(() => Boolean(document.querySelector(".agent-panel.new-tab.empty [role='textbox'][aria-label='输入任务']"))));
   console.log("PASS: model switcher opens upward with search, keyboard, failure recovery and the settings entry; tasks show their actual model and parallel conversations never cross");
 }
 
@@ -532,11 +534,7 @@ async function verifyProjectSelection(window, js, profile) {
       if (id > 1) window.webContents.send("agent:event", taskId, { kind: "done", id, text: "完成", sessionFile });
       return Promise.resolve(taskId);
     });
-    await js(() => {
-      const field = document.querySelector(".agent-panel.new-tab textarea[aria-label='输入任务']");
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(field, "读取当前项目");
-      field.dispatchEvent(new Event("input", { bubbles: true }));
-    });
+    await js(composerSet, ".agent-panel.new-tab " + COMPOSER, "读取当前项目");
     await until("project task send enables", () => js(() => !document.querySelector(".agent-panel.new-tab button.send")?.disabled));
     await click(".agent-panel.new-tab button.send");
     await until("project prompt reaches main with the selected id", () => calls.length === 1 && js(() => document.querySelector(".agent-log")?.textContent.includes("项目任务已收到")));
@@ -584,8 +582,8 @@ async function verifyNewTabWindow(window, js) {
 
 async function verifyLiveBingSuggestions(js) {
   await js(() => window.oab.tabs.create());
-  const field = ".agent-panel.new-tab.empty .agent-input textarea";
-  await until("new tab ready for a live Bing request", () => js((field) => document.querySelector(field)?.value === "" && Boolean(document.querySelector(".agent-panel.new-tab .mode-trigger:enabled")), field));
+  const field = ".agent-panel.new-tab.empty .agent-input " + COMPOSER;
+  await until("new tab ready for a live Bing request", () => js((field) => window.__oabComposerText(field) === "" && Boolean(document.querySelector(".agent-panel.new-tab .mode-trigger:enabled")), field));
   const originalFetch = globalThis.fetch;
   const attempts = [];
   globalThis.fetch = async (url, options) => {
@@ -602,12 +600,7 @@ async function verifyLiveBingSuggestions(js) {
     }
   };
   try {
-    await js((field) => {
-      const input = document.querySelector(field);
-      input.focus();
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(input, "北京天气");
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    }, field);
+    await js(composerSet, field, "北京天气");
     await until("live Bing returns autocomplete suggestions to the composer", () => js(() => document.querySelectorAll(".composer-suggestion").length > 0));
     console.log("PASS: live Bing suggestions render in the new-tab composer");
   } catch (error) {
@@ -618,14 +611,8 @@ async function verifyLiveBingSuggestions(js) {
 }
 
 async function verifyNewTabComposerActions(window, js) {
-  const selector = ".agent-panel.new-tab .agent-input textarea";
-  const setDraft = (value) => js((selector, value) => {
-    const field = document.querySelector(selector);
-    field.focus();
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(field, value);
-    field.setSelectionRange(value.length, value.length);
-    field.dispatchEvent(new Event("input", { bubbles: true }));
-  }, selector, value);
+  const selector = ".agent-panel.new-tab .agent-input " + COMPOSER;
+  const setDraft = (value) => js(composerSet, selector, value);
   const key = (key, modifiers = {}) => js((key, modifiers) => document.activeElement.dispatchEvent(
     new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...modifiers })), key, modifiers);
   const actionLabels = () => js(() => [...document.querySelectorAll(".composer-action-label")].map((label) => label.textContent));
@@ -645,7 +632,7 @@ async function verifyNewTabComposerActions(window, js) {
   assert(await js(() => document.activeElement.matches(".composer-action:first-child")), "Up selects the chat action");
   await key("Escape");
   assert.deepEqual(await actionLabels(), [], "Escape dismisses the input actions");
-  assert(await js((selector) => document.activeElement.matches(selector) && document.activeElement.value.length > 0, selector), "Escape returns focus and keeps the draft");
+  assert(await js((selector) => document.activeElement.matches(selector) && window.__oabComposerText(selector).length > 0, selector), "Escape returns focus and keeps the draft");
 
   const prompts = [];
   let promptSeq = 0;
@@ -699,17 +686,13 @@ async function verifyNewTabComposerActions(window, js) {
 }
 
 async function verifyNewTabSuggestions(window, js) {
-  const field = ".agent-input textarea";
+  const field = ".agent-input " + COMPOSER;
   const draft = "北京 & 天气";
   const terms = [`${draft}预报`, `${draft}一周`, `${draft}第3条`];
-  const type = (text, compositionEvent) => js((field, text, compositionEvent) => {
-    const input = document.querySelector(field);
-    input.focus();
-    if (compositionEvent) input.dispatchEvent(new CompositionEvent(compositionEvent, { bubbles: true }));
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(input, text);
-    input.setSelectionRange(text.length, text.length);
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-  }, field, text, compositionEvent);
+  const type = async (text, compositionEvent) => {
+    if (compositionEvent) await js((field, compositionEvent) => document.querySelector(field).dispatchEvent(new CompositionEvent(compositionEvent, { bubbles: true })), field, compositionEvent);
+    await js(composerSet, field, text);
+  };
   const rows = () => js(() => [...document.querySelectorAll(".composer-suggestion .composer-action-query")].map((row) => row.textContent));
   const requests = [];
   const https = window.contentView.children.find((view) => view.webContents !== window.webContents && view.webContents).webContents.session.protocol;
@@ -734,7 +717,7 @@ async function verifyNewTabSuggestions(window, js) {
     assert.deepEqual(requests, [], "IME composition must not be sent to Bing");
     await type("旧关键词", "compositionend");
     await until("committed text requests Bing suggestions", () => Boolean(resolveOlder)).catch(async (error) => {
-      const state = await js(async (field) => ({ active: (await window.oab.tabs.list()).find((tab) => tab.active), draft: document.querySelector(field).value, focused: document.activeElement?.matches(field) }), field);
+      const state = await js(async (field) => ({ active: (await window.oab.tabs.list()).find((tab) => tab.active), draft: window.__oabComposerText(field), focused: document.activeElement?.matches(field) }), field);
       throw new Error(`${error.message}: ${JSON.stringify({ requests, requestUserAgent, ...state })}`);
     });
     await type("北");
@@ -1395,8 +1378,8 @@ async function verifyShellUi(window, js) {
   assert(await js(() => document.querySelector(".omnibox input").value === "" &&
     !document.querySelector('button[aria-label="Site information"], .site-panel')),
   "a blank new tab does not show a site information button or dialog");
-  assert(await js(() => document.querySelectorAll('.agent-panel.new-tab.empty textarea[aria-label="输入任务"]').length === 1 &&
-    document.querySelectorAll('textarea[aria-label="输入任务"]').length === 1 &&
+  assert(await js(() => document.querySelectorAll('.agent-panel.new-tab.empty [role="textbox"][aria-label="输入任务"]').length === 1 &&
+    document.querySelectorAll('[role="textbox"][aria-label="输入任务"]').length === 1 &&
     !document.querySelector(".chat-toggle") && document.querySelector(".sidebar").getBoundingClientRect().right === innerWidth),
   "the blank tab has one full-page composer and no sidebar composer or Chat toggle");
   assert(await js(() => Boolean(document.querySelector('.agent-panel.new-tab.empty button[aria-label="新对话"]'))),
@@ -1695,7 +1678,7 @@ async function verifyParallelConversations(window, js, until) {
   ipcMain.handle("agent:prompt", () => Promise.resolve(`synthetic-${++seq}`));
   // A fresh blank tab guarantees the full-page panel (and its event subscription) is mounted.
   await js(() => window.oab.tabs.create());
-  await until("parallel test tab ready", () => js(() => Boolean(document.querySelector(".agent-panel.new-tab.empty textarea[aria-label='输入任务']"))));
+  await until("parallel test tab ready", () => js(() => Boolean(document.querySelector(".agent-panel.new-tab.empty [role='textbox'][aria-label='输入任务']"))));
   const send = (taskId, event) => window.webContents.send("agent:event", taskId, event);
   const thread = () => js(() => ({
     taskId: document.querySelector(".agent-thread").dataset.taskId ?? null,
@@ -1703,12 +1686,7 @@ async function verifyParallelConversations(window, js, until) {
     background: document.querySelector(".background-note")?.textContent ?? "",
   }));
   const submit = async (text) => {
-    await js((text) => {
-      const field = document.querySelector("textarea[aria-label='输入任务']");
-      field.focus();
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(field, text);
-      field.dispatchEvent(new Event("input", { bubbles: true }));
-    }, text);
+    await js(composerSet, COMPOSER, text);
     await until("send button enables", () => js(() => !document.querySelector("button.send[aria-label='发送']").disabled));
     await js(() => document.querySelector("button.send[aria-label='发送']").click());
     await until("prompt attaches to its task", async () => /^synthetic-\d+$/.test((await thread()).taskId ?? ""));
@@ -1793,12 +1771,7 @@ async function verifyPerTabConversations(window, js, until) {
   const chat = (await list()).find((tab) => tab.active).id;
   await until("second blank tab starts a fresh conversation", () => js(() => Boolean(document.querySelector(".agent-panel.new-tab.empty"))));
   const send = (taskId, event) => window.webContents.send("agent:event", taskId, event);
-  await js((text) => {
-    const field = document.querySelector("textarea[aria-label='输入任务']");
-    field.focus();
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(field, text);
-    field.dispatchEvent(new Event("input", { bubbles: true }));
-  }, "标签页自己的会话");
+  await js(composerSet, COMPOSER, "标签页自己的会话");
   await until("send button enables", () => js(() => !document.querySelector("button.send[aria-label='发送']").disabled));
   await js(() => document.querySelector("button.send[aria-label='发送']").click());
   send("synthetic-per-tab", { kind: "text_delta", delta: "B 页的" });

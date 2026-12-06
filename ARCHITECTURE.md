@@ -24,7 +24,8 @@ apps/desktop/            Electron shell
     error-page.ts        failed-navigation copy and metadata for the shell-rendered error surface
     agent.ts             AgentProcess: forks the agent utility process and relays MessagePort events
     settings.ts          settings.json / secrets.json (safeStorage) and the dev .env loader
-    task-store.ts        task records (task.json + task.jsonl, newest 500)
+    task-store.ts        task records (task.json + task.jsonl, newest 500; pasted images stored beside them)
+    prompt-images.ts     validation of the images a prompt IPC carries, and their task-directory file names
     project-store.ts     canonical local projects, recent order and default selection (projects.json, newest 24)
     network-log.ts       per-tab API log (ADR 0008): CDP Network session per page view -> index.jsonl + <seq>.json / .jsonl
   src/preload/           Sandboxed preload exposing window.oab.{tabs,omnibox,agent,history,browserHistory,
@@ -32,14 +33,18 @@ apps/desktop/            Electron shell
                          extension-compat.ts aligns browser.* with the enhanced chrome.* APIs
   src/renderer/src/      React shell and UI composition
     main.tsx, App.tsx     app assembly, window snapshot, slot geometry and capability injection
-    AgentPanel.tsx       conversation, task events, mode menu and composer; Markdown.tsx renders safe Markdown
+    AgentPanel.tsx       conversation, task events, mode menu; mirrors the composer draft and sends it; Markdown.tsx renders safe Markdown
+    Composer.tsx         the composer: Lexical plain-text editor with inline image chips (DecoratorNode); reports the draft
+    PanelIcon.tsx        the panel's stroke icons
     ProjectPicker.tsx    recent-project/native-folder menu; ConversationStore fixes the project per conversation
     agent-panel.css      Tabbit-aligned panel tokens and layouts; loaded after app.css
     product-plugin-host/ bundled provider selection, slot mounting and desktop-to-SDK capability adapter
     product-plugins/     static registration list; imports plugin packages and their CSS by package name
     installed-plugin-ui/ settings UI and subscriptions for sandboxed third-party plugins
   src/shared/            IPC channel names, payload shapes and the LAYOUT constants shared with the main process
-  verify/                Electron checks; extensions*.cjs covers local MV3 and opt-in real-store verification
+  verify/                Electron checks; extensions*.cjs covers local MV3 and opt-in real-store verification;
+                         composer.cjs drives the Lexical composer for the scripts; composer-images.cjs drives pasted
+                         images through the real agent to a local fake model
 packages/agent-core/     Agent core on the pi SDK. No Electron, no Playwright.
   src/index.ts           createBrowserAgentSession: pi session with coding-agent defaults off
   src/browser-tools.ts   Browser tools as a pi extension, mirroring Playwright's page API (BROWSER_TOOL_NAMES)
@@ -150,7 +155,7 @@ until the menu bar reveals; the shell draws stand-in lights in the strip's clear
 the window title for that duration (Tabbit parity without native code). The fourth header action switches between the existing 360
 and 560px widths through the same `panelWidth` state and main-process bounds contract as dragging;
 it does not introduce another docking layout. Cloud tasks, sharing and other unavailable actions are
-not rendered as decorative buttons.
+not rendered as decorative buttons. The composer takes pasted images as inline chips (see "Pasted images" below).
 
 Consequences worth remembering:
 
@@ -196,6 +201,7 @@ Run from the repository root with Node 24 (`.nvmrc`) and the pnpm version pinned
 | `pnpm verify:cdp` | Phase 2 check: Playwright over CDP from a utility process (opens a window briefly) |
 | `pnpm verify:agent` | Phase 4 check: a real model driving tabs from a utility process — observe-act, a codemode script filling 20 rows, and the permission gate (needs `DEEPSEEK_API_KEY` in `.env`) |
 | `pnpm verify:bench [--repeat N] [--only a,b] [--json file]` | Capability benchmark against the running shell (`pnpm dev` first): 3 M0 tasks, 9 complex-page tasks (nested iframes, virtualised list, canvas terminal), a 400-row table export, cross-origin iframes (read + the terminal-action gate) and the Stop fallback. Reads the shell's debug port from its user-data directory |
+| `pnpm --filter @oab/desktop verify:images` | After `pnpm build`: pasted images in the composer through the real agent process to a local fake model — inline chips (text form, `Remove`, hover preview, keyboard removal, typing after a paste), image-only send, the wire request, the user bubble, history replay, the text-only-model guard and the 280/360/560px sidebars (opens a window briefly; `shell-ui.cjs` stubs the catalog and never starts the agent, so real-agent checks go here) |
 | `node packages/agent-core/verify/cross-gate.mjs <debugPort>` | Terminal-action gate inside a genuinely cross-origin (http page inside a file page) iframe, driven without a model |
 
 ## Browser tools
@@ -259,12 +265,22 @@ Each prompt ends with one summary line in the panel: outcome (`完成` / `已停
 
 `packages/agent-core/src/protocol.ts`. The main process forks `@oab/agent-core/worker` (resolved by path, never imported), hands it a `MessagePort`, and then:
 
-- shell -> agent: `init` (debugging port, selected provider/model/key, agent directory, the window's network log directory), `settings` (on every change; releases idle conversations and retires stale running ones after completion), `tabs`, `prompt` (mode, optional conversation file and main-validated `projectPath`), `reset`, `cancel`, and request-ID-based `modelCatalog.list` / `modelCatalog.discover`
+- shell -> agent: `init` (debugging port, selected provider/model/key, agent directory, the window's network log directory), `settings` (on every change; releases idle conversations and retires stale running ones after completion), `tabs`, `prompt` (mode, optional conversation file, main-validated `projectPath`, optional `images` as base64 of the pasted originals), `reset`, `cancel`, and request-ID-based `modelCatalog.list` / `modelCatalog.discover`
 - agent -> shell: `ready`, `tabs.request`, catalog/discovery responses, `event` (`model` (the prompt's provider/model snapshot), `tool`, assistant `message`, `usage`, `handoff`, `blocked`, `file`, `session`, `done`, `cancelled`, `error`). Tool events include the raw name, arguments and a scrubbed result summary; the model event is task metadata, not a chat message.
 
 Stop is two-step: `cancel` asks the session to abort; if it has not finished within 2 s the shell kills the process — a last resort for a stuck worker that also ends every other conversation running in it (ADR 0013's parallel sessions die with it, each recorded as failed). The next prompt starts a fresh one. Verified with the process frozen: the panel reports `失败 · agent process stopped` about 4 s after Stop and the next prompt works.
 
 pi drops a stopped (aborted) assistant turn from the next request's context by design, so the model cannot see what it already wrote. Before each prompt the worker re-injects the interrupted draft as a custom, UI-hidden message (`salvageInterruptedReply`), so "继续" resumes the partial text; the check is idempotent and also runs on a session reloaded from disk after a kill.
+
+### Pasted images
+
+The composer (`Composer.tsx`, a Lexical plain-text editor; ADR 0017) accepts clipboard bitmaps (⌘V of a screenshot or a copied web image): each one becomes an inline atomic chip — paperclip + file name, `@image.png` as its text form — that sits in the text, steps over with the caret, is removed whole by Backspace, and offers `Remove @image.png` plus a 256px preview on hover. Send works with images alone, and the bytes travel as base64 `PromptImage`s — renderer → `agent.prompt` → `AgentPrompt.images` → `session.prompt(text, { images })`. The editor reports the draft (text and images, in document order) through `onChange`; the panel mirrors it and never keeps a second copy. The rule is by clipboard item, not by origin: anything the clipboard offers as a file with an `image/*` type becomes a chip — a screenshot or copied web image, and equally an image file copied in Finder (named after the file). Non-image files and drag-drop are not accepted (Tabbit 1.23.15, by contrast, ignores a Finder file paste). The split of work matches Tabbit's measured behaviour (keep the original at paste time, scale only when sending):
+
+- `main/prompt-images.ts` validates the IPC payload at the trust boundary: at most 9 images, `image/*` MIME type, well-formed base64, at most 20 MB decoded each and 50 MB per prompt.
+- `TaskStore.begin` writes `attachment-<n>.<ext>` beside `task.json` and records `{ file, name, mimeType }` in `TaskMeta.attachments`; the bytes never enter `task.json`, which every history listing parses. `readConversation` returns them as `TaskDetail.images` data URLs for the replay, `forkCopy` copies the files, and deleting or pruning a task removes them. Both only follow entries whose `file` matches `attachment-<n>.<ext>`, since `task.json` is data read back from disk.
+- pi normalises each image when the prompt is sent (PNG/JPEG/GIF/WebP pass through, other formats become PNG; auto-resize to a 2000px long edge and 4.5 MB, with a size note appended to the text). The conversation file keeps the image, so later turns and a resumed session still see it.
+- A model without `image` input gets a placeholder instead of the picture (pi-ai does this silently), so the composer refuses the send with an error when `modelAcceptsImages` is false and keeps the draft; an unknown selection is not blocked.
+- A prompt with images and no typed text is sent as `IMAGE_ONLY_TEXT` (`（只发送了图片）`), so the task record and the history list keep a non-empty title; the user bubble renders it as images only.
 
 ## User data and settings
 
@@ -276,7 +292,7 @@ Everything lives under Electron's `userData` (`~/Library/Application Support/@oa
 | `projects.json` | stable project ids, canonical paths, names, recent order and default for new conversations (max 24; retained task history re-registers an evicted project on resume) | 选择「不关联项目」只清默认，不删除最近记录 |
 | `secrets.json` | API keys by provider id, encrypted with Electron `safeStorage` (OS keychain); saved keys never return to the renderer | 保存新 Key / 清除 Key / 删除自定义供应商 |
 | `Partitions/oab-main` | the persistent browser profile (logins, storage, cache); temporary windows use in-memory `oab-temp-*` partitions | 设置 → 清除浏览数据 |
-| `tasks/<id>/task.json` + `task.jsonl` | one record per task: the prompt, mode, outcome, model/project snapshots, conversation file, and every agent event as a JSON line; newest 500 kept | — |
+| `tasks/<id>/task.json` + `task.jsonl` | one record per task: the prompt, mode, outcome, model/project snapshots, conversation file, and every agent event as a JSON line; newest 500 kept. Pasted prompt images are stored beside them as `attachment-<n>.<ext>` | — |
 | `agent/sessions/<mode>/*.jsonl` | pi conversation files, one per conversation | 「新对话」 switches to an empty conversation; files stay |
 | `history.json` | browser history (title, URL, visited time; newest 500, 30 s de-duplication) | 历史页「清空」 |
 | `bookmarks.json` | flat bookmarks (no folders by design) | 取消收藏 |

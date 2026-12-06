@@ -318,10 +318,11 @@ export class ConversationStore {
   };
 
   /** Records the user's message and marks the conversation running before the prompt is sent.
-   * Returns the conversation's id: the task id arrives later, possibly after the user moved on. */
-  beginPrompt = (text: string): string => {
+   * Returns the conversation's id: the task id arrives later, possibly after the user moved on.
+   * `images` are the data URLs of the pasted images shown under the message. */
+  beginPrompt = (text: string, images: string[] = []): string => {
     const snapshot = revise(this.active());
-    snapshot.entries = [...snapshot.entries, { key: ++snapshot.lastKey, kind: "user", text }];
+    snapshot.entries = [...snapshot.entries, { key: ++snapshot.lastKey, kind: "user", text, ...(images.length ? { images } : {}) }];
     snapshot.title ||= text;
     snapshot.task = { startedAt: Date.now(), tools: 0, files: 0 };
     snapshot.pendingStarts.clear();

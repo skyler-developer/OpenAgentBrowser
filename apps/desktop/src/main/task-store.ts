@@ -4,7 +4,8 @@
 
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync, appendFileSync } from "node:fs";
 import { join } from "node:path";
-import type { AgentEvent, AgentMode, ConversationDetail, ConversationSummary, ProjectRef, TaskMeta, TaskOutcome } from "../shared/ipc";
+import type { AgentEvent, AgentMode, ConversationDetail, ConversationSummary, ProjectRef, PromptImage, TaskMeta, TaskOutcome } from "../shared/ipc";
+import { attachmentFor } from "./prompt-images";
 
 /** New tasks are kept, oldest removed beyond this count. */
 export const MAX_TASKS = 500;
@@ -13,6 +14,10 @@ export const MAX_TASKS = 500;
 function conversationKey(task: TaskMeta): string {
   return task.sessionFile ? `session:${task.sessionFile}` : `task:${task.id}`;
 }
+
+/** task.json is read back as data, so an attachment entry only counts when it names a file this
+ * store could have written; anything else is ignored instead of being joined into a path. */
+const ATTACHMENT_FILE = /^attachment-\d+\.(png|jpg|gif|webp|bin)$/;
 
 export class TaskStore {
   private readonly userData: string;
@@ -25,9 +30,17 @@ export class TaskStore {
     return join(this.userData, "tasks", id);
   }
 
-  begin(input: { text: string; mode: AgentMode; providerId?: string; providerName?: string; modelId?: string; modelName?: string; projectId?: string; projectName?: string; projectPath?: string }): TaskMeta {
+  begin(input: { text: string; mode: AgentMode; providerId?: string; providerName?: string; modelId?: string; modelName?: string; projectId?: string; projectName?: string; projectPath?: string; images?: PromptImage[] }): TaskMeta {
     const startedAt = new Date();
     const id = `${startedAt.toISOString().replace(/[:.]/g, "-")}-${process.pid.toString(36)}`;
+    mkdirSync(this.dir(id), { recursive: true });
+    // Pasted images are stored as files beside task.json, never inside it: every history listing
+    // parses all task.json files, and image bytes would make that expensive.
+    const attachments = input.images?.map((image, index) => {
+      const attachment = attachmentFor(index, image);
+      writeFileSync(join(this.dir(id), attachment.file), Buffer.from(image.data, "base64"));
+      return attachment;
+    });
     const meta: TaskMeta = {
       id,
       startedAt: startedAt.toISOString(),
@@ -40,8 +53,8 @@ export class TaskStore {
       projectId: input.projectId,
       projectName: input.projectName,
       projectPath: input.projectPath,
+      ...(attachments?.length ? { attachments } : {}),
     };
-    mkdirSync(this.dir(id), { recursive: true });
     writeFileSync(join(this.dir(id), "task.json"), JSON.stringify(meta));
     return meta;
   }
@@ -117,7 +130,19 @@ export class TaskStore {
     if (!selected) return null;
     const sessionFile = selected.sessionFile || undefined;
     const turns = sessionFile ? tasks.filter((task) => task.sessionFile === sessionFile).reverse() : [selected];
-    return { sessionFile, turns: turns.map((task) => ({ ...task, events: this.readEvents(task.id) })) };
+    return { sessionFile, turns: turns.map((task) => ({ ...task, events: this.readEvents(task.id), ...this.readImages(task) })) };
+  }
+
+  /** The prompt images of a task as data URLs for the history replay. A missing file (a record
+   * restored without its attachment) yields no image for that slot instead of failing the history. */
+  private readImages(task: TaskMeta): { images?: string[] } {
+    const images: string[] = [];
+    for (const attachment of task.attachments ?? []) {
+      if (!ATTACHMENT_FILE.test(attachment.file)) continue;
+      const file = join(this.dir(task.id), attachment.file);
+      if (existsSync(file)) images.push(`data:${attachment.mimeType};base64,${readFileSync(file).toString("base64")}`);
+    }
+    return images.length ? { images } : {};
   }
 
   /** Conversation grouping key: tasks of one session file form one conversation, others stand alone. */
@@ -182,6 +207,12 @@ export class TaskStore {
       writeFileSync(join(this.dir(id), "task.json"), JSON.stringify(meta));
       const log = join(this.dir(task.id), "task.jsonl");
       if (existsSync(log)) copyFileSync(log, join(this.dir(id), "task.jsonl"));
+      // The copied records keep their attachment metadata, so the fork needs the image files too.
+      for (const attachment of task.attachments ?? []) {
+        if (!ATTACHMENT_FILE.test(attachment.file)) continue;
+        const file = join(this.dir(task.id), attachment.file);
+        if (existsSync(file)) copyFileSync(file, join(this.dir(id), attachment.file));
+      }
       firstId ??= id;
     }
     return firstId;

@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { register } from "node:module";
 import { test } from "node:test";
+import { deflateSync } from "node:zlib";
 
 // agent-core's internal imports use .js specifiers (the tsc build maps them to .ts); plain Node
 // needs this hook, so the import of the session factory stays dynamic.
@@ -124,7 +125,53 @@ function anthropicToolCall() {
 
 const REPLY = { openai: "你好，普通回复", anthropic: "你好，Claude 回复" };
 
-async function newSession({ api, authStyle, apiKey, script, providerId }) {
+/** A valid PNG of the given size: one solid colour, 8-bit RGB, no interlace. */
+function png(width, height) {
+  const raw = Buffer.alloc((width * 3 + 1) * height);
+  for (let y = 0; y < height; y += 1) raw[y * (width * 3 + 1)] = 0;
+  const chunk = (type, data) => {
+    const body = Buffer.concat([Buffer.from(type, "ascii"), data]);
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(data.length);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(crc32(body));
+    return Buffer.concat([length, body, crc]);
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header[8] = 8;
+  header[9] = 2;
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk("IHDR", header),
+    chunk("IDAT", deflateSync(raw)),
+    chunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
+const CRC_TABLE = Array.from({ length: 256 }, (_, n) => {
+  let c = n;
+  for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+  return c >>> 0;
+});
+
+function crc32(buffer) {
+  let crc = 0xffffffff;
+  for (const byte of buffer) crc = CRC_TABLE[(crc ^ byte) & 0xff] ^ (crc >>> 8);
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+/** Pixel size of a PNG, read from its IHDR chunk. */
+function pngSize(buffer) {
+  assert.equal(buffer.subarray(1, 4).toString("ascii"), "PNG", "the bytes are a PNG");
+  return [buffer.readUInt32BE(16), buffer.readUInt32BE(20)];
+}
+
+const TINY_PNG = png(2, 2);
+const TINY_IMAGE = { type: "image", mimeType: "image/png", data: TINY_PNG.toString("base64") };
+
+async function newSession({ api, authStyle, apiKey, script, providerId, vision = false }) {
   const { server, requests } = scriptedServer(script);
   const baseUrl = await listen(server);
   // The OpenAI SDK appends /chat/completions to the base; Anthropic's appends /v1/messages.
@@ -142,7 +189,7 @@ async function newSession({ api, authStyle, apiKey, script, providerId }) {
         baseUrl: providerBaseUrl,
         api,
         ...(authStyle ? { authStyle } : {}),
-        models: [{ id: "e2e-model", name: "E2E Model" }],
+        models: [{ id: "e2e-model", name: "E2E Model", ...(vision ? { input: ["text", "image"] } : {}) }],
       },
     },
     apiKey,
@@ -297,6 +344,97 @@ test("openai-completions: a keyless local endpoint also completes", async () => 
     await session.prompt("打个招呼");
     checkCompletion(session, REPLY.openai);
     assert.equal(requests.length, 1, "the request actually reaches the endpoint");
+  } finally {
+    close();
+    server.close();
+  }
+});
+
+// ---------------------------------------------------------------- pasted images
+
+/** The user message of the first request, whatever wire format the provider uses. */
+function firstUserContent(request) {
+  const message = request.body.messages.find((entry) => entry.role === "user");
+  return typeof message.content === "string" ? [{ type: "text", text: message.content }] : message.content;
+}
+
+test("openai-completions: a pasted image reaches the provider as an image_url data block", async () => {
+  const { session, requests, close, server } = await newSession({
+    ...openaiBase,
+    vision: true,
+    apiKey: "sk-openai-e2e",
+    script: [openaiText(REPLY.openai)],
+  });
+  try {
+    await session.prompt("这张图是什么颜色？", { images: [TINY_IMAGE] });
+    checkCompletion(session, REPLY.openai);
+    const content = firstUserContent(requests[0]);
+    assert.equal(content.find((block) => block.type === "text")?.text, "这张图是什么颜色？", "the typed text is sent unchanged");
+    const image = content.find((block) => block.type === "image_url");
+    assert.ok(image, "the image is an image_url block");
+    assert.match(image.image_url.url, /^data:image\/png;base64,/);
+    assert.deepEqual(pngSize(Buffer.from(image.image_url.url.split(",")[1], "base64")), [2, 2], "a small image is sent as is");
+  } finally {
+    close();
+    server.close();
+  }
+});
+
+test("anthropic-messages: a pasted image reaches the provider as a base64 image block", async () => {
+  const { session, requests, close, server } = await newSession({
+    ...anthropicBase,
+    vision: true,
+    apiKey: "ant-key-e2e",
+    script: [anthropicText(REPLY.anthropic)],
+  });
+  try {
+    await session.prompt("这张图是什么颜色？", { images: [TINY_IMAGE] });
+    checkCompletion(session, REPLY.anthropic);
+    const content = firstUserContent(requests[0]);
+    const image = content.find((block) => block.type === "image");
+    assert.ok(image, "the image is an image block");
+    assert.equal(image.source.type, "base64");
+    assert.equal(image.source.media_type, "image/png");
+    assert.equal(image.source.data, TINY_IMAGE.data, "a small image is sent byte for byte");
+  } finally {
+    close();
+    server.close();
+  }
+});
+
+test("an oversized image is downscaled before it is sent, with a size note in the text", async () => {
+  const { session, requests, close, server } = await newSession({
+    ...openaiBase,
+    vision: true,
+    apiKey: "sk-openai-e2e",
+    script: [openaiText(REPLY.openai)],
+  });
+  try {
+    await session.prompt("这张图是什么颜色？", { images: [{ type: "image", mimeType: "image/png", data: png(2400, 2400).toString("base64") }] });
+    checkCompletion(session, REPLY.openai);
+    const content = firstUserContent(requests[0]);
+    const image = content.find((block) => block.type === "image_url");
+    assert.ok(image, "the image still reaches the provider");
+    assert.deepEqual(pngSize(Buffer.from(image.image_url.url.split(",")[1], "base64")), [2000, 2000], "pi caps the long edge at 2000 px");
+    assert.match(content.find((block) => block.type === "text")?.text ?? "", /original 2400x2400, displayed at 2000x2000/, "the model is told about the scaling");
+  } finally {
+    close();
+    server.close();
+  }
+});
+
+test("a text-only model receives a placeholder instead of the image, which is why the composer checks the model", async () => {
+  const { session, requests, close, server } = await newSession({
+    ...openaiBase,
+    apiKey: "sk-openai-e2e",
+    script: [openaiText(REPLY.openai)],
+  });
+  try {
+    await session.prompt("这张图是什么颜色？", { images: [TINY_IMAGE] });
+    checkCompletion(session, REPLY.openai);
+    const content = firstUserContent(requests[0]);
+    assert.equal(content.some((block) => block.type === "image_url"), false, "no image block is sent");
+    assert.ok(content.some((block) => block.type === "text" && block.text.includes("image omitted")), "pi-ai names the omission");
   } finally {
     close();
     server.close();

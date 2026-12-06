@@ -277,14 +277,22 @@ export interface ProjectsApi {
   onChanged(listener: (view: ProjectsView) => void): () => void;
 }
 
+/** An image the user pasted into a prompt; `data` is the base64 of the original bytes. */
+export interface PromptImage {
+  name: string;
+  mimeType: string;
+  data: string;
+}
+
 export interface AgentApi {
   state(): Promise<AgentState>;
   mode(): Promise<AgentMode>;
   setMode(mode: AgentMode): Promise<void>;
   /** Sends a prompt and resolves to its task id. Without `conversation` a new conversation starts;
    * `continued` appends the continuation note for a conversation loaded from history (ADR 0013).
-   * `projectId` is resolved to a canonical cwd by main; null keeps the unassociated fallback. */
-  prompt(text: string, options?: { conversation?: string; continued?: boolean; projectId?: string | null }): Promise<string>;
+   * `projectId` is resolved to a canonical cwd by main; null keeps the unassociated fallback.
+   * `images` are the pasted images of this prompt, validated by main before they reach the agent. */
+  prompt(text: string, options?: { conversation?: string; continued?: boolean; projectId?: string | null; images?: PromptImage[] }): Promise<string>;
   /** Releases conversations that are not running. */
   reset(): Promise<void>;
   /** Stops the task with this id; other conversations keep running. */
@@ -319,10 +327,24 @@ export interface TaskMeta {
   projectId?: string;
   projectName?: string;
   projectPath?: string;
+  /** Images the user pasted into the prompt; the bytes live beside task.json under `file`.
+   * Absent on tasks recorded before image paste existed. */
+  attachments?: TaskAttachment[];
+}
+
+/** One image attached to a task's prompt. */
+export interface TaskAttachment {
+  /** File name inside the task directory. */
+  file: string;
+  /** Display name: the paste's file name or `image.png`. */
+  name: string;
+  mimeType: string;
 }
 
 export interface TaskDetail extends TaskMeta {
   events: AgentEvent[];
+  /** Data URLs of the prompt's attached images, read from the task directory; in attachment order. */
+  images?: string[];
 }
 
 export interface ConversationSummary {

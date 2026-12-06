@@ -305,7 +305,9 @@ async function run(port: PortLike, debuggingPort: number, initialSettings: Agent
           // pi drops stopped replies from the next request's context; put the partial text back.
           await salvageInterruptedReply(conversation.session);
           const promptText = msg.continued ? `${msg.text}\n\n(Note: this continues an earlier conversation. Page state may have changed; call list_tabs before acting on a tab.)` : msg.text;
-          await conversation.session.prompt(promptText);
+          // pi converts unsupported formats, downscales oversized images and appends the size note to the text.
+          const images = msg.images?.map((image) => ({ type: "image" as const, data: image.data, mimeType: image.mimeType }));
+          await conversation.session.prompt(promptText, images?.length ? { images } : undefined);
           flushDeltas(conversation);
           // pi resolves prompt() even when the model call failed; surface that instead of an empty "done".
           const last = conversation.session.messages.findLast((m) => m.role === "assistant");

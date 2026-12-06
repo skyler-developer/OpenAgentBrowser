@@ -85,7 +85,8 @@
 @keyframes mark-float { 0%, 100% { transform: translateY(2px); } 50% { transform: translateY(-6px); } }
 @keyframes mark-glow { 0%, 100% { opacity: .4; transform: scale(.92); } 50% { opacity: .85; transform: scale(1.06); } }
 .agent-panel.new-tab .agent-input { min-height: 164px; padding: 16px 18px 14px; border-radius: 28px; }
-.agent-panel.new-tab .agent-input textarea { flex: 1; min-height: 82px; max-height: min(260px, 32vh); font-size: 15px; line-height: 24px; }
+.agent-panel.new-tab .agent-input .composer { flex: 1; min-height: 82px; max-height: min(260px, 32vh); font-size: 15px; line-height: 24px; }
+.agent-panel.new-tab .agent-input .composer-editor { min-height: 82px; max-height: min(260px, 32vh); font-size: 15px; line-height: 24px; }
 .agent-panel.new-tab .agent-bar { min-height: 40px; }
 .agent-panel.new-tab .mode-trigger { height: 38px; padding: 0 7px; font-size: 13px; }
 .agent-panel.new-tab .send, .agent-panel.new-tab .stop { width: 40px; height: 40px; }
@@ -241,8 +242,30 @@
 .agent-page-link { flex: none; display: grid; place-items: center; margin-left: auto; }
 .agent-page-link .panel-icon { width: 14px; height: 14px; }
 .agent-input { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 12px 12px 10px; border: 1px solid var(--agent-control-line); border-radius: 20px; background: var(--agent-surface); }
-.agent-input textarea { display: block; width: 100%; min-height: 50px; max-height: min(140px, 27vh); padding: 2px; border: 0; resize: none; field-sizing: content; background: transparent; color: var(--fg); font: inherit; font-size: 14px; line-height: 22px; outline: none; }
-.agent-input textarea::placeholder, .agent-search input::placeholder { color: var(--muted); opacity: 1; }
+.composer { position: relative; display: flex; flex-direction: column; width: 100%; min-height: 0; }
+/* The editor keeps the textarea's metrics: it grows with the text up to the same ceiling. */
+.composer .composer-editor { display: block; flex: 1; width: 100%; min-height: 50px; max-height: min(140px, 27vh); padding: 2px; border: 0; background: transparent; color: var(--fg); font: inherit; font-size: 14px; line-height: 22px; outline: none; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+.composer .composer-editor > p { margin: 0; }
+.composer-placeholder { position: absolute; top: 2px; left: 2px; right: 2px; color: var(--muted); opacity: 1; pointer-events: none; user-select: none; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+/* Pasted images are inline chips: they sit in the text, move with the caret and wrap with the line. */
+.composer-chip-node { display: inline-block; vertical-align: middle; }
+.composer-chip { position: relative; display: inline-flex; align-items: center; gap: 3px; margin: 0 2px; padding: 1px 8px 1px 6px; border: 1px solid var(--agent-line); border-radius: 999px; background: var(--agent-inset); color: var(--fg); font-size: 12px; line-height: 18px; white-space: nowrap; vertical-align: middle; user-select: none; -webkit-user-select: none; }
+.composer-chip:hover { border-color: var(--agent-control-line); }
+.composer-chip .panel-icon { width: 12px; height: 12px; color: var(--muted); }
+.composer-chip-label { max-width: 160px; overflow: hidden; text-overflow: ellipsis; }
+/* The remove control only appears while the chip is pointed at or focused; it keeps a 24px hit area. */
+.composer-chip-remove { position: absolute; top: -8px; right: -8px; display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border-radius: 50%; background: var(--agent-surface); color: var(--fg); opacity: 0; pointer-events: none; box-shadow: 0 0 0 1px var(--agent-line); cursor: pointer; }
+.composer-chip-remove .panel-icon { width: 12px; height: 12px; color: var(--fg); }
+.composer-chip:hover .composer-chip-remove, .composer-chip:focus-within .composer-chip-remove { opacity: 1; pointer-events: auto; }
+.composer-chip-remove:hover { background: var(--agent-hover); }
+/* Preview is portalled to the body (the editor scrolls) and floats above the chip. */
+.composer-chip-preview { position: fixed; z-index: 1000; display: grid; place-items: center; width: 256px; height: 256px; padding: 4px; border: 1px solid var(--agent-line); border-radius: 12px; background: var(--agent-surface); box-shadow: 0 8px 24px rgb(0 0 0 / 18%); pointer-events: none; }
+.composer-chip-preview img { display: block; max-width: 100%; max-height: 100%; border-radius: 8px; object-fit: contain; }
+.agent-search input::placeholder { color: var(--muted); opacity: 1; }
+/* User bubbles show their images above the text; a bubble may shrink, so images never exceed its width. */
+.entry-images { display: flex; flex-wrap: wrap; gap: 6px; max-width: 100%; }
+.entry-images + .md { margin-top: 8px; }
+.entry-images img { display: block; max-width: 100%; max-height: 220px; border-radius: 10px; object-fit: contain; }
 .agent-bar { display: flex; align-items: center; gap: 6px; min-width: 0; min-height: 34px; }
 .send, .stop { flex: none; display: grid; place-items: center; width: 34px; height: 34px; padding: 0; border-radius: 50%; color: var(--agent-on-accent); background: var(--agent-accent); }
 .send:disabled { background: var(--agent-inset); color: var(--muted); cursor: default; }
@@ -410,7 +433,8 @@ open upward (forceUp) like the mode menu and share the panel's surface tokens. *
   .agent-panel.new-tab.empty .agent-composer { width: calc(100% - 32px); gap: 20px; }
   .agent-panel.new-tab:not(.empty) .agent-composer { width: calc(100% - 32px); }
   .agent-panel.new-tab .agent-input { min-height: 144px; border-radius: 22px; }
-  .agent-panel.new-tab .agent-input textarea { min-height: 66px; }
+  .agent-panel.new-tab .agent-input .composer { min-height: 66px; }
+  .agent-panel.new-tab .agent-input .composer-editor { min-height: 66px; }
   .new-tab-title { max-width: 44%; }
 }
 @media (prefers-reduced-motion: reduce) {

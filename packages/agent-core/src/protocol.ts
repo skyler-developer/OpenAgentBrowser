@@ -129,10 +129,20 @@ export interface AgentTabsUpdate {
   activeTabId: string | null;
 }
 
+/** One image the user attached to a prompt (pasted into the composer); `data` is the base64 of the
+ * original bytes. pi normalises the format and size when the message is sent. */
+export interface AgentImage {
+  name: string;
+  mimeType: string;
+  data: string;
+}
+
 export interface AgentPrompt {
   type: "prompt";
   id: number;
   text: string;
+  /** Images attached to this prompt, in display order. */
+  images?: AgentImage[];
   /** The mode this prompt runs under; fixed when the prompt is sent. */
   mode: AgentMode;
   /** Session file of the conversation to continue. Omit for a brand-new conversation. */

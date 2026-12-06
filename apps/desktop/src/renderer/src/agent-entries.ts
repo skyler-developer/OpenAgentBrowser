@@ -7,6 +7,8 @@ export interface Entry {
   key: number;
   kind: "user" | "agent" | "tool" | "handoff" | "mode" | "file" | "result" | "blocked";
   text: string;
+  /** User rows: data URLs of the images pasted with the prompt, in attachment order. */
+  images?: string[];
   running?: boolean;
   incomplete?: boolean;
   error?: boolean;
@@ -29,6 +31,10 @@ export interface Entry {
 export const MODE_LABEL: Record<AgentMode, string> = { chat: "对话", local: "本机" };
 
 export const OUTCOME_LABEL = { done: "完成", cancelled: "已停止", failed: "失败" } as const;
+
+/** Text of a prompt that carried images but no typed text. It is what the model and the task record
+ * see (a task needs a non-empty text for its title); the user bubble renders it as images only. */
+export const IMAGE_ONLY_TEXT = "（只发送了图片）";
 
 /** Friendly one-line summaries for the tool-step blocks (A3). */
 export const TOOL_LABEL: Record<string, string> = {
@@ -148,7 +154,7 @@ export function replayEntries(conversation: ConversationDetail) {
       modelId: turn.modelId,
       modelName: turn.modelName ?? turn.modelId,
     } : null;
-    entries.push({ key: ++key.current, kind: "user", text: turn.text });
+    entries.push({ key: ++key.current, kind: "user", text: turn.text, ...(turn.images?.length ? { images: turn.images } : {}) });
     for (const event of turn.events) {
       if (event.kind === "usage") {
         usage.input += event.input;

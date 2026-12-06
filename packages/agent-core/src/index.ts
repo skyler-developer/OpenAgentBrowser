@@ -29,6 +29,7 @@ export { CHAT_PROMPT, LOCAL_PROMPT, networkLogSection, withNetworkLog } from "./
 export type {
   AgentEvent,
   AgentFork,
+  AgentImage,
   AgentMode,
   AgentRelease,
   AgentSettings,

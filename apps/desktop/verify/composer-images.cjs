@@ -1,0 +1,356 @@
+// Verify pasted images in the built shell through the real agent path: renderer paste -> IPC ->
+// main process -> agent utility process -> pi -> a local fake OpenAI-compatible model. Disposable
+// profile; no real provider is contacted. Covers: inline chips (text form, Remove control, hover
+// preview, keyboard removal), image-only send, the request the model receives, the user bubble, the
+// history replay, the text-only-model guard and the narrow sidebar.
+//
+// Unlike shell-ui.cjs this harness runs the real agent process, so the shell's DevTools endpoint must
+// come up: the built shell is required synchronously at start-up, exactly like a normal launch, which
+// lets its `remote-debugging-port` switch land before the app is ready.
+//
+// Run: pnpm build && pnpm --filter @oab/desktop verify:images
+const assert = require("node:assert/strict");
+const http = require("node:http");
+const { mkdtempSync, readFileSync, writeFileSync } = require("node:fs");
+const { mkdirSync } = require("node:fs");
+const { tmpdir } = require("node:os");
+const { join } = require("node:path");
+const { app, BrowserWindow, ipcMain, nativeTheme } = require("electron");
+const { removeProfile } = require("./cleanup-profile.cjs");
+const { COMPOSER, composerInstall, composerText } = require("./composer.cjs");
+
+const IMAGE_ONLY_TEXT = "（只发送了图片）";
+
+async function until(label, predicate, timeout = 15_000) {
+  const end = Date.now() + timeout;
+  while (Date.now() < end) {
+    if (await predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 30));
+  }
+  assert.fail(`timed out: ${label}`);
+}
+
+/** Records every chat request and answers a fixed streamed reply. */
+function startModelServer() {
+  const requests = [];
+  const server = http.createServer((req, res) => {
+    let raw = "";
+    req.on("data", (chunk) => (raw += chunk));
+    req.on("end", () => {
+      requests.push({ path: req.url, body: JSON.parse(raw || "{}") });
+      const chunks = [
+        { id: "chatcmpl-e2e", object: "chat.completion.chunk", choices: [{ index: 0, delta: { role: "assistant", content: "收到图片" }, finish_reason: null }] },
+        { id: "chatcmpl-e2e", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 5, completion_tokens: 7, total_tokens: 12, prompt_tokens_details: { cached_tokens: 0 }, completion_tokens_details: { reasoning_tokens: 0 } } },
+      ];
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.end(`${chunks.map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join("")}data: [DONE]\n\n`);
+    });
+  });
+  return new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve({ server, requests, baseUrl: `http://127.0.0.1:${server.address().port}/v1` })));
+}
+
+// The profile and the settings the shell reads at start-up must exist before it is required.
+const profile = mkdtempSync(join(tmpdir(), "oab-composer-images-"));
+const shots = join(tmpdir(), "oab-composer-images-shots");
+mkdirSync(shots, { recursive: true });
+mkdirSync(join(profile, "workspace"));
+writeFileSync(join(profile, "settings.json"), JSON.stringify({ workspaceDir: join(profile, "workspace") }));
+app.setPath("userData", profile);
+app.on("before-quit", (event) => event.preventDefault());
+require("../out/main/index.js");
+
+async function main() {
+  const sourceTheme = nativeTheme.themeSource;
+  const model = await startModelServer();
+  try {
+    await until("browser shell", () => BrowserWindow.getAllWindows().length > 0);
+    const window = BrowserWindow.getAllWindows()[0];
+    window.setContentSize(1280, 800);
+    window.show(); window.focus(); app.focus({ steal: true });
+    window.webContents.on("console-message", (_event, _level, message) => { if (message.includes("Error")) console.log(`[renderer] ${message}`); });
+    const js = (fn, ...args) => window.webContents.executeJavaScript(`(${fn})(...${JSON.stringify(args)})`);
+    await js(composerInstall);
+    const capture = async (name) => {
+      if (process.platform === "win32") return undefined;
+      // A capture taken in the same frame as a DOM change can still show the previous paint.
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      const file = join(shots, name);
+      writeFileSync(file, (await window.capturePage()).toPNG());
+      return file;
+    };
+    const settingsFile = join(profile, "settings.json");
+
+    // The model endpoint is only known once the fake server listens, so it is configured after the
+    // shell started; the next prompt uses whatever is selected then (ADR 0015).
+    await until("model view ready", () => js(() => Boolean(document.querySelector("#agent-model-switcher"))));
+    await js((settings) => window.oab.settings.save(settings), {
+      selectedModel: { providerId: "custom-e2e", modelId: "e2e-vision" },
+      customProviders: [{
+        id: "custom-e2e",
+        name: "本地验证端点",
+        baseUrl: model.baseUrl,
+        api: "openai-completions",
+        models: [{ id: "e2e-text", name: "E2E Text" }, { id: "e2e-vision", name: "E2E Vision", input: ["text", "image"] }],
+      }],
+    });
+    // The shell re-reads the selection it shows when the settings overlay reopens.
+    await js(() => document.querySelector('button[title="设置"]').click());
+    await until("settings opens so the shell refreshes its model view", () => js(() => Boolean(document.querySelector('.settings[role="dialog"]'))));
+    await js(() => document.querySelector('button[aria-label="Close settings"]').click());
+    await until("settings closes", () => js(() => !document.querySelector(".settings")));
+
+    const field = COMPOSER;
+    const send = "button.send[aria-label='发送']";
+    const chips = () => js(() => document.querySelectorAll(".composer-chip").length);
+    const text = () => js(composerText, field);
+    const bubbleImages = () => js(() => [...document.querySelectorAll(".entry.user .entry-images img")].map((img) => [img.naturalWidth, img.naturalHeight]));
+    /** Types at the caret the way an input method commits text: through the platform, so the editor's
+     * own insertion path runs and chips stay where they are. */
+    const type = async (text) => {
+      await js((field) => document.querySelector(field).focus(), field);
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      window.webContents.insertText(text);
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    };
+    /** Puts the caret right before the first chip. */
+    const caretBeforeFirstChip = () => js((field) => {
+      const host = document.querySelector(field).querySelector(".composer-chip-node");
+      const range = document.createRange();
+      range.setStartBefore(host);
+      range.collapse(true);
+      const selection = getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+    }, field);
+    const pressEnter = () => js((field) => document.querySelector(field).dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })), field);
+    /** Dispatches a real `paste` event whose DataTransfer carries `count` solid-blue PNGs. */
+    const paste = (count) => js((field, count) => new Promise((resolve, reject) => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 320;
+      canvas.height = 200;
+      const context = canvas.getContext("2d");
+      context.fillStyle = "#2563eb";
+      context.fillRect(0, 0, 320, 200);
+      canvas.toBlob((blob) => {
+        const data = new DataTransfer();
+        for (let i = 0; i < count; i += 1) data.items.add(new File([blob], "image.png", { type: "image/png" }));
+        const event = new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true });
+        document.querySelector(field).dispatchEvent(event);
+        resolve(event.defaultPrevented);
+      }, "image/png", reject);
+    }), field, count);
+    /** Puts the caret right after the first chip, the way ArrowLeft from the end of the text would. */
+    const caretAfterFirstChip = () => js((field) => {
+      const host = document.querySelector(field).querySelector(".composer-chip-node");
+      const range = document.createRange();
+      range.setStartAfter(host);
+      range.collapse(true);
+      const selection = getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+    }, field);
+    /** Hovers the first chip: a bubbling mouseover whose relatedTarget is outside the chip (`enter`),
+     * or a mouseout whose relatedTarget is null, i.e. the pointer left the window. */
+    const hoverFirstChip = (enter) => js((enter) => {
+      document.querySelector(".composer-chip").dispatchEvent(new MouseEvent(enter ? "mouseover" : "mouseout", { bubbles: true, relatedTarget: enter ? document.body : null }));
+    }, enter);
+    const preview = () => js(() => {
+      const popup = document.querySelector(".composer-chip-preview");
+      const chip = document.querySelector(".composer-chip");
+      if (!popup || !chip) return null;
+      const rect = popup.getBoundingClientRect();
+      const image = popup.querySelector("img");
+      return { size: [Math.round(rect.width), Math.round(rect.height)], natural: [image.naturalWidth, image.naturalHeight], above: rect.bottom <= chip.getBoundingClientRect().top };
+    });
+    const selectModel = async (modelId) => {
+      await js(() => document.querySelector("#agent-model-switcher").click());
+      await until(`switcher menu lists ${modelId}`, () => js((modelId) => [...document.querySelectorAll("#agent-model-switcher-menu [role='option']")].some((option) => option.dataset.value === `custom-e2e\n${modelId}`), modelId));
+      await js((modelId) => [...document.querySelectorAll("#agent-model-switcher-menu [role='option']")].find((option) => option.dataset.value === `custom-e2e\n${modelId}`).click(), modelId);
+      const modelName = { "e2e-vision": "E2E Vision", "e2e-text": "E2E Text" }[modelId];
+      // The file is written first; the panel's model view follows through IPC, and the composer's
+      // image guard reads that view, so wait for the switcher to show the new selection too.
+      await until(`default model becomes ${modelId}`, async () => JSON.parse(readFileSync(settingsFile, "utf8")).selectedModel.modelId === modelId && (await js(() => document.querySelector("#agent-model-switcher").textContent)).includes(modelName));
+    };
+    const waitReplied = () => until("the reply is rendered and the task finished", () => js(() =>
+      document.querySelector(".entry.agent:not(.error) .md")?.textContent.trim() === "收到图片" &&
+      document.querySelector(".entry.result")?.textContent.includes("完成") &&
+      !document.querySelector("button.stop")));
+
+    // A fresh blank tab guarantees the full-page panel is mounted and idle.
+    await js(() => window.oab.tabs.create());
+    await until("new-tab composer ready", () => js((field) => Boolean(document.querySelector(`.agent-panel.new-tab.empty ${field}`)), field));
+    await until("the agent process answers the catalog", () => js(async () => (await window.oab.settings.modelCatalog()).providers.length > 0), 30_000);
+    await selectModel("e2e-vision");
+    // The platform pointer may rest anywhere over the window, and Chromium re-evaluates hover under
+    // it after layout changes. The hover checks below use synthetic events, so the renderer's last
+    // known pointer position is parked in the window's corner with one real move first.
+    window.webContents.sendInputEvent({ type: "mouseMove", x: 12, y: 12 });
+
+    // Two pasted images become two inline chips: nothing but chips is in the draft, so Send enables
+    // without text and the placeholder gives way.
+    assert.equal(await paste(2), true, "an image paste is consumed by the composer");
+    await until("two chips", async () => (await chips()) === 2);
+    assert.equal(await text(), "@image.png@image.png", "each chip stands for `@name` and the paste inserts no other text");
+    assert.equal(await js(() => document.querySelector(".composer-chip-label").textContent), "image.png", "a chip shows the pasted file name with a paperclip");
+    assert.equal(await js(() => document.querySelector(".composer-chip-label").getAttribute("aria-label")), "@image.png", "a chip's accessible name is `@name`");
+    assert.equal(await js(() => document.querySelector(".composer-chip").getAttribute("role")), null, "the chip is not a leaf for assistive technology: its Remove button must stay reachable");
+    assert.equal(await js(() => document.querySelector(".composer-chip .panel-icon") !== null), true, "a chip carries the paperclip icon");
+    assert.equal(await js(() => Boolean(document.querySelector(".composer-placeholder"))), false, "chips alone hide the placeholder");
+    assert.equal(await js((send) => document.querySelector(send).disabled, send), false, "images alone enable Send");
+    assert.deepEqual(await js(() => [...document.querySelectorAll(".composer-chip-remove")].map((button) => button.getAttribute("aria-label"))), ["Remove @image.png", "Remove @image.png"], "each chip has a Remove control named after it");
+    assert(await js(() => [...document.querySelectorAll(".composer-chip-remove")].every((button) => button.getBoundingClientRect().width >= 24 && button.getBoundingClientRect().height >= 24)), "remove controls meet the 24px hit-area minimum");
+    assert(await js(() => [...document.querySelectorAll(".composer-chip")].every((chip) => {
+      const rect = chip.getBoundingClientRect();
+      const composer = chip.closest(".agent-input").getBoundingClientRect();
+      return rect.left >= composer.left && rect.right <= composer.right && rect.top >= composer.top;
+    })), "chips sit inside the composer box");
+    nativeTheme.themeSource = "light";
+    await until("light theme applies", () => js(() => matchMedia("(prefers-color-scheme: light)").matches));
+    const light = await capture("01-two-chips-light.png");
+    nativeTheme.themeSource = "dark";
+    await until("dark theme applies", () => js(() => matchMedia("(prefers-color-scheme: dark)").matches));
+    const dark = await capture("02-two-chips-dark.png");
+    nativeTheme.themeSource = sourceTheme;
+
+    // Hovering a chip shows a 256px preview above it; leaving hides it again.
+    await hoverFirstChip(true);
+    await until("the hover preview appears", async () => (await preview()) !== null);
+    const shown = await preview();
+    assert.deepEqual(shown.size, [256, 256], "the preview is 256 by 256");
+    assert.deepEqual(shown.natural, [320, 200], "the preview shows the pasted image at full resolution");
+    assert.equal(shown.above, true, "the preview floats above the chip");
+    const hover = await capture("03-hover-preview.png");
+    await hoverFirstChip(false);
+    await until("the hover preview disappears", async () => (await preview()) === null);
+
+    // Keyboard: Backspace right after the first chip removes that chip whole. The key goes through
+    // the editor's own handlers (key down -> delete character), as it does for the user.
+    await caretAfterFirstChip();
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    window.webContents.sendInputEvent({ type: "keyDown", keyCode: "Backspace" });
+    window.webContents.sendInputEvent({ type: "keyUp", keyCode: "Backspace" });
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    await until("one chip left", async () => (await chips()) === 1);
+    assert.equal(await text(), "@image.png", "the other chip stays");
+
+    // Typing goes in at the caret, before the remaining chip; the draft text reported to the panel
+    // excludes chips whatever their position.
+    await caretBeforeFirstChip();
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    await type("这张图是什么颜色？");
+    assert.equal(await text(), "这张图是什么颜色？@image.png", "typed text lands at the caret and the chip stays");
+
+    // The text-only model refuses the send and keeps the draft (text and chip).
+    await selectModel("e2e-text");
+    await pressEnter();
+    await until("the text-only guard explains the refusal", () => js(() => document.querySelector(".agent-action-error")?.textContent.includes("不支持图片输入")));
+    assert.equal((await chips()), 1, "the refused send keeps the image");
+    assert.equal(await text(), "这张图是什么颜色？@image.png", "the refused send keeps the draft");
+    assert.equal(model.requests.length, 0, "nothing reaches a text-only model");
+    await capture("04-text-only-guard.png");
+
+    // A prompt the main process refuses (here: an injected IPC failure) comes back as it was —
+    // the typed text and the chip — and the composer is usable again.
+    const originalPromptHandler = ipcMain._invokeHandlers.get("agent:prompt");
+    ipcMain.removeHandler("agent:prompt");
+    ipcMain.handle("agent:prompt", async () => { throw new Error("injected failure for verification"); });
+    try {
+      await selectModel("e2e-vision");
+      await pressEnter();
+      await until("the refused prompt is reported with the draft kept", () => js(() => document.querySelector(".agent-action-error")?.textContent.includes("任务提交失败，输入已保留")));
+      assert.equal(await text(), "这张图是什么颜色？@image.png", "the refused prompt restores text and chip");
+      assert.equal(await chips(), 1, "the refused prompt restores the image");
+    } finally {
+      ipcMain.removeHandler("agent:prompt");
+      ipcMain.handle("agent:prompt", originalPromptHandler);
+    }
+    await capture("05-refused-prompt-restored.png");
+
+    // Back on a vision model the same draft goes through the real agent path to the model.
+    await selectModel("e2e-vision");
+    await pressEnter();
+    await until("the model receives the prompt", () => model.requests.length === 1, 30_000);
+    const blocks = model.requests[0].body.messages.find((message) => message.role === "user").content;
+    assert.equal(blocks.find((block) => block.type === "text")?.text, "这张图是什么颜色？", "the typed text reaches the model unchanged, with no chip text");
+    assert.match(blocks.find((block) => block.type === "image_url")?.image_url.url ?? "", /^data:image\/png;base64,/, "the pasted image reaches the model as a data URL");
+    await waitReplied();
+    assert.deepEqual(await bubbleImages(), [[320, 200]], "the user bubble shows the sent image");
+    assert.equal(await js(() => document.querySelector(".entry.user .md")?.textContent.trim()), "这张图是什么颜色？", "the bubble keeps the typed text");
+    assert.equal(await text(), "", "the composer is empty after a successful send");
+    await capture("06-bubble-with-image.png");
+
+    // Image-only: no text in the composer, a fixed placeholder in the request, images only in the bubble.
+    await paste(1);
+    await until("one new chip", async () => (await chips()) === 1);
+    await pressEnter();
+    await until("the model receives the image-only prompt", () => model.requests.length === 2, 30_000);
+    const imageOnly = model.requests[1].body.messages.filter((message) => message.role === "user").at(-1).content;
+    assert.equal(imageOnly.find((block) => block.type === "text")?.text, IMAGE_ONLY_TEXT, "an image-only prompt carries the placeholder text");
+    assert.equal(imageOnly.filter((block) => block.type === "image_url").length, 1);
+    await waitReplied();
+    assert.equal(await js(() => document.querySelectorAll(".entry.user").length), 2, "two user bubbles");
+    assert.equal(await js(() => document.querySelectorAll(".entry.user")[1].querySelector(".md")), null, "the image-only bubble shows no text");
+    assert.equal(await js(() => document.querySelectorAll(".entry.user")[1].querySelectorAll(".entry-images img").length), 1, "the image-only bubble shows its image");
+
+    // History: the stored conversation replays with both images, read back from the task directory.
+    const list = await js(() => window.oab.history.list());
+    // A conversation's title is its oldest retained turn, so the stored conversation carries the typed prompt.
+    const conversation = list.find((item) => item.title === "这张图是什么颜色？" && item.turnCount === 2);
+    assert.ok(conversation, "the conversation is stored with both turns");
+    const detail = await js((id) => window.oab.history.get(id), conversation.id);
+    assert.equal(detail.turns.length, 2, "both turns are stored");
+    assert.deepEqual(detail.turns.map((turn) => turn.images?.length ?? 0), [1, 1], "each turn reads its image back as a data URL");
+    assert.match(detail.turns[0].images[0], /^data:image\/png;base64,/);
+    await js(() => document.querySelector('button[aria-label="新对话"]').click());
+    await until("a fresh draft opens", () => js(() => document.querySelectorAll(".entry.user").length === 0));
+    await js(() => document.querySelector('.agent-head button[aria-label="展开历史会话"]').click());
+    const historyTitle = "这张图是什么颜色？";
+    await until("the history column lists the stored conversation", () => js((title) => [...document.querySelectorAll(".history-column .history-item:not(.live)")].some((row) => row.textContent.includes(title)), historyTitle));
+    await js((title) => [...document.querySelectorAll(".history-column .history-item:not(.live)")].find((row) => row.textContent.includes(title)).querySelector(".history-item-main").click(), historyTitle);
+    await until("the replayed conversation shows both images", () => js(() => document.querySelectorAll(".entry.user .entry-images img").length === 2 && !document.querySelector(".history-column")));
+    assert.deepEqual(await bubbleImages(), [[320, 200], [320, 200]], "replayed images come from the task directory at full size");
+    const replay = await capture("07-history-replay.png");
+
+    // Narrow sidebar (280px): a normal page shows the side panel; three chips wrap without overflow.
+    await js(() => window.oab.tabs.navigate("data:text/html,<title>page</title><h1>page</h1>"));
+    await js(() => window.oab.shell.setPanelWidth(280));
+    await until("the side panel composer replaces the full-page one", () => js((field) => Boolean(document.querySelector(`.agent-panel:not(.new-tab) ${field}`)), field));
+    await until("the panel is 280px wide", () => js(() => Math.abs(document.querySelector(".agent-panel").getBoundingClientRect().width - 280) <= 1));
+    assert.equal(await paste(3), true, "image paste works in the sidebar composer too");
+    await until("three chips in the sidebar", async () => (await chips()) === 3);
+    // A paste leaves the caret after its chips, so typing continues right after them (the common flow).
+    await type("侧栏");
+    assert.equal(await text(), "@image.png@image.png@image.png侧栏", "typing continues after pasted chips");
+    assert(await js(() => {
+      const composer = document.querySelector(".agent-panel:not(.new-tab) .agent-input");
+      const editor = composer.querySelector("[role='textbox']");
+      const rect = composer.getBoundingClientRect();
+      const box = editor.getBoundingClientRect();
+      return composer.scrollWidth <= composer.clientWidth && rect.right <= innerWidth && box.right <= rect.right && editor.scrollWidth <= editor.clientWidth &&
+        [...composer.querySelectorAll(".composer-chip")].every((chip) => { const r = chip.getBoundingClientRect(); return r.left >= box.left && r.right <= box.right; });
+    }), "three chips wrap inside the 280px composer without overflow");
+    const sidebar = await capture("08-sidebar-280px.png");
+    for (const width of [360, 560]) {
+      await js((width) => window.oab.shell.setPanelWidth(width), width);
+      await until(`the panel is ${width}px wide`, () => js((width) => Math.abs(document.querySelector(".agent-panel").getBoundingClientRect().width - width) <= 1, width));
+      assert(await js(() => {
+        const composer = document.querySelector(".agent-panel:not(.new-tab) .agent-input");
+        const editor = composer.querySelector("[role='textbox']").getBoundingClientRect();
+        return composer.scrollWidth <= composer.clientWidth && composer.getBoundingClientRect().right <= innerWidth &&
+          [...composer.querySelectorAll(".composer-chip")].every((chip) => { const r = chip.getBoundingClientRect(); return r.left >= editor.left && r.right <= editor.right; });
+      }), `three chips fit the ${width}px composer without overflow`);
+    }
+    console.log("PASS: pasted images — inline chips, hover preview, keyboard removal, text-only guard, real agent path to the model, image-only send, history replay and the 280px sidebar");
+    for (const file of [light, dark, hover, replay, sidebar].filter(Boolean)) console.log(`  screenshot: ${file}`);
+  } finally {
+    nativeTheme.themeSource = sourceTheme;
+    for (const window of BrowserWindow.getAllWindows()) window.destroy();
+    await new Promise((resolve) => model.server.close(resolve));
+    await removeProfile(profile);
+  }
+}
+
+main().then(() => app.exit(0), (error) => {
+  console.error(error);
+  app.exit(1);
+});

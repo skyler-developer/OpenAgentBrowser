@@ -1,43 +1,18 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import type { AgentMode, AgentState, ConversationDetail, ModelSelectionUpdate, TabSummary } from "../../shared/ipc";
+import type { AgentMode, AgentState, ConversationDetail, ModelSelectionUpdate, PromptImage, TabSummary } from "../../shared/ipc";
 import { copyText, Markdown } from "./Markdown";
+import { Composer, type ComposerHandle, type ComposerImage, type ComposerKeyContext, type ComposerValue } from "./Composer";
 import { conversations } from "./conversations";
-import { formatTokens, MODE_LABEL, OUTCOME_LABEL, toolDetail, type Entry } from "./agent-entries";
-import { resolveModelName, useModelCatalog } from "./ModelCatalogClient";
+import { formatTokens, IMAGE_ONLY_TEXT, MODE_LABEL, OUTCOME_LABEL, toolDetail, type Entry } from "./agent-entries";
+import { modelAcceptsImages, resolveModelName, useModelCatalog } from "./ModelCatalogClient";
 import { ModelSwitcher, type ModelSelectionView } from "./ModelSwitcher";
+import { PanelIcon } from "./PanelIcon";
 import { ProjectPicker } from "./ProjectPicker";
 import productLogo from "./assets/product-logo.png";
 
 const SEARCH_MODIFIER = navigator.platform.startsWith("Mac") ? "Meta" : "Control";
 const SEARCH_SUGGEST_DELAY_MS = 250;
 const MODE_MENU_EXIT_MS = 120;
-
-const ICON_PATH = {
-  new: "M4 5h16v14H4zM12 8v8M8 12h8",
-  history: "M3 12a9 9 0 1 0 2.6-6.4L3 8m0-4v4h4m5 0v4l3 2",
-  panelLeft: "M3 5.5A1.5 1.5 0 0 1 4.5 4h15A1.5 1.5 0 0 1 21 5.5v13a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5Zm6-1.5v16",
-  search: "M16 16l4 4M18 11a7 7 0 1 1-14 0 7 7 0 0 1 14 0Z",
-  expand: "M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5",
-  collapse: "M9 4v5H4M20 9h-5V4M15 20v-5h5M4 15h5v5",
-  copy: "M8 8h12v12H8zM4 16V4h12",
-  check: "m5 12 4 4L19 6",
-  fork: "M6 4v10a5 5 0 0 0 5 5h7m-3-3 3 3-3 3",
-  link: "M9 15l6-6M7 17H5a4 4 0 0 1 0-8h4M17 7h2a4 4 0 0 1 0 8h-4",
-  page: "M4 5h16v14H4zM4 9h16",
-  chat: "M6 5h12a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-7l-5 4v-4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Z",
-  local: "M3 5h18v12H3zM8 21h8m-4-4v4",
-  down: "m6 9 6 6 6-6",
-  send: "M12 19V5m-5 5 5-5 5 5",
-} as const;
-
-function PanelIcon({ name }: { name: keyof typeof ICON_PATH | "stop" }) {
-  return (
-    <svg className="panel-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      {name === "stop" ? <rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none" /> : <path d={ICON_PATH[name]} />}
-    </svg>
-  );
-}
-
 
 type Block = { kind: "single"; entry: Entry } | { kind: "tools"; key: number; entries: Entry[] };
 
@@ -104,6 +79,8 @@ export const AgentPanel = forwardRef<
   const [modeReady, setModeReady] = useState(false);
   const [projectPending, setProjectPending] = useState(false);
   const [input, setInput] = useState("");
+  // The draft lives in the composer; `input` and `attachments` mirror what it reports.
+  const [attachments, setAttachments] = useState<ComposerImage[]>([]);
   const [composerActionsDismissed, setComposerActionsDismissed] = useState(false);
   const [composerComposing, setComposerComposing] = useState(false);
   const [completions, setCompletions] = useState<{ tabId: string; draft: string; rows: string[] } | null>(null);
@@ -122,7 +99,20 @@ export const AgentPanel = forwardRef<
   const [copiedKey, setCopiedKey] = useState<number | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const atBottomRef = useRef(true);
-  const composerRef = useRef<HTMLTextAreaElement>(null);
+  const composerRef = useRef<ComposerHandle>(null);
+  // Programmatic text changes go to the editor, which reports the draft back through its onChange.
+  const inputRef = useRef("");
+  const setDraftText = (text: string) => {
+    inputRef.current = text;
+    setInput(text);
+    composerRef.current?.setText(text);
+  };
+  const clearDraft = () => {
+    inputRef.current = "";
+    setInput("");
+    setAttachments([]);
+    composerRef.current?.clear();
+  };
   const bingActionRef = useRef<HTMLButtonElement>(null);
   const searchTriggerRef = useRef<HTMLButtonElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -438,10 +428,10 @@ export const AgentPanel = forwardRef<
   // A new conversation only switches the panel to an empty one; whatever is running keeps going
   // in the background and stays reachable from the history list (ADR 0013).
   const newConversation = () => {
-    if (!active.running && !active.entries.length && !input && !active.sessionFile) return;
+    if (!active.running && !active.entries.length && !input && !attachments.length && !active.sessionFile) return;
     conversations.startDraft();
     resetViewState("");
-    if (variant === "newTab") setInput((draft) => draft === input ? "" : draft);
+    if (variant === "newTab") clearDraft();
     setFocusSeq((seq) => seq + 1);
   };
 
@@ -463,11 +453,32 @@ export const AgentPanel = forwardRef<
     // Resolution is only an IPC acknowledgement. Terminal events/state clear pending.
   };
 
+  const composerChange = (value: ComposerValue) => {
+    inputRef.current = value.text;
+    if (value.text.trim() !== draft) setCompletions(null);
+    setInput(value.text);
+    setAttachments(value.images);
+    setComposerActionsDismissed(false);
+  };
+
+  /** Enter without Shift sends; the composer keeps the browser from inserting a line break for it. */
+  const composerEnter = (event: KeyboardEvent) => {
+    if (event.repeat) return;
+    if (variant === "newTab" && event.getModifierState(SEARCH_MODIFIER)) searchBing();
+    else submit();
+  };
+
   const submit = () => {
-    const text = input.trim();
+    // Images alone are a valid prompt; the placeholder keeps the task record and the model in sync.
+    const typed = input.trim();
+    const text = typed || (attachments.length ? IMAGE_ONLY_TEXT : "");
     if (!text || busy || actionLock.current || active.running) return;
     if (conversations.sessionRunningElsewhere(active.sessionFile)) {
       setActionError("该会话正在另一个标签中执行任务，请等待完成或先停止后再发送。输入已保留。");
+      return;
+    }
+    if (attachments.length && modelView && modelAcceptsImages(catalog.providers, modelView.customProviders, modelView.selectedModel) === false) {
+      setActionError("当前模型不支持图片输入，请切换到支持图片的模型，或移除图片后再发送。输入已保留。");
       return;
     }
     actionLock.current = true;
@@ -479,8 +490,15 @@ export const AgentPanel = forwardRef<
     // A conversation with a file continues it (with the history note only on its first prompt after
     // being loaded from the task list); anything else starts a new conversation.
     const { sessionFile, continued, project } = active;
-    const conversationId = conversations.beginPrompt(text);
+    const sent = attachments;
+    const images: PromptImage[] = sent.map((image) => ({ name: image.name, mimeType: image.mimeType, data: image.dataUrl.slice(image.dataUrl.indexOf(",") + 1) }));
+    const conversationId = conversations.beginPrompt(text, sent.map((image) => image.dataUrl));
+    // The draft goes back as it was — chips in their places — if the prompt is refused.
+    const snapshot = composerRef.current?.snapshot() ?? [];
+    inputRef.current = "";
     setInput("");
+    setAttachments([]);
+    composerRef.current?.clear();
     atBottomRef.current = true;
     setAtBottom(true);
     // The history drawer covers the panel; it must not hide the running task or its Stop button.
@@ -488,12 +506,26 @@ export const AgentPanel = forwardRef<
     void window.oab.agent.prompt(text, {
       ...(sessionFile ? { conversation: sessionFile, ...(continued ? { continued: true } : {}) } : {}),
       projectId: project?.id ?? null,
+      ...(images.length ? { images } : {}),
     })
       .then((taskId) => conversations.attach(conversationId, taskId))
       .catch((error) => {
         conversations.failPrompt(conversationId);
         if (!mounted.current || conversations.activeId() !== conversationId) return;
-        setInput((draft) => draft ? `${text}\n\n${draft}` : text);
+        // Only typed text goes back into the composer (the image-only placeholder is not something the
+        // user wrote); pasted images return with it when the composer holds none. One write puts both
+        // back, so neither step can erase the other.
+        const current = composerRef.current?.getValue() ?? { text: "", images: [] };
+        // Whatever the user typed or pasted meanwhile stays as it is (its chips in place); the sent
+        // text goes in front of it and the sent chips only come back when the composer holds no image.
+        const kept = current.text || current.images.length ? composerRef.current!.snapshot() : [];
+        const sentChips = current.images.length ? [] : snapshot.filter((segment) => segment.type === "image");
+        if (composerRef.current && (typed || sentChips.length)) {
+          composerRef.current.restore([{ type: "text", text: typed ? (current.text ? `${typed}\n\n` : typed) : "" }, ...sentChips, ...kept]);
+          const text = typed ? (current.text ? `${typed}\n\n${current.text}` : typed) : current.text;
+          inputRef.current = text;
+          setInput(text);
+        }
         const projectFailed = project && error instanceof Error && error.message.includes("项目");
         setActionError(projectFailed ? "项目目录不可用，输入已保留。请重新选择项目或不关联项目后再发送。" : "任务提交失败，输入已保留，请重试。");
       })
@@ -511,7 +543,7 @@ export const AgentPanel = forwardRef<
     setActionPending("search");
     setActionError("");
     void window.oab.tabs.navigate(url.href).then(() => {
-      if (mounted.current) setInput((current) => current.trim() === draft ? "" : current);
+      if (mounted.current && inputRef.current.trim() === draft) setDraftText("");
     }).catch(() => {
       if (mounted.current) setActionError("无法打开搜索结果，输入已保留，请重试。");
     }).finally(() => {
@@ -520,31 +552,27 @@ export const AgentPanel = forwardRef<
     });
   };
 
-  const dismissComposerActions = (event: ReactKeyboardEvent<HTMLElement>) => {
+  const dismissComposerActions = (event: { preventDefault(): void; stopPropagation(): void }) => {
     event.preventDefault();
     event.stopPropagation();
     composerRef.current?.focus({ preventScroll: true });
     setComposerActionsDismissed(true);
   };
 
-  const composerKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
-    if (composerComposing || event.nativeEvent.isComposing || event.keyCode === 229) return;
+  /** Runs before the editor acts on a key; true keeps the key from it. Enter is handled by `composerEnter`. */
+  const composerKeyDown = (event: KeyboardEvent, { isAtEnd }: ComposerKeyContext): boolean => {
+    if (composerComposing || event.isComposing || event.keyCode === 229) return false;
     if (showComposerActions && event.key === "Escape") {
       dismissComposerActions(event);
-      return;
+      return true;
     }
-    const { selectionStart, selectionEnd, value } = event.currentTarget;
     if (showComposerActions && event.key === "ArrowDown" && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey &&
-        selectionStart === value.length && selectionEnd === value.length && !bingActionRef.current?.disabled) {
+        isAtEnd && !bingActionRef.current?.disabled) {
       event.preventDefault();
       bingActionRef.current?.focus();
-      return;
+      return true;
     }
-    if (event.key !== "Enter" || event.shiftKey) return;
-    event.preventDefault();
-    if (event.repeat) return;
-    if (variant === "newTab" && event.getModifierState(SEARCH_MODIFIER)) searchBing();
-    else submit();
+    return false;
   };
 
   const composerActionsKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -646,7 +674,12 @@ export const AgentPanel = forwardRef<
       case "agent":
         return (
           <div key={entry.key} className={`entry ${entry.kind} ${entry.error ? "error" : ""} ${entry.streaming ? "streaming" : ""}`} aria-busy={entry.streaming || undefined}>
-            <Markdown text={entry.text} />
+            {entry.kind === "user" && entry.images?.length ? (
+              <div className="entry-images">
+                {entry.images.map((src, index) => <img key={index} src={src} alt={`图片 ${index + 1}`} />)}
+              </div>
+            ) : null}
+            {entry.kind === "user" && entry.text === IMAGE_ONLY_TEXT && entry.images?.length ? null : <Markdown text={entry.text} />}
             {entry.kind === "agent" && !entry.error ? (
               <div className="message-footer">
                 <button className="message-action" title={copiedKey === entry.key ? "已复制" : "复制回答"} aria-label={copiedKey === entry.key ? "已复制" : "复制回答"} onClick={() => void copyAnswer(entry)}>
@@ -723,7 +756,7 @@ export const AgentPanel = forwardRef<
               <PanelIcon name="panelLeft" />
             </button>
           ) : null}
-          <button className="nav" title="新对话" aria-label="新对话" onClick={() => newConversation()} disabled={!active.running && !active.entries.length && !input && !active.sessionFile}>
+          <button className="nav" title="新对话" aria-label="新对话" onClick={() => newConversation()} disabled={!active.running && !active.entries.length && !input && !attachments.length && !active.sessionFile}>
             <PanelIcon name="new" />
           </button>
           {variant === "sidebar" ? <button className="nav" title="历史会话" aria-label="历史会话" onClick={(event) => onToggleHistory(event.currentTarget)}>
@@ -783,11 +816,11 @@ export const AgentPanel = forwardRef<
             <div className="agent-empty">
               <p>{mode === "local" ? "描述一个任务，Agent 可以操作浏览器、文件和命令。" : "问点什么，或让它打开链接查一查。"}</p>
               <div className="agent-chips">
-                <button className="chip" onClick={() => { setInput("总结当前页面，并列出关键结论。"); composerRef.current?.focus(); }}>
+                <button className="chip" onClick={() => { setDraftText("总结当前页面，并列出关键结论。"); composerRef.current?.focus(); }}>
                   <PanelIcon name="page" />
                   总结当前页
                 </button>
-                <button className="chip" onClick={() => { setInput("解释我在页面上选中的内容。"); composerRef.current?.focus(); }}>
+                <button className="chip" onClick={() => { setDraftText("解释我在页面上选中的内容。"); composerRef.current?.focus(); }}>
                   <PanelIcon name="chat" />
                   解释选中内容
                 </button>
@@ -866,28 +899,24 @@ export const AgentPanel = forwardRef<
           </div>
         ) : null}
         <div className="agent-input">
-          <textarea
+          <Composer
             ref={composerRef}
-            rows={2}
-            value={input}
-            onChange={(event) => {
-              const next = event.target.value;
-              if (next.trim() !== draft) setCompletions(null);
-              setInput(next);
-              setComposerActionsDismissed(false);
-            }}
+            placeholder={running ? "执行中…可先写下来" : variant === "newTab" ? (newTabEmpty ? (mode === "local" ? "描述要处理的网页或本机任务" : "与选中的模型对话") : "继续提问") : "输入任务，或问问当前页面"}
+            ariaKeyshortcuts={variant === "newTab" ? `Enter ${SEARCH_MODIFIER}+Enter` : "Enter"}
+            onChange={composerChange}
+            onEnter={composerEnter}
+            onKeyDown={composerKeyDown}
+            onOverflow={(count) => setActionError(`一次最多发送 9 张图片，其余 ${count} 张未添加。`)}
+            onReadFailure={() => setActionError("读取粘贴的图片失败，请重新粘贴。")}
+            onTooLarge={(limitMb) => setActionError(`图片超过 ${limitMb} MB，未添加。`)}
+            onDropped={() => setActionError("图片未能加入输入框，请点击输入框后重新粘贴。")}
+            onFocus={() => setComposerActionsDismissed(false)}
+            onBlur={() => setComposerComposing(false)}
             onCompositionStart={() => {
               setComposerComposing(true);
               setCompletions(null);
             }}
             onCompositionEnd={() => setComposerComposing(false)}
-            onBlur={() => setComposerComposing(false)}
-            onFocus={() => setComposerActionsDismissed(false)}
-            onKeyDown={composerKeyDown}
-            placeholder={running ? "执行中…可先写下来" : variant === "newTab" ? (newTabEmpty ? (mode === "local" ? "描述要处理的网页或本机任务" : "与选中的模型对话") : "继续提问") : "输入任务，或问问当前页面"}
-            aria-label="输入任务"
-            aria-keyshortcuts={variant === "newTab" ? `Enter ${SEARCH_MODIFIER}+Enter` : "Enter"}
-            spellCheck={false}
           />
           <div className="agent-bar">
             <div className={`mode-switch ${modeOpen && !busy ? "open" : ""}`} ref={modeSwitchRef} onKeyDown={modeKeyDown}>
@@ -960,7 +989,7 @@ export const AgentPanel = forwardRef<
                 <PanelIcon name="stop" />
               </button>
             ) : (
-              <button className="send" title="发送（Enter）" aria-label="发送" onClick={submit} disabled={!draft || busy}>
+              <button className="send" title="发送（Enter）" aria-label="发送" onClick={submit} disabled={(!draft && !attachments.length) || busy}>
                 <PanelIcon name="send" />
               </button>
             )}

@@ -35,6 +35,9 @@ interface ClosedTab {
 }
 
 const MAX_CLOSED_TABS = 25;
+/** Delayed second read of a tab's selection after a click (F1), in ms: long enough for the page's
+ * own click handlers to have cleared a selection, short enough to feel like it vanished at once. */
+const SELECTION_RECHECK_DELAY = 120;
 
 /** Where the page views go: the area right of the tab rail, left of the sidebar, below the top bar. */
 export type ContentBounds = () => Rectangle;
@@ -74,6 +77,8 @@ export interface TabManagerOptions {
   cancelAuth: (webContentsId: number) => void;
   /** The link under the pointer in the active page ("" when none), for the shell's status bubble. */
   onTargetUrl: (url: string) => void;
+  /** Text selected in the active page (F1): empty selection clears the pending quote chip. */
+  onSelection: (tabId: string, text: string, url: string) => void;
   /** The window title for the active tab, or null when the window has no tab. */
   onTitle: (title: string | null) => void;
 }
@@ -106,6 +111,10 @@ export class TabManager {
   private readonly closed: ClosedTab[] = [];
   /** True while `create` wires a tab that must open in the background; see `activate`. */
   private openingInBackground = false;
+  /** Last reported selection text per tab, so repeat reports are skipped (F1). */
+  private readonly lastSelections = new Map<string, string>();
+  /** Pending delayed re-reads of a tab's selection (F1), one per tab at most. */
+  private readonly selectionRechecks = new Map<string, NodeJS.Timeout>();
   /** Current find query on the active tab; equal text on the next call means "next match". */
   private findText = "";
 
@@ -145,6 +154,13 @@ export class TabManager {
     view.webContents.on("focus", () => this.options.onPageInteract());
     view.webContents.on("before-mouse-event", (_event, input: Electron.MouseInputEvent) => {
       if (input.type === "mouseDown" || input.type === "contextMenu") this.options.onPageInteract();
+      // A finished drag in the page may have selected text: read it once, throttled per tab (F1).
+      if (input.type === "mouseUp" && this.activeId === id) {
+        void this.readSelection(tab);
+        // Pages clear their selection in the click handler, after mouseUp: re-read once more
+        // just after, so a chip mirroring a selection the page already dropped disappears too.
+        this.scheduleSelectionRecheck(tab);
+      }
     });
     view.webContents.on("page-favicon-updated", (_e, favicons: string[]) => {
       tab.favicon = favicons[favicons.length - 1] ?? tab.favicon;
@@ -165,6 +181,8 @@ export class TabManager {
       tab.navigationError = undefined;
       this.applyStoredZoom(tab);
       this.applyVisibility();
+      // A new document holds no old selection: the chip mirroring it goes with it (F1).
+      this.clearSelectionReport(tab);
       this.notify();
     });
     view.webContents.on("did-navigate-in-page", () => this.notify());
@@ -329,7 +347,12 @@ export class TabManager {
     const changed = this.activeId !== id;
     this.activeId = id;
     const active = this.activeTab();
-    if (changed && active) this.options.onExtensionTabActivated?.(active.view.webContents);
+    if (changed && active) {
+      this.options.onExtensionTabActivated?.(active.view.webContents);
+      // The chip mirrors the active tab's selection: switching re-reads it, so a selection made
+      // before the switch still quotes, and an empty tab drops the stale chip (F1).
+      void this.readSelection(active);
+    }
     this.applyVisibility();
     this.notify();
   }
@@ -363,6 +386,12 @@ export class TabManager {
     const url = this.displayUrl(tab);
     if (url && url !== HOME_URL) this.closed.push({ url, title: tab.view.webContents.getTitle() });
     if (this.closed.length > MAX_CLOSED_TABS) this.closed.shift();
+    this.lastSelections.delete(id);
+    const recheck = this.selectionRechecks.get(id);
+    if (recheck) {
+      clearTimeout(recheck);
+      this.selectionRechecks.delete(id);
+    }
     tab.view.webContents.close();
   }
 
@@ -459,6 +488,46 @@ export class TabManager {
 
   private activeTab(): Tab | undefined {
     return (this.activeId && this.tabs.get(this.activeId)) || undefined;
+  }
+
+  /** Reads the page's selection after a mouse-up in the active tab and reports it (F1). Same text
+   * as the last report is skipped; a cleared selection reports "" so the panel can drop its chip.
+   * Pages that refuse the script (devtools, chrome-extension) simply report nothing. */
+  private async readSelection(tab: Tab): Promise<void> {
+    if (tab !== this.activeTab()) return;
+    let text = "";
+    try {
+      const selection = await tab.view.webContents.executeJavaScript("window.getSelection().toString()", true);
+      text = typeof selection === "string" ? selection.trim() : "";
+    } catch {
+      return;
+    }
+    if (tab !== this.activeTab() || tab.id !== this.activeId) return;
+    if (text === (this.lastSelections.get(tab.id) ?? "")) return;
+    this.lastSelections.set(tab.id, text);
+    this.options.onSelection(tab.id, text.slice(0, 4000), this.displayUrl(tab));
+  }
+
+  /** Second selection read shortly after the click, catching selections cleared by the page's
+   * own click handlers (zhihu's copy bar and friends do it after mouseup). One timer per tab. */
+  private scheduleSelectionRecheck(tab: Tab): void {
+    const prior = this.selectionRechecks.get(tab.id);
+    if (prior) clearTimeout(prior);
+    this.selectionRechecks.set(tab.id, setTimeout(() => {
+      this.selectionRechecks.delete(tab.id);
+      void this.readSelection(tab);
+    }, SELECTION_RECHECK_DELAY));
+  }
+
+  /** Drops a tab's selection state: reports it cleared and forgets the last text. */
+  private clearSelectionReport(tab: Tab): void {
+    this.lastSelections.delete(tab.id);
+    const recheck = this.selectionRechecks.get(tab.id);
+    if (recheck) {
+      clearTimeout(recheck);
+      this.selectionRechecks.delete(tab.id);
+    }
+    this.options.onSelection(tab.id, "", this.displayUrl(tab));
   }
 
   /** Navigation actions on the active tab. */

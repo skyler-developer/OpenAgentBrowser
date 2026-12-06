@@ -493,6 +493,7 @@ export class ShellApp {
       requestAuth: (webContentsId, server, realm, answer) => this.requestAuth(webContentsId, server, realm, answer),
       cancelAuth: (webContentsId) => this.cancelAuth(webContentsId),
       onTargetUrl: (url) => sendToShell(IPC.SHELL_TARGET_URL, url),
+      onSelection: (tabId, text, url) => sendToShell(IPC.TABS_SELECTION, tabId, text, url),
       onTitle: (title) => {
         // Chrome titles a window after its page; native fullscreen leaves the bar to the system.
         if (win.isDestroyed() || win.isFullScreen()) return;
@@ -1429,18 +1430,36 @@ export class ShellApp {
     ipcMain.handle(IPC.AGENT_SET_MODE, perWindow((s, mode) => s.agent.setMode(mode as AgentMode)));
     ipcMain.handle(IPC.AGENT_RESET, perWindow((s) => s.agent.reset()));
     ipcMain.handle(IPC.AGENT_PROMPT, async (event, text, options) => {
-      const raw = (options ?? {}) as { conversation?: unknown; continued?: unknown; projectId?: unknown; images?: unknown; markup?: unknown };
+      const raw = (options ?? {}) as { conversation?: unknown; continued?: unknown; projectId?: unknown; images?: unknown; markup?: unknown; model?: unknown; mode?: unknown };
       if (raw.projectId !== undefined && raw.projectId !== null && typeof raw.projectId !== "string") throw new Error("无效的项目 ID");
       const conversation = typeof raw.conversation === "string" && raw.conversation ? raw.conversation : undefined;
       const project = typeof raw.projectId === "string" ? await this.resolvePromptProject(raw.projectId, conversation) : null;
       const images = parsePromptImages(raw.images);
       const markup = parsePromptMarkup(raw.markup);
+      // The conversation's sticky mode (F5); validated like every other field at the boundary.
+      const promptMode: AgentMode | undefined = raw.mode === "chat" || raw.mode === "local" ? raw.mode : undefined;
+      // Only provider/model ids cross the IPC boundary; the full provider settings and the key are
+      // resolved here, from the trusted settings store, never from the renderer.
+      let modelOverride: { provider: ModelProviderSettings; apiKey: string } | undefined;
+      const selection = raw.model as { providerId?: unknown; modelId?: unknown } | undefined;
+      if (selection !== undefined && selection !== null) {
+        const providerId = typeof selection.providerId === "string" ? selection.providerId : undefined;
+        const modelId = typeof selection.modelId === "string" ? selection.modelId : undefined;
+        if (!providerId || !modelId) throw new Error("无效的模型选择");
+        const candidate: AppSettings = { ...this.settings, selectedModel: { providerId, modelId } };
+        const provider = resolveAgentProvider(candidate);
+        const apiKey = (await this.settingsStore.loadApiKey(provider.id)) ?? "";
+        modelOverride = { provider, apiKey };
+      }
       if (!String(text).trim() && !images.length) throw new Error("请输入任务或粘贴一张图片");
       const promptOptions = {
         ...(conversation ? { conversation } : {}),
         ...(raw.continued === true ? { continued: true } : {}),
         project,
         ...(images.length ? { images, ...(markup ? { markup } : {}) } : {}),
+        ...(modelOverride ? { modelOverride } : {}),
+        // The conversation's sticky mode (F5), validated above.
+        ...(promptMode ? { mode: promptMode } : {}),
       };
       return this.shellFor(event.sender.id).agent.prompt(String(text), promptOptions);
     });

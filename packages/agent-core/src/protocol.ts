@@ -151,6 +151,12 @@ export interface AgentPrompt {
   continued?: boolean;
   /** Canonical project directory resolved by the shell; fixed for the lifetime of a session file. */
   projectPath?: string;
+  /** Per-prompt provider override (regenerate with another model): the full provider settings, not
+   * just ids, because the worker builds the session from them. Takes effect when this prompt opens
+   * the conversation (a fresh fork); a conversation already in memory keeps its session. */
+  provider?: ModelProviderSettings;
+  /** Key for the overriding provider; empty when it runs without one (custom keyless endpoint). */
+  apiKey?: string;
 }
 
 /** Releases every conversation that is not running a prompt (ADR 0013). */
@@ -232,7 +238,13 @@ export type AgentEvent =
   | { kind: "done"; id: number; text: string; sessionFile: string }
   /** The user stopped this task before it finished. */
   | { kind: "cancelled"; id: number; sessionFile: string }
-  | { kind: "error"; id: number | null; message: string };
+  | { kind: "error"; id: number | null; message: string }
+  /** Shell-synthetic, never sent by the worker: a prompt queued behind a running task just fired,
+   * and this event carries the task id its events will arrive under, keyed by the session file. */
+  | { kind: "queued"; sessionFile: string }
+  /** Shell-synthetic: the running task was cancelled, so its queued follow-up prompts are dropped
+   * with it — the panels take their queued bubbles back out of those conversations. */
+  | { kind: "queued-dropped"; sessionFile: string };
 
 export type AgentToHost =
   | { type: "ready" }

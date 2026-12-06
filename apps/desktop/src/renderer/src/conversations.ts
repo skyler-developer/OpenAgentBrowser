@@ -3,7 +3,7 @@
 // recording background conversations while the panel is hidden or another one is active.
 // Each tab shows its own conversation (ADR 0014): switching tabs swaps the conversation on screen,
 // and a tab that never sent one starts on a fresh draft instead of another tab's conversation.
-import type { AgentEvent, ConversationDetail, ProjectRef } from "../../shared/ipc";
+import type { AgentEvent, AgentMode, ConversationDetail, ProjectRef } from "../../shared/ipc";
 import { entriesFor, replayEntries, type Entry, type TaskCounters, type TaskModelInfo } from "./agent-entries";
 
 export type Outcome = "done" | "cancelled" | "failed";
@@ -36,6 +36,9 @@ export interface Snapshot {
   fromHistory: boolean;
   /** The next prompt continues a conversation loaded from history and carries the continuation note. */
   continued: boolean;
+  /** The conversation's sticky mode (F5): recorded with its first prompt and kept by every later
+   * prompt in this conversation; null until the first prompt (the global switch is the fallback). */
+  mode: AgentMode | null;
 }
 
 /** Upper bound on events buffered for a task whose id the panel has not learned yet. */
@@ -59,6 +62,7 @@ const fresh = (project: ProjectRef | null = null, projectReady = false, projectE
   projectExplicit,
   fromHistory: false,
   continued: false,
+  mode: null,
 });
 
 /** Snapshots are replaced, never mutated: React compares the snapshot to decide what to re-render. */
@@ -142,6 +146,20 @@ function reduce(current: Snapshot, event: AgentEvent): Snapshot {
         }),
         ...entriesFor(event, key, snapshot.task),
       ];
+      break;
+    }
+    case "queued":
+      // Routing-only: the panel attaches the conversation by the session file before this event
+      // reaches a snapshot; it changes nothing here.
+      break;
+    case "queued-dropped": {
+      // The running task was cancelled, so the bubbles queued behind it come back out: those
+      // prompts will never fire. The conversation goes idle with nothing left to send.
+      while (snapshot.entries.at(-1)?.kind === "user") snapshot.entries = snapshot.entries.slice(0, -1);
+      snapshot.running = false;
+      snapshot.taskId = null;
+      snapshot.pendingStarts.clear();
+      snapshot.streamingKey = null;
       break;
     }
     default:
@@ -296,6 +314,7 @@ export class ConversationStore {
     const project = projectTurn?.projectId && projectTurn.projectName && projectTurn.projectPath
       ? { id: projectTurn.projectId, name: projectTurn.projectName, path: projectTurn.projectPath }
       : null;
+    const lastMode = conversation.turns.findLast((turn) => turn.mode)?.mode ?? null;
     const id = `h${this.snapshots.size + 1}-${Date.now().toString(36)}`;
     const snapshot = fresh();
     Object.assign(snapshot, {
@@ -307,6 +326,7 @@ export class ConversationStore {
       continued: Boolean(conversation.sessionFile),
       title: conversation.turns[0]?.text ?? "",
       model: replayed.model,
+      mode: lastMode,
       project,
       projectReady: true,
       projectExplicit: true,
@@ -319,8 +339,9 @@ export class ConversationStore {
 
   /** Records the user's message and marks the conversation running before the prompt is sent.
    * Returns the conversation's id: the task id arrives later, possibly after the user moved on.
-   * `images` are the data URLs of the pasted images; `markup` says where each stood in the text. */
-  beginPrompt = (text: string, images: { src: string; name: string }[] = [], markup?: string): string => {
+   * `images` are the data URLs of the pasted images; `markup` says where each stood in the text.
+   * `mode` is the prompt's mode; recorded here it becomes the conversation's sticky mode. */
+  beginPrompt = (text: string, images: { src: string; name: string }[] = [], markup?: string, mode?: AgentMode): string => {
     const snapshot = revise(this.active());
     snapshot.entries = [...snapshot.entries, {
       key: ++snapshot.lastKey,
@@ -337,6 +358,7 @@ export class ConversationStore {
     snapshot.taskId = null;
     // The next task announces its own model; until then the footer falls back to the default.
     snapshot.model = null;
+    if (mode) snapshot.mode = mode;
     this.snapshots.set(this.current, snapshot);
     this.emit();
     return this.current;
@@ -381,6 +403,13 @@ export class ConversationStore {
     if (taskId === null) {
       this.snapshots.set(this.current, reduce(this.snapshots.get(this.current)!, event));
       this.emit();
+      return;
+    }
+    // A queued follow-up just fired: attach the conversation that owns its session file, so the
+    // events of the new task land in the conversation the bubble was recorded in (F5).
+    if (event.kind === "queued") {
+      const owner = [...this.snapshots].find(([, snapshot]) => snapshot.sessionFile === event.sessionFile)?.[0];
+      if (owner) this.attach(owner, taskId);
       return;
     }
     const id = this.routes.get(taskId);

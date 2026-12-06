@@ -97,6 +97,9 @@ export interface TabsApi {
   zoomReset(): Promise<void>;
   /** Find in page (E2): runs on the active tab; forward=false searches backwards. */
   find(text: string, forward: boolean): Promise<void>;
+  /** Text the user selected in a tab's page (F1): reported after a finished selection drag and
+   * when it is cleared; `url` is the page it came from. Only the active tab reports. */
+  onSelection(listener: (tabId: string, text: string, url: string) => void): () => void;
   stopFind(): Promise<void>;
   onFindResult(listener: (result: FindResult) => void): () => void;
   /** Subscribes to the full tab list on every change. Returns an unsubscribe function. */
@@ -284,16 +287,28 @@ export interface PromptImage {
   data: string;
 }
 
+/** The provider/model/key selection one prompt runs with when the user regenerates a reply with
+ * another model: the ids the renderer picked plus the resolved provider settings and key from main. */
+export interface PromptModelSelection {
+  providerId: string;
+  modelId: string;
+}
+
 export interface AgentApi {
   state(): Promise<AgentState>;
   mode(): Promise<AgentMode>;
   setMode(mode: AgentMode): Promise<void>;
-  /** Sends a prompt and resolves to its task id. Without `conversation` a new conversation starts;
-   * `continued` appends the continuation note for a conversation loaded from history (ADR 0013).
-   * `projectId` is resolved to a canonical cwd by main; null keeps the unassociated fallback.
-   * `images` are the pasted images of this prompt, validated by main before they reach the agent.
-   * `markup` is the draft's text form with each image as `@name` where it sat, kept for the replay. */
-  prompt(text: string, options?: { conversation?: string; continued?: boolean; projectId?: string | null; images?: PromptImage[]; markup?: string }): Promise<string>;
+  /** Sends a prompt and resolves to its task id, or "queued" when the conversation's task is
+   * still running — the prompt then fires when it ends, and a "queued" event carries its new
+   * task id to the conversation that owns the session file (F5). Without `conversation` a new
+   * conversation starts; `continued` appends the continuation note for a conversation loaded from
+   * history (ADR 0013). `projectId` is resolved to a canonical cwd by main; null keeps the
+   * unassociated fallback. `images` are the pasted images of this prompt, validated by main before
+   * they reach the agent. `markup` is the draft's text form with each image as `@name` where it
+   * sat, kept for the replay. `model` picks the provider+model this prompt runs with (regenerate
+   * with another model); main resolves it to full provider settings and the stored key. `mode` is
+   * the conversation's sticky mode; it overrides the global switch for this prompt (F5). */
+  prompt(text: string, options?: { conversation?: string; continued?: boolean; projectId?: string | null; images?: PromptImage[]; markup?: string; model?: PromptModelSelection; mode?: AgentMode }): Promise<string>;
   /** Releases conversations that are not running. */
   reset(): Promise<void>;
   /** Stops the task with this id; other conversations keep running. */
@@ -613,6 +628,7 @@ export const IPC = {
   TABS_ZOOM_OUT: "tabs:zoom-out",
   TABS_ZOOM_RESET: "tabs:zoom-reset",
   TABS_CHANGED: "tabs:changed",
+  TABS_SELECTION: "tabs:selection",
   AGENT_STATE: "agent:state",
   AGENT_MODE: "agent:mode",
   AGENT_SET_MODE: "agent:set-mode",

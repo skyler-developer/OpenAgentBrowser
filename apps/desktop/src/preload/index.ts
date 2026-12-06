@@ -49,6 +49,7 @@ const tabs: TabsApi = {
   find: (text, forward) => ipcRenderer.invoke(IPC.TABS_FIND, text, forward),
   stopFind: () => ipcRenderer.invoke(IPC.TABS_FIND_STOP),
   onFindResult: (listener) => on(IPC.TABS_FIND_RESULT, listener),
+  onSelection: (listener) => onArgs(IPC.TABS_SELECTION, listener),
   onChanged: (listener) => on(IPC.TABS_CHANGED, listener),
 };
 

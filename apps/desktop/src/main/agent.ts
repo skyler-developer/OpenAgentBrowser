@@ -5,7 +5,7 @@
 
 import { MessageChannelMain, utilityProcess, type MessagePortMain, type UtilityProcess } from "electron";
 import { createRequire } from "node:module";
-import type { AgentEvent, AgentFork, AgentMode, AgentSettings, AgentToHost, DiscoverModelsRequest, DiscoverModelsResult, ModelCatalogProvider } from "@oab/agent-core";
+import type { AgentEvent, AgentFork, AgentMode, AgentSettings, AgentToHost, DiscoverModelsRequest, DiscoverModelsResult, ModelCatalogProvider, ModelProviderSettings } from "@oab/agent-core";
 import type { AgentState, ProjectRef, PromptImage } from "../shared/ipc";
 import type { TabManager } from "./tabs";
 import type { TaskStore } from "./task-store";
@@ -44,7 +44,13 @@ export class AgentProcess {
   /** In-flight prompts: prompt id -> task record id, and the reverse for cancel. */
   private readonly tasksByPrompt = new Map<number, string>();
   private readonly promptsByTask = new Map<string, number>();
+  /** In-flight prompt id -> the conversation file it runs in (known from the prompt options). */
+  private readonly conversationsByPrompt = new Map<number, string | undefined>();
   private readonly cancelTimers = new Map<number, NodeJS.Timeout>();
+  /** Queued follow-up prompts per session file (F5): sent while that file's task was running, they
+   * fire when it ends. A queue is dropped when its task is cancelled, its session file is released
+   * or the app resets. */
+  private readonly queued = new Map<string, Array<{ text: string; options: { continued?: boolean; project?: ProjectRef | null; images?: PromptImage[]; markup?: string; modelOverride?: { provider: ModelProviderSettings; apiKey: string }; mode?: AgentMode } }>>();
   /** In-flight start, so two quick prompts share one process launch. */
   private starting: Promise<void> | null = null;
   /** Pending modelCatalog/fork requests by requestId; resolved by the matching worker response,
@@ -83,24 +89,37 @@ export class AgentProcess {
   }
 
   /** Runs one prompt and resolves to its task record id, which the renderer routes events by.
-   * `images` (already validated by the IPC handler) are stored with the task and sent to the agent. */
-  async prompt(text: string, options: { conversation?: string; continued?: boolean; project?: ProjectRef | null; images?: PromptImage[]; markup?: string } = {}): Promise<string> {
-    const { project = null, images, markup, ...resume } = options;
+   * `images` (already validated by the IPC handler) are stored with the task and sent to the agent.
+   * `modelOverride` (regenerate with another model) replaces the configured provider for the task
+   * and for the session this prompt opens; a conversation already in memory keeps its session.
+   * `mode` is the conversation's sticky mode (F5); omitting it falls back to the global switch.
+   * A prompt for a session file whose task is still running resolves to "queued" instead: the
+   * prompt fires when that task ends, and a "queued" event then carries its new task id. */
+  async prompt(text: string, options: { conversation?: string; continued?: boolean; project?: ProjectRef | null; images?: PromptImage[]; markup?: string; modelOverride?: { provider: ModelProviderSettings; apiKey: string }; mode?: AgentMode } = {}): Promise<string> {
+    const { project = null, images, markup, modelOverride, mode: promptMode, ...resume } = options;
     await this.start();
     if (!this.port) throw new Error("agent process unavailable");
+    // A running task on the same session file keeps its turn: the follow-up queues behind it.
+    if (resume.conversation && this.busyFor(resume.conversation)) {
+      const queue = this.queued.get(resume.conversation) ?? [];
+      queue.push({ text, options: { continued: resume.continued, project, images, markup, modelOverride, mode: promptMode } });
+      this.queued.set(resume.conversation, queue);
+      return "queued";
+    }
     this.pushTabs();
     // The model the task actually runs with is resolved once, from the settings in effect now;
-    // saving settings mid-run never rewrites this record.
+    // saving settings mid-run never rewrites this record. An override wins over the settings.
     const settings = await this.options.settings();
+    const provider = modelOverride?.provider ?? settings.provider;
     const model = {
-      providerId: settings.provider.id,
-      providerName: settings.provider.name || settings.provider.id,
-      modelId: settings.provider.model,
-      modelName: this.modelName(settings),
+      providerId: provider.id,
+      providerName: provider.name || provider.id,
+      modelId: provider.model,
+      modelName: this.modelName(provider),
     };
     const task = this.options.tasks.begin({
       text,
-      mode: this.mode,
+      mode: promptMode ?? this.mode,
       ...model,
       ...(project ? { projectId: project.id, projectName: project.name, projectPath: project.path } : {}),
       ...(images?.length ? { images, ...(markup ? { markup } : {}) } : {}),
@@ -113,26 +132,37 @@ export class AgentProcess {
     const promptId = this.nextPromptId++;
     this.tasksByPrompt.set(promptId, task.id);
     this.promptsByTask.set(task.id, promptId);
+    this.conversationsByPrompt.set(promptId, resume.conversation);
     this.setState("running");
-    this.port.postMessage({ type: "prompt", id: promptId, text, mode: this.mode, ...resume, ...(project ? { projectPath: project.path } : {}), ...(images?.length ? { images } : {}) });
+    this.port.postMessage({ type: "prompt", id: promptId, text, mode: promptMode ?? this.mode, ...resume, ...(project ? { projectPath: project.path } : {}), ...(images?.length ? { images } : {}), ...(modelOverride ? { provider: modelOverride.provider, apiKey: modelOverride.apiKey } : {}) });
     return task.id;
   }
 
+  /** True when a task is running against this session file. */
+  private busyFor(conversation: string): boolean {
+    for (const [promptId, file] of this.conversationsByPrompt) {
+      if (file === conversation && this.tasksByPrompt.has(promptId)) return true;
+    }
+    return false;
+  }
+
   /** Best-effort display name: the cached catalog's model name, else the custom config's, else the id. */
-  private modelName(settings: AgentSettings): string {
-    const custom = settings.provider.custom?.models.find((model) => model.id === settings.provider.model);
-    const builtin = this.catalogCache?.find((provider) => provider.id === settings.provider.id)?.models.find((model) => model.id === settings.provider.model);
-    return custom?.name ?? builtin?.name ?? settings.provider.model;
+  private modelName(provider: ModelProviderSettings): string {
+    const custom = provider.custom?.models.find((model) => model.id === provider.model);
+    const builtin = this.catalogCache?.find((entry) => entry.id === provider.id)?.models.find((model) => model.id === provider.model);
+    return custom?.name ?? builtin?.name ?? provider.model;
   }
 
   /** Releases conversations that are not running; a prompt without a conversation file starts fresh. */
   reset(): void {
     this.port?.postMessage({ type: "reset" });
+    this.queued.clear();
   }
 
   /** Releases one idle conversation so the shell can delete its session file. */
   releaseConversation(sessionFile: string): void {
     this.port?.postMessage({ type: "release", sessionFile });
+    this.queued.delete(sessionFile);
   }
 
   /** True when a fork of a saved conversation is refused because a turn of it is executing now. */
@@ -266,7 +296,12 @@ export class AgentProcess {
       this.options.onEvent(taskId, event);
       // Streamed text is transient: the final `message` event is what the history replays.
       if (taskId && event.kind !== "text_delta") this.options.tasks.append(taskId, event);
-      if (event.kind === "session" && taskId) this.options.tasks.attachSession(taskId, event.sessionFile);
+      if (event.kind === "session" && taskId) {
+        this.options.tasks.attachSession(taskId, event.sessionFile);
+        // A conversation file is only known once the worker's session event arrives; record it
+        // per prompt so a follow-up on the same conversation queues behind the right task (F5).
+        if (promptId !== null) this.conversationsByPrompt.set(promptId, event.sessionFile);
+      }
       if (event.kind === "done" || event.kind === "cancelled" || event.kind === "error") {
         if (promptId !== null) this.finishPrompt(promptId, event.kind === "done" ? "done" : event.kind === "cancelled" ? "cancelled" : "failed", "sessionFile" in event && event.sessionFile ? { sessionFile: event.sessionFile } : {});
       }
@@ -278,7 +313,10 @@ export class AgentProcess {
     this.port.postMessage({ type: "tabs", tabs: this.options.tabs.listForAgent(), activeTabId: this.options.tabs.activeTabId() });
   }
 
-  /** Closes the task behind a prompt and returns to idle when nothing else is in flight. */
+  /** Closes the task behind a prompt and returns to idle when nothing else is in flight. Queued
+   * follow-ups for the prompt's conversation fire here: their task was running, it just ended. A
+   * cancelled task takes its queued follow-ups with it — they were sent "after it finishes", and
+   * it finished by being stopped, so the panels take their bubbles back (F5). */
   private finishPrompt(promptId: number, outcome: "done" | "cancelled" | "failed", sessionFile: { sessionFile?: string } = {}): void {
     const timer = this.cancelTimers.get(promptId);
     if (timer) clearTimeout(timer);
@@ -287,7 +325,34 @@ export class AgentProcess {
     if (taskId) this.options.tasks.finish(taskId, outcome, sessionFile);
     this.tasksByPrompt.delete(promptId);
     if (taskId) this.promptsByTask.delete(taskId);
+    const conversation = this.conversationsByPrompt.get(promptId) ?? sessionFile.sessionFile;
+    this.conversationsByPrompt.delete(promptId);
+    if (conversation && outcome === "cancelled") {
+      const queue = this.queued.get(conversation);
+      this.queued.delete(conversation);
+      if (queue?.length) this.options.onEvent(taskId ?? null, { kind: "queued-dropped", sessionFile: conversation });
+    } else if (conversation) {
+      void this.drainQueue(conversation);
+    }
     if (this.tasksByPrompt.size === 0) this.setState("idle");
+  }
+
+  /** Sends the queued follow-ups of a conversation that just finished a task. Queued prompts stop
+   * at the first failure: the model call may be broken, and stacking more would just burn retries.
+   * The task id of a fired follow-up reaches the renderer with a "queued" event keyed by the
+   * session file — that is how the panel attaches the conversation it recorded the bubble in. */
+  private async drainQueue(conversation: string): Promise<void> {
+    const queue = this.queued.get(conversation);
+    if (!queue || queue.length === 0) return;
+    const next = queue.shift()!;
+    if (queue.length === 0) this.queued.delete(conversation);
+    try {
+      const taskId = await this.prompt(next.text, { conversation, ...next.options });
+      if (taskId !== "queued") this.options.onEvent(taskId, { kind: "queued", sessionFile: conversation });
+    } catch {
+      // The queued prompt could not be sent (the agent process died): the queue behind it keeps
+      // waiting for a retry, and the renderer still shows the user bubble it recorded.
+    }
   }
 
   private handleExit(): void {
@@ -308,6 +373,8 @@ export class AgentProcess {
     this.tasksByPrompt.clear();
     this.promptsByTask.clear();
     this.cancelTimers.clear();
+    this.conversationsByPrompt.clear();
+    this.queued.clear();
     this.setState("stopped");
   }
 

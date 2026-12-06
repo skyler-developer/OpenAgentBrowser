@@ -138,6 +138,8 @@ export function entriesFor(event: AgentEvent, key: { current: number }, task: Ta
     case "usage":
     case "session":
     case "model":
+    case "queued":
+    case "queued-dropped":
       return [];
   }
 }

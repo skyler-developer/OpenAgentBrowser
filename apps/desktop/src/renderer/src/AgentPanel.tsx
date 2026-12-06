@@ -43,6 +43,15 @@ function fileBadge(name: string): string {
   return ext ? ext.toUpperCase().slice(0, 4) : "文件";
 }
 
+/** The page a selection came from, as the quote chip's origin label. */
+function hostOf(url: string): string {
+  try {
+    return new URL(url).host;
+  } catch {
+    return "";
+  }
+}
+
 export interface AgentPanelHandle {
   /** Enter a stored conversation and resume its session on the next prompt. */
   continueConversation(conversation: ConversationDetail): void;
@@ -96,6 +105,7 @@ export const AgentPanel = forwardRef<
   const [groupOverrides, setGroupOverrides] = useState<ReadonlyMap<number, boolean>>(new Map());
   const [atBottom, setAtBottom] = useState(true);
   const [modeOpen, setModeOpen] = useState(false);
+  const [regenMenuKey, setRegenMenuKey] = useState<number | null>(null);
   const [modeClosing, setModeClosing] = useState(false);
   const [copiedKey, setCopiedKey] = useState<number | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -125,6 +135,12 @@ export const AgentPanel = forwardRef<
   const restoreSearchPosition = useRef(false);
   const wasSearchOpen = useRef(false);
   const focusedSeq = useRef(0);
+  // The selection listener registers once; `inert` and the active tab are read through refs so
+  // re-subscribing on every tab change (and its brief unsubscribe window) is unnecessary.
+  const inertRef = useRef(inert);
+  inertRef.current = inert;
+  const activeTabIdRef = useRef<string | undefined>(activeTab?.id);
+  activeTabIdRef.current = activeTab?.id;
   // Replays ask for the composer in an effect: the drawer that triggered them unmounts in the same
   // commit and would otherwise take focus back as it goes away.
   const [focusSeq, setFocusSeq] = useState(0);
@@ -244,6 +260,16 @@ export const AgentPanel = forwardRef<
     // to the conversation on screen (ADR 0013).
     const offEvent = window.oab.agent.onEvent((taskId, event) => {
       if (event.kind === "handoff" && conversations.owns(taskId)) setStatus("需要接管");
+      // The queued message just fired ("queued") or was dropped with a cancelled task
+      // ("queued-dropped"): either way the "已排队" note is over.
+      if (event.kind === "queued" || event.kind === "queued-dropped") setStatus("");
+      if (event.kind === "queued-dropped" && conversations.owns(taskId)) setActionError("任务已停止，排队中的消息未发送。");
+    });
+    // Selection on the active tab's page mirrors into the composer's one live quote chip (F1): a
+    // new selection replaces it, a cleared selection removes it, nothing is ever sent by itself.
+    const offSelection = window.oab.tabs.onSelection((tabId, text, url) => {
+      if (inertRef.current || tabId !== activeTabIdRef.current) return;
+      composerRef.current?.updateLiveQuote(hostOf(url) || url, text || null);
     });
     return () => {
       cancelled = true;
@@ -251,6 +277,7 @@ export const AgentPanel = forwardRef<
       offState();
       offMode();
       offEvent();
+      offSelection();
     };
   }, [initialRetry]);
 
@@ -333,7 +360,11 @@ export const AgentPanel = forwardRef<
 
   // "Running" is per conversation: another one may keep working in the background.
   const running = active.running;
+  const stickyMode = active.mode;
   const busy = actionPending !== null || state === null || !modeReady || !active.projectReady || projectPending;
+  /** The mode switch stops being free once the conversation on screen has a sticky mode (F5): the
+   * running task, and the prompts queued behind it, run in that mode until the conversation ends. */
+  const modeLocked = stickyMode !== null && stickyMode !== mode;
   const draft = input.trim();
   const showComposerActions = variant === "newTab" && Boolean(draft) && !composerActionsDismissed;
   const tabId = activeTab?.id;
@@ -378,6 +409,12 @@ export const AgentPanel = forwardRef<
   useEffect(() => () => {
     if (modeExitTimer.current !== null) window.clearTimeout(modeExitTimer.current);
   }, []);
+
+  useEffect(() => {
+    // A regeneration menu belongs to the conversation on screen: another one coming on screen
+    // closes it, like every other view-local state in resetViewState.
+    setRegenMenuKey(null);
+  }, [activeId]);
 
   useEffect(() => {
     if (!modeOpen || busy) return;
@@ -469,11 +506,13 @@ export const AgentPanel = forwardRef<
     else submit();
   };
 
+  /** Sends a prompt, queueing it behind the conversation's running task (F5). The user bubble is
+   * recorded now, and the renderer keeps showing "任务执行中" until the queued prompt fires. */
   const submit = () => {
     // Images alone are a valid prompt; the placeholder keeps the task record and the model in sync.
     const typed = input.trim();
     const text = typed || (attachments.length ? IMAGE_ONLY_TEXT : "");
-    if (!text || busy || actionLock.current || active.running) return;
+    if (!text || busy || actionLock.current) return;
     if (conversations.sessionRunningElsewhere(active.sessionFile)) {
       setActionError("该会话正在另一个标签中执行任务，请等待完成或先停止后再发送。输入已保留。");
       return;
@@ -491,11 +530,14 @@ export const AgentPanel = forwardRef<
     // A conversation with a file continues it (with the history note only on its first prompt after
     // being loaded from the task list); anything else starts a new conversation.
     const { sessionFile, continued, project } = active;
+    // The conversation's sticky mode (F5): a running task's mode carries to follow-up prompts; a
+    // fresh conversation starts with the switch's current position.
+    const promptMode = active.mode ?? mode;
     const sent = attachments;
     const snapshot = composerRef.current?.snapshot() ?? [];
     const markup = segmentsMarkup(snapshot);
     const images: PromptImage[] = sent.map((image) => ({ name: image.name, mimeType: image.mimeType, data: image.dataUrl.slice(image.dataUrl.indexOf(",") + 1) }));
-    const conversationId = conversations.beginPrompt(text, sent.map((image) => ({ src: image.dataUrl, name: image.name })), markup);
+    const conversationId = conversations.beginPrompt(text, sent.map((image) => ({ src: image.dataUrl, name: image.name })), markup, promptMode);
     // The draft goes back as it was — chips in their places — if the prompt is refused.
     inputRef.current = "";
     setInput("");
@@ -508,9 +550,10 @@ export const AgentPanel = forwardRef<
     void window.oab.agent.prompt(text, {
       ...(sessionFile ? { conversation: sessionFile, ...(continued ? { continued: true } : {}) } : {}),
       projectId: project?.id ?? null,
+      mode: promptMode,
       ...(images.length ? { images, markup } : {}),
     })
-      .then((taskId) => conversations.attach(conversationId, taskId))
+      .then((taskId) => { if (taskId === "queued") setStatus("已排队：将在当前任务结束后自动发送"); else conversations.attach(conversationId, taskId); })
       .catch((error) => {
         conversations.failPrompt(conversationId);
         if (!mounted.current || conversations.activeId() !== conversationId) return;
@@ -670,6 +713,105 @@ export const AgentPanel = forwardRef<
     );
   };
 
+  /** The user entry of the turn a reply closes: what a regeneration sends again, images included (F6). */
+  const turnUserEntry = (reply: Entry): Entry | null => {
+    const index = entries.findIndex((candidate) => candidate.key === reply.key);
+    if (index < 0) return null;
+    for (let i = index - 1; i >= 0; i--) {
+      const entry = entries[i]!;
+      if (entry.kind === "user") return entry;
+    }
+    return null;
+  };
+
+  /** Regenerates a reply: fork the conversation up to the turn BEFORE the reply's turn, then send
+   * that turn's user message again — with the chosen model when one is picked, else the configured
+   * one. The fork makes regeneration non-destructive: the source conversation keeps its own tail. */
+  const regenerateFromReply = (reply: Entry, model?: { providerId: string; modelId: string }) => {
+    if (!forkable || forkLock.current || actionLock.current) return;
+    const sessionFile = active.sessionFile!;
+    const turn = turnUserEntry(reply);
+    if (!turn || (!turn.text && !turn.images?.length) || turn.text === IMAGE_ONLY_TEXT && !turn.images?.length) {
+      setActionError("无法重新生成：这一轮没有可重发的内容。");
+      return;
+    }
+    const text = turn.text || IMAGE_ONLY_TEXT;
+    // Images of the turn ride along: a mixed turn regenerates whole, not text-only.
+    const images: PromptImage[] | undefined = turn.images?.length
+      ? turn.images.map((src, index) => ({
+          name: turn.imageNames?.[index] ?? `image-${index + 1}`,
+          mimeType: /data:([^;]+);base64,/.exec(src)?.[1] ?? "image/png",
+          data: src.slice(src.indexOf(",") + 1),
+        }))
+      : undefined;
+    const index = entries.findIndex((candidate) => candidate.key === reply.key);
+    if (index < 0) return;
+    const turnIndex = entries.slice(0, index + 1).filter((candidate) => candidate.kind === "user").length;
+    if (turnIndex < 1) return;
+    forkLock.current = true;
+    setActionError("");
+    void window.oab.history.fork(sessionFile, turnIndex - 1).then(
+      (forked) => {
+        forkLock.current = false;
+        if (!mounted.current) return;
+        if (!forked) {
+          setActionError("重新生成失败：找不到该会话的记录，请刷新历史列表后重试。");
+          return;
+        }
+        // Load the fork, then send the turn's message in it with the model override (if any).
+        const conversationId = conversations.loadFromHistory(forked);
+        shownId.current = conversationId;
+        resetViewState("正在重新生成…");
+        const snapshot = conversations.get(conversationId)!;
+        void window.oab.agent.prompt(text, {
+          conversation: forked.sessionFile || undefined,
+          continued: true,
+          projectId: snapshot.project?.id ?? null,
+          // The fork keeps the conversation's sticky mode (F5).
+          mode: snapshot.mode ?? mode,
+          ...(model ? { model } : {}),
+          ...(images?.length ? { images } : {}),
+          ...(turn.markup && images?.length ? { markup: turn.markup } : {}),
+        })
+          .then((taskId) => { if (taskId !== "queued") conversations.attach(conversationId, taskId); })
+          .catch(() => {
+            if (!mounted.current) return;
+            setActionError("重新生成发送失败，请重试。分叉的会话已保留。");
+          });
+      },
+      () => {
+        forkLock.current = false;
+        if (mounted.current) setActionError("重新生成失败，分叉会话未创建，请重试。");
+      },
+    );
+  };
+
+  // The model list a regeneration may pick: the same options the quick switcher offers (built-ins
+  // with a stored key plus custom endpoints), as provider/model id pairs.
+  const regenOptions = useMemo(() => {
+    if (!modelView) return [];
+    const list: { providerId: string; modelId: string; label: string }[] = [];
+    const seen = new Set<string>();
+    for (const provider of catalog.providers) {
+      if (modelView.hasApiKeys[provider.id] !== true) continue;
+      for (const model of provider.models) {
+        const value = `${provider.id}\n${model.id}`;
+        if (seen.has(value)) continue;
+        seen.add(value);
+        list.push({ providerId: provider.id, modelId: model.id, label: model.name });
+      }
+    }
+    for (const provider of modelView.customProviders) {
+      for (const model of provider.models) {
+        const value = `${provider.id}\n${model.id}`;
+        if (seen.has(value)) continue;
+        seen.add(value);
+        list.push({ providerId: provider.id, modelId: model.id, label: model.name || model.id });
+      }
+    }
+    return list;
+  }, [modelView, catalog.providers]);
+
   const renderEntry = (entry: Entry) => {
     switch (entry.kind) {
       case "user":
@@ -695,11 +837,42 @@ export const AgentPanel = forwardRef<
                     <PanelIcon name="fork" />
                   </button>
                 ) : null}
+                {forkable && forkableReplyKeys.has(entry.key) ? (
+                  <button className="message-action" title="重新生成这条回复（可换模型，在新分叉会话中生成，原会话保留）" aria-label={`重新生成回复「${entry.text.slice(0, 30)}」`} onClick={() => setRegenMenuKey(entry.key)}>
+                    <PanelIcon name="refresh" />
+                  </button>
+                ) : null}
+                {regenMenuKey === entry.key ? (
+                  <button className="message-action" aria-label="收起模型选择" onClick={() => setRegenMenuKey(null)}>
+                    <PanelIcon name="close" />
+                  </button>
+                ) : null}
                 {/* Each reply retains its own model across later turns; only legacy rows without
                     metadata use the conversation/default placeholder. */}
                 <span className="message-model" title={(entry.model ?? active.model) ? `${(entry.model ?? active.model)!.providerName} · ${(entry.model ?? active.model)!.modelId}` : undefined}>
                   由 {(entry.model ?? active.model)?.modelName ?? (defaultModelName || "未配置模型")} AI 生成
                 </span>
+              </div>
+            ) : null}
+            {entry.kind === "agent" && !entry.error && regenMenuKey === entry.key ? (
+              <div className="regen-menu" role="menu" aria-label="选择重新生成的模型">
+                <button type="button" role="menuitem" className="regen-option" onClick={() => { setRegenMenuKey(null); void regenerateFromReply(entry); }}>
+                  用当前模型重新生成
+                </button>
+                {regenOptions.map((option) => (
+                  <button
+                    key={`${option.providerId}\n${option.modelId}`}
+                    type="button"
+                    role="menuitem"
+                    className="regen-option"
+                    onClick={() => { setRegenMenuKey(null); void regenerateFromReply(entry, { providerId: option.providerId, modelId: option.modelId }); }}
+                  >
+                    {option.label}
+                  </button>
+                ))}
+                <button type="button" role="menuitem" className="regen-option cancel" onClick={() => setRegenMenuKey(null)}>
+                  取消
+                </button>
               </div>
             ) : null}
           </div>
@@ -934,7 +1107,7 @@ export const AgentPanel = forwardRef<
                 aria-expanded={modeOpen && !busy}
                 data-mode={mode}
                 disabled={busy}
-                title={running ? "任务运行中不能切换模式" : "模式在下发任务时生效"}
+                title={running ? "任务运行中不能切换模式" : modeLocked ? `本会话固定为「${MODE_LABEL[stickyMode]}」模式，切换只对之后的新会话生效` : "模式在下发任务时生效"}
                 onClick={() => {
                   if (modeOpen) closeModeMenu();
                   else {
@@ -989,6 +1162,11 @@ export const AgentPanel = forwardRef<
                 </span>
               ) : null}
             </div>
+            {running || modeLocked ? (
+              <span className="mode-locked" title={running ? "任务运行中，后续输入将在任务结束后排队发送" : "本会话固定此模式"}>
+                {MODE_LABEL[stickyMode ?? mode]}
+              </span>
+            ) : null}
             {running ? (
               <button className="stop" title={stopPending ? "等待 Agent 确认停止" : "停止当前任务"} aria-label={stopPending ? "正在停止，等待确认" : "停止当前任务"} aria-disabled={stopPending} onClick={() => void stop()}>
                 <PanelIcon name="stop" />

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import type { CustomApi, CustomAuthStyle, CustomModelConfig, CustomProviderConfig, DiscoverModelsRequest, DiscoverModelsResult } from "../../shared/ipc";
 
+import { PROVIDER_PRESETS } from "./provider-presets";
 import { SettingsSelect } from "./SettingsSelect";
 
 /** What the dialog hands back on save; the id is assigned by the parent (add) or kept (edit). */
@@ -78,6 +79,19 @@ export function CustomProviderDialog({ provider, hasKey, openerLabel, onDiscover
   const [discover, setDiscover] = useState<DiscoverState>({ status: "idle" });
   const [error, setError] = useState("");
   const dialogRef = useRef<HTMLDivElement>(null);
+
+  /** Preset prefill only applies when creating; edit mode keeps the stored fields untouched. */
+  const applyPreset = (presetId: string) => {
+    const preset = PROVIDER_PRESETS.find((candidate) => candidate.id === presetId);
+    if (!preset) return;
+    setName(preset.name);
+    setApi(preset.api);
+    setBaseUrl(preset.baseUrl);
+    setAuthStyle(preset.authStyle ?? "x-api-key");
+    setModels(preset.models.map((id) => ({ id, inputKind: "text" as const, input: ["text"], contextWindowText: "", maxTokensText: "" })));
+    setDiscover({ status: "idle" });
+    setError("");
+  };
 
   const trimmedName = name.trim();
   const trimmedBaseUrl = baseUrl.trim();
@@ -231,6 +245,21 @@ export function CustomProviderDialog({ provider, hasKey, openerLabel, onDiscover
           </button>
         </div>
         <div className="settings-modal-body">
+          {provider === null ? (
+            <div className="settings-field">
+              <label htmlFor="custom-provider-preset">从预设选择</label>
+              <SettingsSelect
+                id="custom-provider-preset"
+                value=""
+                options={[
+                  { value: "", label: "选择供应商预设（可选）" },
+                  ...PROVIDER_PRESETS.map((preset) => ({ value: preset.id, label: preset.name })),
+                ]}
+                onChange={applyPreset}
+              />
+              <p className="settings-field-hint">选择后自动填入名称、地址与常见模型，仍可修改；填入地址后也可用「获取模型列表」覆盖为该端点当前提供的模型。</p>
+            </div>
+          ) : null}
           <div className="settings-field">
             <label htmlFor="custom-provider-name">显示名称</label>
             <input id="custom-provider-name" type="text" value={name} autoComplete="off" spellCheck={false} onChange={(event) => setName(event.target.value)} placeholder="例如 本地 Ollama" />

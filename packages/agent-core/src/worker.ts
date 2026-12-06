@@ -28,7 +28,7 @@ import {
 } from "./index.js";
 import { assertConversationProject, conversationCwd } from "./working-directory.js";
 import { forkSessionFile, sessionDirFor } from "./fork-session.js";
-import type { AgentEvent, AgentMode, AgentSettings, AgentToHost, DiscoverModelsRequest, HostToAgent } from "./protocol.js";
+import type { AgentEvent, AgentMode, AgentSettings, AgentToHost, DiscoverModelsRequest, HostToAgent, ModelProviderSettings } from "./protocol.js";
 
 /** The subset of Electron's MessagePortMain / parentPort that this worker relies on, declared structurally. */
 export interface PortLike {
@@ -77,6 +77,9 @@ async function run(port: PortLike, debuggingPort: number, initialSettings: Agent
     lastUsed: number;
     /** Settings revision the session was created under; a change releases the conversation when idle. */
     configVersion: number;
+    /** Per-prompt provider override this conversation was opened with (regenerate with another
+     * model): the forked conversation keeps answering with it until settings change and dispose it. */
+    providerOverride: { provider: ModelProviderSettings; apiKey: string } | null;
     deltaBuffer: string;
     deltaTimer: NodeJS.Timeout | null;
   }
@@ -149,7 +152,7 @@ async function run(port: PortLike, debuggingPort: number, initialSettings: Agent
    * the session-creation window the conversation is not in the map yet, and two concurrent opens
    * would each build a session writing the same file. */
   const openingByFile = new Map<string, Promise<Conversation>>();
-  async function open(mode: AgentMode, conversationFile: string | undefined, projectPath: string | undefined): Promise<Conversation> {
+  async function open(mode: AgentMode, conversationFile: string | undefined, projectPath: string | undefined, providerOverride: { provider: ModelProviderSettings; apiKey: string } | null = null): Promise<Conversation> {
     // A prompt arriving for the same file during the creation window waits for the first open to
     // finish; the first caller's continuation sets its promptId before this one resumes, so the
     // running-task check below rejects it instead of racing a second session onto the file.
@@ -182,6 +185,7 @@ async function run(port: PortLike, debuggingPort: number, initialSettings: Agent
       promptId: null,
       lastUsed: Date.now(),
       configVersion,
+      providerOverride,
       deltaBuffer: "",
       deltaTimer: null,
     } as Conversation;
@@ -190,8 +194,8 @@ async function run(port: PortLike, debuggingPort: number, initialSettings: Agent
       conversation.session = await createBrowserAgentSession({
         cwd,
         agentDir,
-        provider: settings.provider,
-        apiKey: settings.apiKey,
+        provider: conversation.providerOverride?.provider ?? settings.provider,
+        apiKey: conversation.providerOverride?.apiKey ?? settings.apiKey,
         systemPrompt: withNetworkLog(mode === "local" ? LOCAL_PROMPT : CHAT_PROMPT, networkDir),
         extensions: extensions(mode, cwd, emit),
         tools: toolNames(mode),
@@ -297,7 +301,7 @@ async function run(port: PortLike, debuggingPort: number, initialSettings: Agent
       void (async () => {
         let conversation: Conversation | null = null;
         try {
-          conversation = await open(msg.mode, msg.conversation, msg.projectPath);
+          conversation = await open(msg.mode, msg.conversation, msg.projectPath, msg.provider ? { provider: msg.provider, apiKey: msg.apiKey ?? "" } : null);
           conversation.promptId = msg.id;
           conversation.sessionFile ||= conversation.sessionManager.getSessionFile() || "";
           // Associate every turn before execution, even when reusing an open session and the prompt fails.

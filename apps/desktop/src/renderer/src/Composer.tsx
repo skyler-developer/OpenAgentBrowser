@@ -23,6 +23,8 @@ const MAX_PASTE_IMAGES = 9;
 /** Byte limit per image, the same as `MAX_PROMPT_IMAGE_BYTES` in main/prompt-images.ts. An oversized
  * paste is refused here with a clear message instead of travelling over IPC to be refused there. */
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+/** Most selected text one quote chip carries; longer selections are cut and marked. */
+const MAX_QUOTE_CHARS = 2000;
 
 /** An image pasted into the composer. The data URL is both the preview and what the prompt sends. */
 export interface ComposerImage {
@@ -32,6 +34,18 @@ export interface ComposerImage {
   dataUrl: string;
 }
 
+/** Text selected on a page (F1): quoted into the composer as a chip, never sent by itself.
+ * `live` marks the one chip mirroring the page's current selection: a new selection replaces it
+ * and a cleared selection removes it. It is never part of the saved draft until it is sent. */
+export interface ComposerQuote {
+  id: number;
+  /** The page it was selected on, for display. */
+  origin: string;
+  /** The selected text, already trimmed by the shell. */
+  text: string;
+  live?: boolean;
+}
+
 /** The draft: typed text (chips excluded) and the images in document order. */
 export interface ComposerValue {
   text: string;
@@ -39,7 +53,7 @@ export interface ComposerValue {
 }
 
 /** One piece of the editor content in order, for snapshot and restore. */
-export type ComposerSegment = { type: "text"; text: string } | { type: "linebreak" } | { type: "image"; image: ComposerImage };
+export type ComposerSegment = { type: "text"; text: string } | { type: "linebreak" } | { type: "image"; image: ComposerImage } | { type: "quote"; quote: ComposerQuote };
 
 /** What the panel may ask of the editor. */
 export interface ComposerHandle {
@@ -52,6 +66,10 @@ export interface ComposerHandle {
   snapshot(): ComposerSegment[];
   restore(segments: ComposerSegment[]): void;
   insertImages(images: ComposerImage[]): void;
+  /** Mirrors the page's live selection as the composer's one live quote chip (F1): a different
+   * selection replaces it, the same text keeps it, and `null` (selection cleared) removes it.
+   * Returns false when the incoming text is unchanged and the chip stays where it was. */
+  updateLiveQuote(origin: string, text: string | null): boolean;
 }
 
 /** Facts about the caret that key handling needs; read from the committed editor state. */
@@ -154,6 +172,87 @@ function $createImageChipNode(image: ComposerImage): ImageChipNode {
   return new ImageChipNode(image);
 }
 
+interface SerializedQuoteChipNode extends Spread<{ quote: ComposerQuote }, SerializedLexicalNode> {
+  type: "composer-quote-chip";
+  version: 1;
+}
+
+/** An inline atomic chip for text selected on a page (F1); it decorates into a quoted excerpt with
+ * its origin, and its text form is the excerpt itself so a plain copy still reads. */
+class QuoteChipNode extends DecoratorNode<ReactElement> {
+  __quote: ComposerQuote;
+
+  constructor(quote: ComposerQuote, key?: NodeKey) {
+    super(key);
+    this.__quote = quote;
+  }
+
+  static override getType(): string {
+    return "composer-quote-chip";
+  }
+
+  static override clone(node: QuoteChipNode): QuoteChipNode {
+    return new QuoteChipNode(node.__quote, node.__key);
+  }
+
+  override createDOM(): HTMLElement {
+    const dom = document.createElement("span");
+    dom.className = "composer-chip-node";
+    return dom;
+  }
+
+  override updateDOM(): boolean {
+    return false;
+  }
+
+  override getTextContent(): string {
+    return this.__quote.text;
+  }
+
+  override exportDOM(): { element: HTMLElement } {
+    const element = document.createElement("blockquote");
+    element.textContent = this.getTextContent();
+    return { element };
+  }
+
+  override decorate(): ReactElement {
+    return <QuoteChip node={this} />;
+  }
+
+  override exportJSON(): SerializedQuoteChipNode {
+    return { type: "composer-quote-chip", version: 1, quote: this.__quote };
+  }
+
+  static override importJSON(json: SerializedLexicalNode): QuoteChipNode {
+    return new QuoteChipNode((json as SerializedQuoteChipNode).quote);
+  }
+}
+
+function $createQuoteChipNode(quote: ComposerQuote): QuoteChipNode {
+  return new QuoteChipNode(quote);
+}
+
+/** Decorates a selection quote chip: origin label, excerpt, Remove control. */
+function QuoteChip({ node }: { node: QuoteChipNode }) {
+  const [editor] = useLexicalComposerContext();
+  const quote = node.__quote;
+  const remove = () => {
+    editor.update(() => {
+      node.selectPrevious();
+      node.remove();
+    });
+    editor.focus();
+  };
+  const clipped = quote.text.length > 120 ? `${quote.text.slice(0, 120)}…` : quote.text;
+  return (
+    <span className="quote-chip" title={`选自 ${quote.origin}：\n${quote.text.slice(0, 600)}`}>
+      <span className="quote-chip-origin">{quote.origin}</span>
+      <span className="quote-chip-text">“{clipped}”</span>
+      <button type="button" className="quote-chip-remove" aria-label={`移除来自 ${quote.origin} 的选文引用`} onClick={remove}>×</button>
+    </span>
+  );
+}
+
 /** Decorates an image chip in the draft: paperclip, file name, Remove control and a hover preview. */
 function DraftChip({ node }: { node: ImageChipNode }) {
   const [editor] = useLexicalComposerContext();
@@ -168,10 +267,11 @@ function DraftChip({ node }: { node: ImageChipNode }) {
   return <ImageChip name={image.name} src={image.dataUrl} preview="square" thumbnail={false} onRemove={remove} />;
 }
 
-/** The text form of the draft: typed text, new lines, and each pasted image as `@name` where it sits.
- * The shell keeps it with the task so a replay can put the chips back among the words. */
+/** The text form of the draft: typed text, new lines, each pasted image as `@name` where it sits, and
+ * each selection quote as its excerpt in quotes. The shell keeps it with the task so a replay can
+ * put the chips back among the words. */
 export function segmentsMarkup(segments: ComposerSegment[]): string {
-  return segments.map((segment) => (segment.type === "text" ? segment.text : segment.type === "linebreak" ? "\n" : `@${segment.image.name}`)).join("");
+  return segments.map((segment) => (segment.type === "text" ? segment.text : segment.type === "linebreak" ? "\n" : segment.type === "image" ? `@${segment.image.name}` : `“${segment.quote.text}”（选自 ${segment.quote.origin}）`)).join("");
 }
 
 // ---------------------------------------------------------------- reading and writing content
@@ -179,7 +279,7 @@ export function segmentsMarkup(segments: ComposerSegment[]): string {
 function readValue(editorState: EditorState): ComposerValue {
   const segments = readSegments(editorState);
   return {
-    text: segments.flatMap((segment) => (segment.type === "text" ? [segment.text] : segment.type === "linebreak" ? ["\n"] : [])).join(""),
+    text: segments.flatMap((segment) => (segment.type === "text" ? [segment.text] : segment.type === "linebreak" ? ["\n"] : segment.type === "quote" ? [segment.quote.text] : [])).join(""),
     images: segments.flatMap((segment) => (segment.type === "image" ? [segment.image] : [])),
   };
 }
@@ -195,6 +295,7 @@ function readSegments(editorState: EditorState): ComposerSegment[] {
         if ($isTextNode(child)) segments.push({ type: "text", text: child.getTextContent() });
         else if ($isLineBreakNode(child)) segments.push({ type: "linebreak" });
         else if (child instanceof ImageChipNode) segments.push({ type: "image", image: child.__image });
+        else if (child instanceof QuoteChipNode) segments.push({ type: "quote", quote: child.__quote });
       }
       // A line break only separates content: a paragraph that holds nothing else (a new or cleared
       // editor) is empty text, not one new line per break node.
@@ -218,7 +319,8 @@ function $writeSegments(segments: ComposerSegment[]) {
   for (const segment of segments) {
     if (segment.type === "text") appendText(segment.text);
     else if (segment.type === "linebreak") paragraph.append(new LineBreakNode());
-    else paragraph.append($createImageChipNode(segment.image));
+    else if (segment.type === "image") paragraph.append($createImageChipNode(segment.image));
+    else paragraph.append($createQuoteChipNode(segment.quote));
   }
   // An empty paragraph keeps a line break node: the caret needs a place to sit.
   if (paragraph.isEmpty()) paragraph.append(new LineBreakNode());
@@ -249,6 +351,50 @@ function sameImages(a: ComposerImage[], b: ComposerImage[]): boolean {
 }
 
 let nextImageId = 1;
+let liveQuoteId = 0;
+
+/** The editor's live quote chip, if any: the one mirroring the page's current selection (F1). */
+function findLiveQuoteNode(editor: LexicalEditor): QuoteChipNode | null {
+  let found: QuoteChipNode | null = null;
+  editor.getEditorState().read(() => {
+    const root = $getRoot();
+    for (const paragraph of root.getChildren()) {
+      if (!$isElementNode(paragraph)) continue;
+      for (const child of paragraph.getChildren()) {
+        if (child instanceof QuoteChipNode && child.__quote.live) {
+          found = child;
+          return;
+        }
+      }
+    }
+  });
+  return found;
+}
+
+/** Removes a chip together with the space that follows it, so replacing one leaves no gap. */
+function removeChip(node: QuoteChipNode): void {
+  const next = node.getNextSibling();
+  if (next && $isTextNode(next) && next.getTextContent().startsWith(" ")) {
+    const rest = next.getTextContent().slice(1);
+    if (rest === "") next.remove();
+    else next.setTextContent(rest);
+  }
+  node.remove();
+}
+
+/** Appends a quote chip at the end when the editor has no caret (the panel is not focused). */
+function rootAppendQuote(quote: ComposerQuote): void {
+  const root = $getRoot();
+  const last = root.getLastChild();
+  if ($isElementNode(last)) {
+    last.append($createQuoteChipNode(quote));
+  } else {
+    const paragraph = new ParagraphNode();
+    paragraph.append($createQuoteChipNode(quote));
+    root.append(paragraph);
+  }
+  root.selectEnd();
+}
 
 // ---------------------------------------------------------------- plugins
 
@@ -289,6 +435,27 @@ function Editor({ props, handleRef }: { props: ComposerProps; handleRef: Ref<Com
     },
     insertImages: (images) => {
       insert(editor, images);
+    },
+    updateLiveQuote: (origin, text) => {
+      let changed = false;
+      editor.update(() => {
+        const live = findLiveQuoteNode(editor);
+        if (text === null) {
+          // Selection cleared: the live chip goes with it, nothing replaces it.
+          if (live) removeChip(live);
+          changed = live !== null;
+          return;
+        }
+        const clipped = text.length > MAX_QUOTE_CHARS ? `${text.slice(0, MAX_QUOTE_CHARS)}…` : text;
+        if (live && live.__quote.text === clipped && live.__quote.origin === origin) return;
+        if (live) removeChip(live);
+        const quote: ComposerQuote = { id: ++liveQuoteId, origin, text: clipped, live: true };
+        const selection = $getSelection();
+        if ($isRangeSelection(selection)) selection.insertNodes([$createQuoteChipNode(quote)]);
+        else rootAppendQuote(quote);
+        changed = true;
+      });
+      return changed;
     },
   }), [editor]);
 
@@ -416,7 +583,7 @@ function ComposerErrorBoundary({ children }: { onError: (error: Error) => void; 
 export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(props, ref) {
   return (
     <div className="composer">
-      <LexicalComposer initialConfig={{ namespace: "oab-composer", nodes: [ImageChipNode], editable: true, onError: (error) => { throw error; } }}>
+      <LexicalComposer initialConfig={{ namespace: "oab-composer", nodes: [ImageChipNode, QuoteChipNode], editable: true, onError: (error) => { throw error; } }}>
         <Editor props={props} handleRef={ref} />
       </LexicalComposer>
     </div>

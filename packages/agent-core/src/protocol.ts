@@ -148,6 +148,28 @@ export interface AgentReset {
   type: "reset";
 }
 
+/** Disposes one idle conversation (the shell deletes its session file right after). Running ones are
+ * left alone; the shell refuses to delete a conversation that still has an unfinished task. */
+export interface AgentRelease {
+  type: "release";
+  sessionFile: string;
+}
+
+/** Asks the worker to create a fork of a saved conversation's session file. The source is never
+ * modified; the fork resolves to the new session file path. */
+export interface AgentFork {
+  type: "fork";
+  requestId: number;
+  /** Session file of the conversation to fork. */
+  sourceFile: string;
+  /** Mode the forked conversation continues under; also picks the session directory. */
+  mode: AgentMode;
+  /** Canonical project directory of the source conversation, if it ran in one. */
+  projectPath?: string;
+  /** 1-based user turn to fork up to (that turn's reply included); omit to fork the whole file. */
+  turnIndex?: number;
+}
+
 /** Aborts the prompt with this id; other conversations keep running. */
 export interface AgentCancel {
   type: "cancel";
@@ -173,7 +195,9 @@ export type HostToAgent =
   | AgentTabsUpdate
   | AgentPrompt
   | AgentReset
+  | AgentRelease
   | AgentCancel
+  | AgentFork
   | AgentCatalogList
   | AgentCatalogDiscover;
 
@@ -203,6 +227,10 @@ export type AgentEvent =
 export type AgentToHost =
   | { type: "ready" }
   | { type: "tabs.request" }
+  /** `sourceTurns` counts the user turns on the source's active branch, `forkedTurns` on the fork's;
+   * the shell compares them with its own task records to refuse a misaligned fork. */
+  | { type: "fork.result"; requestId: number; sessionFile: string; sourceTurns: number; forkedTurns: number }
+  | { type: "fork.failure"; requestId: number; message: string }
   | { type: "modelCatalog.result"; requestId: number; providers: ModelCatalogProvider[] }
   | { type: "modelCatalog.failure"; requestId: number; message: string }
   | { type: "modelCatalog.discoverResult"; requestId: number; result: DiscoverModelsResult }

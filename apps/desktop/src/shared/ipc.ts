@@ -283,6 +283,8 @@ export interface TaskMeta {
   endedAt?: string;
   /** Conversation file the task ran in, if one was recorded. */
   sessionFile?: string;
+  /** Starred state of the conversation; written onto every task of the conversation together. */
+  starred?: boolean;
   /** Project directory snapshot; absent on tasks recorded before project selection existed. */
   projectId?: string;
   projectName?: string;
@@ -302,6 +304,10 @@ export interface ConversationSummary {
   /** Mode of the most recent turn, used to filter history by 对话 / 本机. */
   mode: AgentMode;
   latestOutcome?: TaskOutcome;
+  /** Starred conversations surface in their own top group of the history list. */
+  starred: boolean;
+  /** Conversation file the tasks run in; undefined for single tasks that never got a session. */
+  sessionFile?: string;
   /** Model the most recent turn actually ran with, for the history rows (never a key). */
   providerName?: string;
   modelName?: string;
@@ -320,6 +326,15 @@ export interface ConversationDetail {
 export interface HistoryApi {
   list(): Promise<ConversationSummary[]>;
   get(id: string): Promise<ConversationDetail | null>;
+  /** Stars or unstars one conversation (the id of any of its retained turns works). */
+  setStarred(id: string, starred: boolean): Promise<void>;
+  /** Deletes one conversation's task records and its session file; refuses while a turn runs.
+   * Resolves to the removed conversation's session file (null when it had none) so open views can
+   * drop it, or null when the conversation no longer exists. */
+  delete(id: string): Promise<{ sessionFile: string | null } | null>;
+  /** Forks the conversation running in a session file — the whole file, or only up to `turnIndex`
+   * (1-based user turn, that turn's reply included) — and resolves to the new conversation. */
+  fork(sessionFile: string, turnIndex?: number): Promise<ConversationDetail | null>;
 }
 
 export type ThemePreference = "system" | "light" | "dark";
@@ -540,6 +555,9 @@ export const IPC = {
   AGENT_REVEAL: "agent:reveal",
   HISTORY_LIST: "history:list",
   HISTORY_GET: "history:get",
+  HISTORY_SET_STARRED: "history:set-starred",
+  HISTORY_DELETE: "history:delete",
+  HISTORY_FORK: "history:fork",
   SETTINGS_GET: "settings:get",
   SETTINGS_SAVE: "settings:save",
   SETTINGS_SET_THEME: "settings:set-theme",

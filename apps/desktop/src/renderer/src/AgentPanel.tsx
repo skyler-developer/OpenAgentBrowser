@@ -21,6 +21,7 @@ const ICON_PATH = {
   collapse: "M9 4v5H4M20 9h-5V4M15 20v-5h5M4 15h5v5",
   copy: "M8 8h12v12H8zM4 16V4h12",
   check: "m5 12 4 4L19 6",
+  fork: "M6 4v10a5 5 0 0 0 5 5h7m-3-3 3 3-3 3",
   link: "M9 15l6-6M7 17H5a4 4 0 0 1 0-8h4M17 7h2a4 4 0 0 1 0 8h-4",
   page: "M4 5h16v14H4zM4 9h16",
   chat: "M6 5h12a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-7l-5 4v-4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Z",
@@ -71,6 +72,8 @@ export interface AgentPanelHandle {
   continueConversation(conversation: ConversationDetail): void;
   /** Shows a conversation that is still in memory (e.g. running in the background). */
   showConversation(id: string): void;
+  /** Drops the deleted session file's conversation from view and starts a fresh draft. */
+  dropSession(sessionFile: string): void;
   /** Focus after the parent has dismissed any overlay. */
   focusComposer(): void;
 }
@@ -95,6 +98,7 @@ export const AgentPanel = forwardRef<
   const [initialRetry, setInitialRetry] = useState(0);
   const actionLock = useRef(false);
   const stopLock = useRef(false);
+  const forkLock = useRef(false);
   const mounted = useRef(false);
   const [mode, setModeState] = useState<AgentMode>("chat");
   const [modeReady, setModeReady] = useState(false);
@@ -198,6 +202,12 @@ export const AgentPanel = forwardRef<
       shownId.current = id;
       resetViewState(snapshot.running ? "任务执行中" : snapshot.outcome ? OUTCOME_LABEL[snapshot.outcome] : "");
       setFocusSeq((seq) => seq + 1);
+    },
+    /** The conversation on screen (or in a tab) was deleted from history: fall back to a fresh draft. */
+    dropSession(sessionFile) {
+      conversations.dropSession(sessionFile);
+      shownId.current = conversations.activeId();
+      resetViewState("会话已删除");
     },
   }));
 
@@ -578,6 +588,38 @@ export const AgentPanel = forwardRef<
     }
   };
 
+  /** True while the conversation on screen can be forked from a message: file-backed, and no task
+   * in flight whose turns are not all flushed to disk yet. */
+  const forkable = Boolean(active.sessionFile) && !active.running;
+
+  /** Forks the conversation up to one user turn; the fork opens as a new conversation on screen. */
+  const forkFromEntry = (entry: Entry) => {
+    if (!forkable || forkLock.current) return;
+    const sessionFile = active.sessionFile!;
+    const turnIndex = entries.filter((candidate) => candidate.kind === "user").findIndex((candidate) => candidate.key === entry.key) + 1;
+    if (turnIndex < 1) return;
+    forkLock.current = true;
+    setActionError("");
+    void window.oab.history.fork(sessionFile, turnIndex).then(
+      (forked) => {
+        forkLock.current = false;
+        if (!mounted.current) return;
+        if (!forked) {
+          setActionError("分叉失败：找不到该会话的记录，请刷新历史列表后重试。");
+          return;
+        }
+        conversations.loadFromHistory(forked);
+        shownId.current = conversations.activeId();
+        resetViewState("已从此处分叉为新会话");
+        setFocusSeq((seq) => seq + 1);
+      },
+      () => {
+        forkLock.current = false;
+        if (mounted.current) setActionError("分叉会话失败，请重试。");
+      },
+    );
+  };
+
   const renderEntry = (entry: Entry) => {
     switch (entry.kind) {
       case "user":
@@ -585,6 +627,13 @@ export const AgentPanel = forwardRef<
         return (
           <div key={entry.key} className={`entry ${entry.kind} ${entry.error ? "error" : ""} ${entry.streaming ? "streaming" : ""}`} aria-busy={entry.streaming || undefined}>
             <Markdown text={entry.text} />
+            {entry.kind === "user" && forkable ? (
+              <div className="message-footer">
+                <button className="message-action" title="从此处分叉新会话（保留这轮及之前的对话，之后独立继续）" aria-label={`从消息「${entry.text.slice(0, 30)}」处分叉新会话`} onClick={() => forkFromEntry(entry)}>
+                  <PanelIcon name="fork" />
+                </button>
+              </div>
+            ) : null}
             {entry.kind === "agent" && !entry.error ? (
               <div className="message-footer">
                 <button className="message-action" title={copiedKey === entry.key ? "已复制" : "复制回答"} aria-label={copiedKey === entry.key ? "已复制" : "复制回答"} onClick={() => void copyAnswer(entry)}>

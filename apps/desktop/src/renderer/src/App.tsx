@@ -514,6 +514,7 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
               panel.current?.continueConversation(conversation);
               closeOverlay(false);
             }}
+            onDeleted={(sessionFile) => panel.current?.dropSession(sessionFile)}
           />
         ) : null}
       </aside>

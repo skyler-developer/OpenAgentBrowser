@@ -46,24 +46,29 @@ function outcomeLabel(outcome?: TaskOutcome): string {
   return outcome ? OUTCOME[outcome] : "未完成";
 }
 
-function HistoryIcon({ name }: { name: "back" | "refresh" | "search" | "clear" }) {
+function HistoryIcon({ name }: { name: "back" | "refresh" | "search" | "clear" | "star" | "star-filled" | "fork" | "trash" }) {
   const path = {
     back: "M19 12H5m7-7-7 7 7 7",
     refresh: "M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6",
     search: "M16 16l4 4M18 11a7 7 0 1 1-14 0 7 7 0 0 1 14 0Z",
     clear: "m6 6 12 12M18 6 6 18",
+    star: "M12 3.6l2.5 5.2 5.6.8-4 4 .9 5.6-5-2.7-5 2.7.9-5.6-4-4 5.6-.8Z",
+    "star-filled": "M12 3.6l2.5 5.2 5.6.8-4 4 .9 5.6-5-2.7-5 2.7.9-5.6-4-4 5.6-.8Z",
+    fork: "M6 4v10a5 5 0 0 0 5 5h7m-3-3 3 3-3 3",
+    trash: "M4 7h16M9 7V5h6v2m-9 0 1 13h10l1-13M10 11v6M14 11v6",
   }[name];
   return (
-    <svg className="panel-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg className="panel-icon" viewBox="0 0 24 24" fill={name === "star-filled" ? "currentColor" : "none"} stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d={path} />
     </svg>
   );
 }
 
 /** Task history, shaped like Tabbit's: mode scope filter, title search, date-grouped rows of
- * "状态点 + 标题 + 相对时间". `overlay` floats above the narrow sidebar with a dismissible backdrop;
- * `column` is the nonmodal left column of the new-tab surface, dismissed from the panel's toggle. */
-export function HistoryDrawer({ variant, closing, width, onResize, live, onSwitchLive, onClose, onOpenConversation }: {
+ * "状态点 + 标题 + 相对时间" plus per-row actions (star / fork / delete, ExecPlan 2026-12-06).
+ * `overlay` floats above the narrow sidebar with a dismissible backdrop; `column` is the nonmodal
+ * left column of the new-tab surface, dismissed from the panel's toggle. */
+export function HistoryDrawer({ variant, closing, width, onResize, live, onSwitchLive, onClose, onOpenConversation, onDeleted }: {
   variant: "overlay" | "column";
   /** True only for the visual exit copy; the parent has already restored the underlying UI. */
   closing: boolean;
@@ -75,8 +80,11 @@ export function HistoryDrawer({ variant, closing, width, onResize, live, onSwitc
   onSwitchLive: (id: string) => void;
   onClose: () => void;
   onOpenConversation: (conversation: ConversationDetail) => void;
+  /** Notified with the session file of a deleted conversation so open views drop it. */
+  onDeleted: (sessionFile: string) => void;
 }) {
   const titleId = useId();
+  const confirmTitleId = useId();
   const [conversations, setConversations] = useState<ConversationSummary[] | null>(null);
   const [filter, setFilter] = useState<ModeFilter>("all");
   const [titleQuery, setTitleQuery] = useState("");
@@ -85,12 +93,22 @@ export function HistoryDrawer({ variant, closing, width, onResize, live, onSwitc
   const [error, setError] = useState("");
   const [retrySeq, setRetrySeq] = useState(0);
   const [now, setNow] = useState(() => Date.now());
+  /** The conversation whose deletion is awaiting confirmation; its row keeps the actions visible. */
+  const [confirmDelete, setConfirmDelete] = useState<ConversationSummary | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [forkingId, setForkingId] = useState<string | null>(null);
+  const deleteLock = useRef(false);
+  const forkLock = useRef(false);
+  const confirmRef = useRef<HTMLDivElement>(null);
+  const confirmCancelRef = useRef<HTMLButtonElement>(null);
+  const deleteTriggerRef = useRef<HTMLButtonElement | null>(null);
   const mounted = useRef(false);
   const dismissed = useRef(false);
   const openingLock = useRef(false);
   const closeRef = useRef<HTMLButtonElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
   const columnResize = useRef<{ pointerId: number; startX: number; startWidth: number } | null>(null);
   const stepWidth = (next: number) => onResize(Math.max(HISTORY_COLUMN_WIDTH.min, Math.min(HISTORY_COLUMN_WIDTH.max, next)));
 
@@ -158,6 +176,11 @@ export function HistoryDrawer({ variant, closing, width, onResize, live, onSwitc
     return () => { cancelled = true; };
   }, [retrySeq]);
 
+  // The confirm dialog is modal within the drawer: focus starts on the safe option (UI 规范 §4).
+  useEffect(() => {
+    if (confirmDelete) confirmCancelRef.current?.focus({ preventScroll: true });
+  }, [confirmDelete]);
+
   const close = () => {
     if (dismissed.current) return;
     dismissed.current = true;
@@ -192,20 +215,101 @@ export function HistoryDrawer({ variant, closing, width, onResize, live, onSwitc
     }
   };
 
+  /** Stars or unstars in place: the list updates optimistically and reverts on a failed save. */
+  const toggleStar = (conversation: ConversationSummary) => {
+    const next = !conversation.starred;
+    setConversations((items) => items?.map((item) => item.id === conversation.id ? { ...item, starred: next } : item) ?? items);
+    void window.oab.history.setStarred(conversation.id, next).catch(() => {
+      if (!mounted.current || dismissed.current) return;
+      setConversations((items) => items?.map((item) => item.id === conversation.id ? { ...item, starred: !next } : item) ?? items);
+      setError("收藏状态保存失败，请重试。");
+    });
+  };
+
+  /** Forks a whole conversation; the fork opens as a new conversation, like `open`. */
+  const fork = async (conversation: ConversationSummary) => {
+    if (forkLock.current || openingLock.current || loading || dismissed.current) return;
+    if (!conversation.sessionFile) {
+      // No file-backed session to fork: the reason surfaces on click instead of a bare disabled button.
+      setError("该会话未保存到会话文件，无法分叉。");
+      return;
+    }
+    forkLock.current = true;
+    setForkingId(conversation.id);
+    setError("");
+    try {
+      const forked = await window.oab.history.fork(conversation.sessionFile);
+      if (!mounted.current || dismissed.current) return;
+      if (forked) {
+        dismissed.current = true;
+        onOpenConversation(forked);
+      } else setError("分叉失败：找不到该会话的记录，请刷新列表后重试。");
+    } catch (error) {
+      if (mounted.current && !dismissed.current) setError(messageOf(error) || "分叉会话失败，请重试。");
+    } finally {
+      forkLock.current = false;
+      if (mounted.current && !dismissed.current) setForkingId(null);
+    }
+  };
+
+  const cancelDelete = () => {
+    setConfirmDelete(null);
+    // The trigger row stays mounted, so focus can go straight back to where the confirm came from.
+    deleteTriggerRef.current?.focus({ preventScroll: true });
+  };
+
+  const performDelete = async () => {
+    const target = confirmDelete;
+    if (!target || deleteLock.current) return;
+    deleteLock.current = true;
+    setDeleting(true);
+    setError("");
+    try {
+      const removed = await window.oab.history.delete(target.id);
+      if (!mounted.current || dismissed.current) return;
+      if (removed === null) {
+        setConversations((items) => items?.filter((item) => item.id !== target.id) ?? items);
+        setError("该会话已不在历史记录中。");
+      } else {
+        if (removed.sessionFile) onDeleted(removed.sessionFile);
+        setConversations((items) => items?.filter((item) => item.id !== target.id) ?? items);
+      }
+      setConfirmDelete(null);
+      // The confirming row is gone with the conversation; land focus on the list, not the page body.
+      bodyRef.current?.focus({ preventScroll: true });
+    } catch (error) {
+      if (mounted.current && !dismissed.current) setError(messageOf(error) || "删除会话失败，请重试。");
+    } finally {
+      deleteLock.current = false;
+      if (mounted.current) setDeleting(false);
+    }
+  };
+
+  /** Removes the ipcRenderer wrapper so users see the handler's own Chinese message. */
+  function messageOf(reason: unknown): string {
+    const message = reason instanceof Error ? reason.message : String(reason);
+    return message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, "").slice(0, 300);
+  }
+
   const needle = titleQuery.trim().toLowerCase();
   const filtered = useMemo(
     () => (conversations ?? []).filter((conversation) => (filter === "all" || conversation.mode === filter) && (!needle || conversation.title.toLowerCase().includes(needle))),
     [conversations, filter, needle],
   );
   const groups = useMemo(() => {
+    // Starred conversations pin above the date groups (Tabbit's starred section); the rest group by day.
+    const starred: ConversationSummary[] = [];
     const buckets = new Map<string, ConversationSummary[]>();
     for (const conversation of filtered) {
-      const label = bucketLabel(conversation.updatedAt, now);
-      const bucket = buckets.get(label);
-      if (bucket) bucket.push(conversation);
-      else buckets.set(label, [conversation]);
+      if (conversation.starred) starred.push(conversation);
+      else {
+        const label = bucketLabel(conversation.updatedAt, now);
+        const bucket = buckets.get(label);
+        if (bucket) bucket.push(conversation);
+        else buckets.set(label, [conversation]);
+      }
     }
-    return [...buckets.entries()];
+    return [...(starred.length ? [["已收藏", starred] as const] : []), ...buckets.entries()];
   }, [filtered, now]);
 
   const hasConversations = (conversations?.length ?? 0) > 0;
@@ -215,7 +319,8 @@ export function HistoryDrawer({ variant, closing, width, onResize, live, onSwitc
     setFilter("all");
     setTitleQuery("");
   };
-  const statusText = openingId ? "正在打开会话…" : loading ? "正在加载历史会话…" : error ? error : `${filtered.length} 个会话`;
+  const busy = openingId !== null || forkingId !== null || deleting;
+  const statusText = deleting ? "正在删除会话…" : forkingId ? "正在分叉会话…" : openingId ? "正在打开会话…" : loading ? "正在加载历史会话…" : error ? error : `${filtered.length} 个会话`;
 
   const dialog = (
     <div
@@ -258,7 +363,7 @@ export function HistoryDrawer({ variant, closing, width, onResize, live, onSwitc
           </button>
         )}
         <span className="history-title" id={titleId}>{variant === "column" ? "最近" : "历史会话"}</span>
-        <button className="nav" onClick={refresh} disabled={loading || openingId !== null} title="刷新列表" aria-label="刷新列表">
+        <button className="nav" onClick={refresh} disabled={busy} title="刷新列表" aria-label="刷新列表">
           <HistoryIcon name="refresh" />
         </button>
       </div>
@@ -320,7 +425,7 @@ export function HistoryDrawer({ variant, closing, width, onResize, live, onSwitc
           <button className="chip" aria-disabled={loading || openingId !== null} onClick={refresh}>重试</button>
         </div>
       ) : null}
-      <div className="history-body" role="region" aria-label="历史会话列表" tabIndex={0} aria-busy={loading || openingId !== null}>
+      <div ref={bodyRef} className="history-body" role="region" aria-label="历史会话列表" tabIndex={0} aria-busy={busy}>
         {!conversations && loading ? <div className="history-empty">正在读取本地会话记录，请稍候。</div> : null}
         {conversations && !hasConversations && !liveMatches.length ? <div className="history-empty">还没有历史会话。返回后输入任务，第一段对话会出现在这里。</div> : null}
         {liveMatches.length ? (
@@ -356,26 +461,110 @@ export function HistoryDrawer({ variant, closing, width, onResize, live, onSwitc
               const outcome = outcomeLabel(conversation.latestOutcome);
               const time = formatTime(conversation.updatedAt, now);
               const model = conversation.modelName ? `${conversation.providerName ? `${conversation.providerName} · ` : ""}${conversation.modelName}` : "";
+              const busyRow = openingId === conversation.id || forkingId === conversation.id;
+              const pendingText = forkingId === conversation.id ? "分叉中…" : "打开中…";
               return (
-                <button
+                <div
                   key={conversation.id}
-                  className={`history-item ${openingId === conversation.id ? "opening" : ""}`}
-                  title={`${conversation.title}${conversation.projectName ? `\n项目：${conversation.projectName} · ${conversation.projectPath ?? ""}` : ""}${model ? `\n${model}` : ""}\n${outcome} · ${conversation.turnCount} 轮 · ${new Date(conversation.updatedAt).toLocaleString()}`}
-                  aria-label={`${conversation.title}${conversation.projectName ? `，项目 ${conversation.projectName}` : ""}${model ? `，${model}` : ""}，${outcome}，${conversation.turnCount} 轮，${time}`}
-                  aria-disabled={loading || openingId !== null}
-                  aria-busy={openingId === conversation.id}
-                  onClick={() => void open(conversation.id)}
+                  className={`history-item ${busyRow ? "opening" : ""} ${confirmDelete?.id === conversation.id ? "confirming" : ""}`}
                 >
-                  <span className={`history-dot ${conversation.latestOutcome ?? "unfinished"}`} aria-hidden />
-                  <span className="history-text">{conversation.title}</span>
-                  {conversation.projectName ? <span className="history-project" title={conversation.projectPath}>{conversation.projectName}</span> : null}
-                  <span className="history-time">{openingId === conversation.id ? "打开中…" : time}</span>
-                </button>
+                  <button
+                    type="button"
+                    className="history-item-main"
+                    title={`${conversation.title}${conversation.projectName ? `\n项目：${conversation.projectName} · ${conversation.projectPath ?? ""}` : ""}${model ? `\n${model}` : ""}\n${outcome} · ${conversation.turnCount} 轮 · ${new Date(conversation.updatedAt).toLocaleString()}`}
+                    aria-label={`${conversation.title}${conversation.projectName ? `，项目 ${conversation.projectName}` : ""}${model ? `，${model}` : ""}，${outcome}，${conversation.turnCount} 轮，${time}`}
+                    aria-disabled={busy || confirmDelete !== null}
+                    aria-busy={openingId === conversation.id}
+                    onClick={() => void open(conversation.id)}
+                  >
+                    <span className={`history-dot ${conversation.latestOutcome ?? "unfinished"}`} aria-hidden />
+                    <span className="history-text">{conversation.title}</span>
+                    {conversation.projectName ? <span className="history-project" title={conversation.projectPath}>{conversation.projectName}</span> : null}
+                    <span className="history-time">{busyRow ? pendingText : time}</span>
+                  </button>
+                  <div className="history-item-actions">
+                    <button
+                      type="button"
+                      className="history-action"
+                      title={conversation.starred ? "取消收藏" : "收藏会话"}
+                      aria-label={`${conversation.starred ? "取消收藏" : "收藏"}${conversation.title}`}
+                      aria-pressed={conversation.starred}
+                      disabled={busy}
+                      onClick={() => toggleStar(conversation)}
+                    >
+                      <HistoryIcon name={conversation.starred ? "star-filled" : "star"} />
+                    </button>
+                    <button
+                      type="button"
+                      className="history-action"
+                      title={conversation.sessionFile ? "分叉为新会话（保留全部对话，之后独立继续）" : "该会话未保存到会话文件，无法分叉"}
+                      aria-label={`分叉会话 ${conversation.title}`}
+                      disabled={busy}
+                      onClick={() => void fork(conversation)}
+                    >
+                      <HistoryIcon name="fork" />
+                    </button>
+                    <button
+                      type="button"
+                      className="history-action"
+                      title="删除会话（含任务记录与会话文件，不可恢复）"
+                      aria-label={`删除会话 ${conversation.title}`}
+                      disabled={busy}
+                      onClick={(event) => {
+                        deleteTriggerRef.current = event.currentTarget;
+                        setConfirmDelete(conversation);
+                      }}
+                    >
+                      <HistoryIcon name="trash" />
+                    </button>
+                  </div>
+                </div>
               );
             })}
           </section>
         ))}
       </div>
+      {confirmDelete ? (
+        <div className="history-confirm-layer">
+          <div
+            ref={confirmRef}
+            className="history-confirm"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby={confirmTitleId}
+            onKeyDown={(event) => {
+              if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return;
+              // Only this layer answers Esc while it is open; the drawer's own Esc stays one level up.
+              if (event.key === "Escape") {
+                event.preventDefault();
+                event.stopPropagation();
+                cancelDelete();
+                return;
+              }
+              if (event.key === "Tab") {
+                const focusable = Array.from(confirmRef.current?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") ?? []).filter((element) => element.getClientRects().length > 0);
+                const first = focusable[0];
+                const last = focusable.at(-1);
+                if (!first || !last) return;
+                if (event.shiftKey && document.activeElement === first) {
+                  event.preventDefault();
+                  last.focus();
+                } else if (!event.shiftKey && document.activeElement === last) {
+                  event.preventDefault();
+                  first.focus();
+                }
+              }
+            }}
+          >
+            <h3 id={confirmTitleId}>删除会话</h3>
+            <p>「{confirmDelete.title}」的 {confirmDelete.turnCount} 轮任务记录与会话文件将从本机删除，此操作不可恢复。</p>
+            <div className="history-confirm-actions">
+              <button ref={confirmCancelRef} type="button" className="chip" onClick={cancelDelete} disabled={deleting}>取消</button>
+              <button type="button" className="chip danger" onClick={() => void performDelete()} disabled={deleting} aria-busy={deleting}>{deleting ? "删除中…" : "删除"}</button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 

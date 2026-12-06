@@ -67,6 +67,9 @@ const agent: AgentApi = {
 const history: HistoryApi = {
   list: () => ipcRenderer.invoke(IPC.HISTORY_LIST),
   get: (id) => ipcRenderer.invoke(IPC.HISTORY_GET, id),
+  setStarred: (id, starred) => ipcRenderer.invoke(IPC.HISTORY_SET_STARRED, id, starred),
+  delete: (id) => ipcRenderer.invoke(IPC.HISTORY_DELETE, id),
+  fork: (sessionFile, turnIndex) => ipcRenderer.invoke(IPC.HISTORY_FORK, sessionFile, turnIndex),
 };
 
 const browserHistory: BrowserHistoryApi = {

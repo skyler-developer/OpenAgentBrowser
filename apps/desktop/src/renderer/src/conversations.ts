@@ -230,6 +230,17 @@ export class ConversationStore {
     this.tabs.delete(tabId);
   };
 
+  /** Drops every snapshot running in a deleted session file: the records and file are gone, so a
+   * next prompt must never target them. The view falls back to a fresh draft. */
+  dropSession = (sessionFile: string): void => {
+    const doomed = [...this.snapshots].filter(([, snapshot]) => snapshot.sessionFile === sessionFile).map(([id]) => id);
+    if (doomed.length === 0) return;
+    for (const id of doomed) this.snapshots.delete(id);
+    for (const [tabId, bound] of this.tabs) if (doomed.includes(bound)) this.tabs.delete(tabId);
+    if (doomed.includes(this.current)) this.startDraft();
+    else this.emit();
+  };
+
   /** Switches to a new, empty conversation; anything still running keeps going in the background. */
   startDraft = (project: ProjectRef | null = this.defaultProject): string => {
     const id = `c${this.snapshots.size + 1}-${Date.now().toString(36)}`;

@@ -5,7 +5,7 @@
 
 import { MessageChannelMain, utilityProcess, type MessagePortMain, type UtilityProcess } from "electron";
 import { createRequire } from "node:module";
-import type { AgentEvent, AgentMode, AgentSettings, AgentToHost, DiscoverModelsRequest, DiscoverModelsResult, ModelCatalogProvider } from "@oab/agent-core";
+import type { AgentEvent, AgentFork, AgentMode, AgentSettings, AgentToHost, DiscoverModelsRequest, DiscoverModelsResult, ModelCatalogProvider } from "@oab/agent-core";
 import type { AgentState, ProjectRef } from "../shared/ipc";
 import type { TabManager } from "./tabs";
 import type { TaskStore } from "./task-store";
@@ -17,6 +17,8 @@ const CANCEL_GRACE_MS = 2_000;
 /** Upper bound for one offline catalog build; without it a stuck worker leaves the settings page
  * loading forever (the renderer only gets an answer when the worker responds). */
 const CATALOG_TIMEOUT_MS = 30_000;
+/** Upper bound for a session-file fork; it is local file I/O, so anything longer is a stuck worker. */
+const FORK_TIMEOUT_MS = 10_000;
 
 export interface AgentProcessOptions {
   debuggingPort: number;
@@ -45,9 +47,9 @@ export class AgentProcess {
   private readonly cancelTimers = new Map<number, NodeJS.Timeout>();
   /** In-flight start, so two quick prompts share one process launch. */
   private starting: Promise<void> | null = null;
-  /** Pending modelCatalog requests by requestId; resolved by the matching worker response,
+  /** Pending modelCatalog/fork requests by requestId; resolved by the matching worker response,
    * rejected by a process exit so no caller is left waiting. */
-  private readonly pendingRequests = new Map<number, { kind: "catalog" | "discover"; settle: (message: AgentToHost) => void }>();
+  private readonly pendingRequests = new Map<number, { kind: "catalog" | "discover" | "fork"; settle: (message: AgentToHost) => void }>();
   private nextRequestId = 1;
   /** Offline catalog, cached for the process lifetime; a restart rebuilds it from pi's bundled data. */
   private catalogCache: ModelCatalogProvider[] | null = null;
@@ -124,6 +126,42 @@ export class AgentProcess {
   /** Releases conversations that are not running; a prompt without a conversation file starts fresh. */
   reset(): void {
     this.port?.postMessage({ type: "reset" });
+  }
+
+  /** Releases one idle conversation so the shell can delete its session file. */
+  releaseConversation(sessionFile: string): void {
+    this.port?.postMessage({ type: "release", sessionFile });
+  }
+
+  /** True when a fork of a saved conversation is refused because a turn of it is executing now. */
+  runningTaskIds(): Set<string> {
+    return new Set(this.tasksByPrompt.values());
+  }
+
+  /** Creates a fork of a saved conversation's session file in the worker and resolves to the new
+   * file path with the user-turn counts the shell cross-checks. The source is never modified; see
+   * protocol.ts AgentFork for the turn semantics. */
+  async forkConversation(request: Omit<AgentFork, "type" | "requestId">): Promise<{ sessionFile: string; sourceTurns: number; forkedTurns: number }> {
+    await this.start();
+    const port = this.port;
+    if (!port) throw new Error("agent process unavailable");
+    const requestId = this.nextRequestId++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pendingRequests.delete(requestId);
+        reject(new Error(`分叉会话请求超时（${FORK_TIMEOUT_MS / 1000} 秒）`));
+      }, FORK_TIMEOUT_MS);
+      timer.unref();
+      this.pendingRequests.set(requestId, {
+        kind: "fork",
+        settle: (message) => {
+          clearTimeout(timer);
+          if (message.type === "fork.result") resolve({ sessionFile: message.sessionFile, sourceTurns: message.sourceTurns, forkedTurns: message.forkedTurns });
+          else if (message.type === "fork.failure") reject(new Error(message.message));
+        },
+      });
+      port.postMessage({ type: "fork", requestId, ...request });
+    });
   }
 
   /** Pushes the current settings; open conversations are dropped so the next prompt uses them. */
@@ -213,7 +251,7 @@ export class AgentProcess {
   private handleMessage(message: unknown): void {
     const msg = message as AgentToHost;
     if (msg.type === "tabs.request") this.pushTabs();
-    else if (msg.type === "modelCatalog.result" || msg.type === "modelCatalog.failure" || msg.type === "modelCatalog.discoverResult") {
+    else if (msg.type === "fork.result" || msg.type === "fork.failure" || msg.type === "modelCatalog.result" || msg.type === "modelCatalog.failure" || msg.type === "modelCatalog.discoverResult") {
       const pending = this.pendingRequests.get(msg.requestId);
       if (pending) {
         this.pendingRequests.delete(msg.requestId);
@@ -256,6 +294,7 @@ export class AgentProcess {
     this.catalogCache = null;
     for (const pending of this.pendingRequests.values()) {
       if (pending.kind === "catalog") pending.settle({ type: "modelCatalog.failure", requestId: 0, message: "agent process stopped" });
+      else if (pending.kind === "fork") pending.settle({ type: "fork.failure", requestId: 0, message: "agent process stopped" });
       else pending.settle({ type: "modelCatalog.discoverResult", requestId: 0, result: { status: "network", message: "agent process 已退出" } });
     }
     this.pendingRequests.clear();

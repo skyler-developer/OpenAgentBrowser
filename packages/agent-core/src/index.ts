@@ -28,7 +28,9 @@ export { discoverModels, DISCOVER_TIMEOUT_MS } from "./model-discovery.js";
 export { CHAT_PROMPT, LOCAL_PROMPT, networkLogSection, withNetworkLog } from "./prompt.js";
 export type {
   AgentEvent,
+  AgentFork,
   AgentMode,
+  AgentRelease,
   AgentSettings,
   AgentToHost,
   CustomApi,

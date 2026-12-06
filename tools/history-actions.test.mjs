@@ -1,0 +1,112 @@
+// Focused tests for TaskStore conversation actions (ExecPlan 2026-12-06): starring flags every turn
+// of one conversation, delete refuses a running conversation and removes records plus the recorded
+// session file, and forkCopy replays a prefix of turns onto the forked session file. Run: pnpm test
+
+import assert from "node:assert/strict";
+import { mkdtempSync, existsSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { register } from "node:module";
+
+// agent-core/desktop sources use .js specifiers for their .ts files; plain Node needs the hook.
+register("./ts-resolve.mjs", import.meta.url);
+
+const { TaskStore } = await import("../apps/desktop/src/main/task-store.ts");
+
+async function seedConversation(store, { turns, sessionFile, running = false }) {
+  let oldestId;
+  for (const [index, text] of turns.entries()) {
+    // Task ids carry a millisecond timestamp; begins in the same millisecond would collide.
+    if (index > 0) await delay(2);
+    const task = store.begin({ text, mode: "chat" });
+    oldestId ??= task.id;
+    store.append(task.id, { kind: "message", text: `回答${index + 1}` });
+    if (sessionFile) store.attachSession(task.id, sessionFile);
+    if (!running || index < turns.length - 1) store.finish(task.id, "done");
+  }
+  return oldestId;
+}
+
+test("setStarred flags every turn of one conversation and listConversations surfaces it", async () => {
+  const userData = mkdtempSync(join(tmpdir(), "oab-tasks-"));
+  try {
+    const store = new TaskStore(userData);
+    const sessionFile = join(userData, "sessions", "chat", "a.jsonl");
+    const id = await seedConversation(store, { turns: ["一", "二"], sessionFile });
+    const plain = store.begin({ text: "独立任务", mode: "chat" });
+    store.finish(plain.id, "done");
+
+    store.setStarred(id, true);
+    assert.ok(store.listConversations().find((c) => c.id === id)?.starred, "the conversation is starred");
+    assert.ok(!store.listConversations().find((c) => c.id === plain.id)?.starred, "other conversations are untouched");
+
+    store.setStarred(id, false);
+    assert.ok(!store.listConversations().find((c) => c.id === id)?.starred, "un-starring clears the flag");
+  } finally {
+    rmSync(userData, { recursive: true, force: true });
+  }
+});
+
+test("deleteConversation refuses a running conversation and reports the session file", async () => {
+  const userData = mkdtempSync(join(tmpdir(), "oab-tasks-"));
+  try {
+    const store = new TaskStore(userData);
+    const sessionFile = join(userData, "sessions", "chat", "a.jsonl");
+    const id = await seedConversation(store, { turns: ["一"], sessionFile, running: true });
+    const inFlight = store.list().find((task) => !task.outcome);
+
+    assert.throws(() => store.deleteConversation(id, new Set([inFlight.id])), /在执行/);
+    // A task without an outcome that nothing is executing is a crash leftover: deleting is the way out.
+    const leftover = store.deleteConversation(id, new Set());
+    assert.deepEqual(leftover, { sessionFile });
+    assert.equal(store.listConversations().length, 0, "the conversation's records are gone");
+    assert.equal(store.deleteConversation(id, new Set()), null, "deleting again finds nothing");
+  } finally {
+    rmSync(userData, { recursive: true, force: true });
+  }
+});
+
+test("forkCopy replays the prefix turns onto the forked session file", async () => {
+  const userData = mkdtempSync(join(tmpdir(), "oab-tasks-"));
+  try {
+    const store = new TaskStore(userData);
+    const sessionFile = join(userData, "sessions", "chat", "a.jsonl");
+    const forkedFile = join(userData, "sessions", "chat", "b.jsonl");
+    await seedConversation(store, { turns: ["一", "二", "三"], sessionFile });
+
+    const whole = store.forkCopy(sessionFile, forkedFile);
+    assert.ok(whole);
+    assert.equal(store.readConversation(whole)?.turns.length, 3, "a whole fork copies every turn");
+    assert.equal(store.readConversation(whole)?.sessionFile, forkedFile);
+    assert.equal(store.listConversations().length, 2, "source and fork are separate conversations");
+
+    const partialId = store.forkCopy(sessionFile, `${forkedFile}.2`, 2);
+    assert.notEqual(partialId, null);
+    const partial = store.readConversation(partialId);
+    assert.equal(partial.turns.length, 2, "a turn-limited fork copies the prefix only");
+    assert.deepEqual(partial.turns.map((turn) => turn.text), ["一", "二"]);
+    assert.equal(partial.sessionFile, `${forkedFile}.2`);
+    assert.ok(existsSync(join(userData, "tasks", partialId, "task.jsonl")), "events are copied along");
+    const sourceConversation = store.listConversations().find((c) => c.sessionFile === sessionFile);
+    assert.equal(store.conversationBySession(sessionFile).id, sourceConversation.id, "the source conversation keeps its identity");
+    assert.equal(store.conversationBySession(sessionFile).turnCount, 3, "the retained turn count feeds the fork alignment check");
+  } finally {
+    rmSync(userData, { recursive: true, force: true });
+  }
+});
+
+test("conversationSessionFile finds the session of any retained turn", async () => {
+  const userData = mkdtempSync(join(tmpdir(), "oab-tasks-"));
+  try {
+    const store = new TaskStore(userData);
+    const sessionFile = join(userData, "sessions", "chat", "a.jsonl");
+    const id = await seedConversation(store, { turns: ["一", "二"], sessionFile });
+    const tasks = store.readConversation(id).turns;
+    assert.equal(store.conversationSessionFile(tasks[tasks.length - 1].id), sessionFile, "the newest turn also resolves the conversation");
+    assert.equal(store.conversationSessionFile("missing"), null);
+  } finally {
+    rmSync(userData, { recursive: true, force: true });
+  }
+});

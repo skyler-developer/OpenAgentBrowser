@@ -6,7 +6,7 @@
 // survive restarts and can be resumed from the task history.
 
 import { existsSync, mkdirSync, statSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
 import { SessionManager, createCodemodeExtension, type AgentSession } from "@earendil-works/pi-coding-agent";
 import { BrowserAdapter } from "@oab/browser-adapter";
 import {
@@ -27,6 +27,7 @@ import {
   withNetworkLog,
 } from "./index.js";
 import { assertConversationProject, conversationCwd } from "./working-directory.js";
+import { forkSessionFile, sessionDirFor } from "./fork-session.js";
 import type { AgentEvent, AgentMode, AgentSettings, AgentToHost, DiscoverModelsRequest, HostToAgent } from "./protocol.js";
 
 /** The subset of Electron's MessagePortMain / parentPort that this worker relies on, declared structurally. */
@@ -168,7 +169,7 @@ async function run(port: PortLike, debuggingPort: number, initialSettings: Agent
     if (projectPath) {
       if (!existsSync(cwd) || !statSync(cwd).isDirectory()) throw new Error("项目目录不存在或不可用，请重新选择。");
     } else mkdirSync(cwd, { recursive: true });
-    const sessionDir = join(agentDir, "sessions", mode);
+    const sessionDir = sessionDirFor(agentDir, mode);
     mkdirSync(sessionDir, { recursive: true });
     const sessionManager = conversationFile ? SessionManager.open(conversationFile, sessionDir, cwd) : SessionManager.create(cwd, sessionDir);
     const conversation = {
@@ -246,6 +247,24 @@ async function run(port: PortLike, debuggingPort: number, initialSettings: Agent
     for (const conversation of [...conversations.values()]) if (conversation.promptId === null && conversation.lastUsed < cutoff) dispose(conversation);
   }
 
+  /** Answers a fork request: the forked session file is written from the source file on disk only,
+   * never from in-memory state, so the source conversation (open or not) is untouched. A
+   * conversation running a prompt right now is refused — its newest turns are not on disk yet. */
+  function forkConversation(requestId: number, sourceFile: string, mode: AgentMode, projectPath: string | undefined, turnIndex: number | undefined): void {
+    try {
+      const live = conversations.get(sourceFile);
+      if (live && live.promptId !== null) throw new Error("该会话正在执行任务，请等它结束或先停止再分叉。");
+      const cwd = conversationCwd(mode, projectPath, settings.workspaceDir, agentDir);
+      if (projectPath) {
+        if (!existsSync(cwd) || !statSync(cwd).isDirectory()) throw new Error("项目目录不存在或不可用，无法分叉。");
+      } else mkdirSync(cwd, { recursive: true });
+      const forked = forkSessionFile({ sourceFile, sessionDir: sessionDirFor(agentDir, mode), cwd, ...(turnIndex !== undefined ? { turnIndex } : {}) });
+      send({ type: "fork.result", requestId, sessionFile: forked.sessionFile, sourceTurns: forked.sourceTurns, forkedTurns: forked.forkedTurns });
+    } catch (error) {
+      send({ type: "fork.failure", requestId, message: String((error as Error)?.message ?? error) });
+    }
+  }
+
   port.on("message", (message: { data: unknown }) => {
     const msg = message.data as HostToAgent;
     if (msg.type === "tabs") {
@@ -258,6 +277,13 @@ async function run(port: PortLike, debuggingPort: number, initialSettings: Agent
       releaseIdleConversations();
     } else if (msg.type === "reset") {
       releaseIdleConversations();
+    } else if (msg.type === "release") {
+      const conversation = conversations.get(msg.sessionFile);
+      // A running conversation is never released: the shell refuses to delete one with an unfinished
+      // task, so this only drops an idle in-memory session that would otherwise recreate its file.
+      if (conversation && conversation.promptId === null) dispose(conversation);
+    } else if (msg.type === "fork") {
+      forkConversation(msg.requestId, msg.sourceFile, msg.mode, msg.projectPath, msg.turnIndex);
     } else if (msg.type === "cancel") {
       cancelled.add(msg.id);
       for (const conversation of conversations.values()) if (conversation.promptId === msg.id) void conversation.session.abort();

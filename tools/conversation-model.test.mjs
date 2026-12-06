@@ -142,3 +142,26 @@ test("history replay restores the model from turn metadata and shows it on the t
   const legacy = replayEntries({ turns: [{ id: "t0", startedAt: "2026-11-01T00:00:00.000Z", text: "旧任务", mode: "chat", outcome: "failed", events: [] }] });
   assert.equal(legacy.model, null);
 });
+
+test("dropSession removes every snapshot of a deleted conversation and falls back to a fresh draft", () => {
+  const store = new ConversationStore();
+  const id = store.beginPrompt("要被删除的任务");
+  store.attach(id, "task-1");
+  emit("task-1", { kind: "session", sessionFile: "/tmp/sessions/chat/doomed.jsonl", mode: "chat" });
+  emit("task-1", { kind: "message", text: "回答" });
+  const other = store.startDraft();
+  store.beginPrompt("无关任务");
+  store.attach(other, "task-2");
+  emit("task-2", { kind: "message", text: "另一个回答" });
+  // Put the doomed conversation back on screen so the drop has a view to replace.
+  store.activate(id);
+
+  store.dropSession("/tmp/sessions/chat/doomed.jsonl");
+  assert.equal(store.get(id), undefined, "the doomed conversation is gone from memory");
+  assert.ok(store.get(other), "unrelated conversations survive");
+  const current = store.active();
+  assert.equal(current.entries.length, 0, "the view falls back to a fresh draft");
+  assert.equal(current.sessionFile, null);
+  store.dropSession("/tmp/sessions/chat/missing.jsonl");
+  assert.equal(store.active().entries.length, 0, "dropping an unknown session is a no-op");
+});

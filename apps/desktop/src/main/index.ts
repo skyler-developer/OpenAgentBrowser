@@ -3,8 +3,8 @@
 
 import { BrowserWindow, Menu, MenuItem, WebContentsView, app, clipboard, dialog, ipcMain, nativeTheme, safeStorage, session, shell, type WebContents } from "electron";
 import http from "node:http";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join, resolve, sep } from "node:path";
 import type { AgentMode, AgentSettings, CustomProviderConfig } from "@oab/agent-core";
 import type { ProductMenuItem, ProductMenuRequest } from "@oab/plugin-sdk";
 import {
@@ -12,6 +12,7 @@ import {
   LAYOUT,
   type AgentState,
   type AppSettingsView,
+  type ConversationDetail,
   type CustomModelConfig,
   type LayoutState,
   type ModelProviderSettings,
@@ -1028,6 +1029,66 @@ export class ShellApp {
     }
   }
 
+  /** True for `.jsonl` session files directly under the agent session directory tree; the only
+   * paths delete/fork are ever allowed to touch outside userData. */
+  private isManagedSessionFile(path: string): boolean {
+    const root = resolve(join(this.agentDir, "sessions"));
+    const target = resolve(path);
+    return target !== root && target.startsWith(root + sep) && target.endsWith(".jsonl");
+  }
+
+  /** Task ids every window's agent process is executing right now. */
+  private runningTaskIds(): Set<string> {
+    const running = new Set<string>();
+    for (const shell of this.shells.values()) for (const id of shell.agent.runningTaskIds()) running.add(id);
+    return running;
+  }
+
+  /** Deletes one conversation: the task records always, the session file only when it is one of
+   * ours. Every window's agent process releases the conversation first, so no in-memory session
+   * recreates the deleted file; a turn without an outcome that nothing is executing is a crash
+   * leftover and may be deleted. */
+  private deleteConversation(id: string): { sessionFile: string | null } | null {
+    const sessionFile = this.tasks.conversationSessionFile(id);
+    if (sessionFile && !this.isManagedSessionFile(sessionFile)) throw new Error("refusing to delete a session file outside the agent session directory");
+    if (sessionFile) for (const shell of this.shells.values()) shell.agent.releaseConversation(sessionFile);
+    const removed = this.tasks.deleteConversation(id, this.runningTaskIds());
+    if (!removed) return null;
+    if (removed.sessionFile) rmSync(resolve(removed.sessionFile), { force: true });
+    return removed;
+  }
+
+  /** Forks a conversation by session file (whole, or up to one user turn) through the window's agent
+   * process, then copies the prefix turns as task records so the fork replays like any history
+   * conversation and continues on the forked file. A turn-indexed fork also cross-checks that the
+   * task records and the session file agree on the conversation's turns — when they have drifted
+   * apart (records pruned, or a turn that never reached the file) the requested turn no longer means
+   * what the caller shows, so the fork is refused and its file discarded. */
+  private async forkConversation(agent: AgentProcess, sessionFile: string, turnIndex: number | undefined): Promise<ConversationDetail | null> {
+    const source = resolve(sessionFile);
+    if (!this.isManagedSessionFile(source)) throw new Error("refusing to fork a session file outside the agent session directory");
+    const conversation = this.tasks.conversationBySession(source);
+    if (!conversation) return null;
+    const forked = await agent.forkConversation({
+      sourceFile: source,
+      mode: conversation.mode,
+      ...(conversation.projectPath ? { projectPath: conversation.projectPath } : {}),
+      ...(turnIndex !== undefined ? { turnIndex } : {}),
+    });
+    const forkedFile = resolve(forked.sessionFile);
+    try {
+      if (turnIndex !== undefined && (forked.sourceTurns !== conversation.turnCount || forked.forkedTurns !== turnIndex)) {
+        throw new Error("该会话的任务记录与会话文件不一致（部分轮已被清理），无法从指定轮分叉。整条分叉仍可用。");
+      }
+    } catch (error) {
+      // Never leave a discarded fork's file behind on disk.
+      rmSync(forkedFile, { force: true });
+      throw error;
+    }
+    const forkedId = this.tasks.forkCopy(source, forkedFile, turnIndex);
+    return forkedId ? this.tasks.readConversation(forkedId) : null;
+  }
+
   private registerIpc(): void {
     // Per-window handlers resolve the window from the sender.
     const perWindow = <T>(fn: (shell: Shell, ...args: unknown[]) => T | Promise<T>) =>
@@ -1225,6 +1286,12 @@ export class ShellApp {
 
     ipcMain.handle(IPC.HISTORY_LIST, () => this.tasks.listConversations());
     ipcMain.handle(IPC.HISTORY_GET, (_e, id: string) => this.tasks.readConversation(id));
+    ipcMain.handle(IPC.HISTORY_SET_STARRED, (_e, id: unknown, starred: unknown) => {
+      this.tasks.setStarred(String(id), starred === true);
+    });
+    ipcMain.handle(IPC.HISTORY_DELETE, perWindow((s, id) => this.deleteConversation(String(id))));
+    ipcMain.handle(IPC.HISTORY_FORK, perWindow((s, sessionFile, turnIndex) =>
+      this.forkConversation(s.agent, String(sessionFile), typeof turnIndex === "number" ? turnIndex : undefined)));
 
     ipcMain.handle(IPC.SETTINGS_GET, () => this.settingsView());
     ipcMain.handle(IPC.SETTINGS_SAVE, async (_e, next: unknown) => {

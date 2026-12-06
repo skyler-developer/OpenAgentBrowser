@@ -2,12 +2,17 @@
 // task.jsonl (every agent event of that task, one JSON object per line). The history is pruned to a
 // fixed number of tasks, oldest first.
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync, appendFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync, appendFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AgentEvent, AgentMode, ConversationDetail, ConversationSummary, ProjectRef, TaskMeta, TaskOutcome } from "../shared/ipc";
 
 /** New tasks are kept, oldest removed beyond this count. */
 export const MAX_TASKS = 500;
+
+/** Conversation grouping key: tasks of one session file form one conversation, others stand alone. */
+function conversationKey(task: TaskMeta): string {
+  return task.sessionFile ? `session:${task.sessionFile}` : `task:${task.id}`;
+}
 
 export class TaskStore {
   private readonly userData: string;
@@ -47,12 +52,14 @@ export class TaskStore {
     appendFileSync(join(dir, "task.jsonl"), `${JSON.stringify({ at: new Date().toISOString(), ...event })}\n`);
   }
 
-  /** Records which conversation file the task ran in, so it can be continued later. */
+  /** Records which conversation file the task ran in, so it can be continued later. A new turn of
+   * a starred conversation inherits the star, so pruning old turns never silently loses it. */
   attachSession(id: string, sessionFile: string): void {
     const file = join(this.dir(id), "task.json");
     if (!existsSync(file)) return;
     const meta = JSON.parse(readFileSync(file, "utf8")) as TaskMeta;
-    writeFileSync(file, JSON.stringify({ ...meta, sessionFile } satisfies TaskMeta));
+    const starred = this.list().find((task) => task.sessionFile === sessionFile && task.starred)?.starred;
+    writeFileSync(file, JSON.stringify({ ...meta, sessionFile, ...(starred ? { starred } : {}) } satisfies TaskMeta));
   }
 
   finish(id: string, outcome: TaskOutcome, extra: { sessionFile?: string } = {}): void {
@@ -67,13 +74,14 @@ export class TaskStore {
   listConversations(): ConversationSummary[] {
     const conversations = new Map<string, ConversationSummary>();
     for (const task of this.list()) {
-      const key = task.sessionFile ? `session:${task.sessionFile}` : `task:${task.id}`;
+      const key = conversationKey(task);
       const existing = conversations.get(key);
       if (existing) {
         // The oldest retained turn supplies the title and ID; the newest supplies status and ordering.
         existing.id = task.id;
         existing.title = task.text;
         existing.turnCount += 1;
+        existing.starred ||= Boolean(task.starred);
       } else {
         conversations.set(key, {
           id: task.id,
@@ -82,6 +90,8 @@ export class TaskStore {
           turnCount: 1,
           mode: task.mode,
           latestOutcome: task.outcome,
+          starred: Boolean(task.starred),
+          sessionFile: task.sessionFile,
           providerName: task.providerName,
           modelName: task.modelName,
           projectId: task.projectId,
@@ -110,6 +120,82 @@ export class TaskStore {
     return { sessionFile, turns: turns.map((task) => ({ ...task, events: this.readEvents(task.id) })) };
   }
 
+  /** Conversation grouping key: tasks of one session file form one conversation, others stand alone. */
+  private tasksOfConversation(id: string): TaskMeta[] | null {
+    const tasks = this.list();
+    const selected = tasks.find((task) => task.id === id);
+    if (!selected) return null;
+    return tasks.filter((task) => conversationKey(task) === conversationKey(selected));
+  }
+
+  /** Session file of the conversation containing this task, so a delete can validate the path
+   * before any record is removed. */
+  conversationSessionFile(id: string): string | null {
+    return this.tasksOfConversation(id)?.find((task) => task.sessionFile)?.sessionFile ?? null;
+  }
+
+  /** Stars or unstars every task of one conversation, so the flag survives per-turn pruning. */
+  setStarred(id: string, starred: boolean): void {
+    const tasks = this.tasksOfConversation(id);
+    if (!tasks) return;
+    for (const task of tasks) {
+      if (Boolean(task.starred) === starred) continue;
+      this.writeMeta({ ...task, starred });
+    }
+  }
+
+  /** Removes one conversation's task records. Refuses only while one of its turns is genuinely in
+   * flight (`running` holds the ids the shell knows are executing): a task without an outcome that
+   * is not in flight is a crash leftover, and deleting is the way out of it. Reports the session
+   * file for the shell to delete. */
+  deleteConversation(id: string, running: ReadonlySet<string>): { sessionFile: string | null } | null {
+    const tasks = this.tasksOfConversation(id);
+    if (!tasks) return null;
+    const unfinished = tasks.find((task) => !task.outcome && running.has(task.id));
+    if (unfinished) throw new Error("该会话还有任务在执行，请等它结束或先停止再删除。");
+    for (const task of tasks) rmSync(this.dir(task.id), { recursive: true, force: true });
+    return { sessionFile: tasks.find((task) => task.sessionFile)?.sessionFile ?? null };
+  }
+
+  /** Copies a conversation's task records onto a forked session file, oldest first up to
+   * `turnLimit` turns (all of them when omitted), so the fork replays through the regular history
+   * pipeline and continues on the new file. Returns the fork's oldest task id. */
+  forkCopy(sessionFile: string, forkedFile: string, turnLimit?: number): string | null {
+    const tasks = this.list().filter((task) => task.sessionFile === sessionFile).reverse();
+    if (tasks.length === 0) return null;
+    const copies = turnLimit === undefined ? tasks : tasks.slice(0, turnLimit);
+    if (copies.length === 0) return null;
+    const now = new Date().toISOString();
+    let firstId: string | null = null;
+    for (const [index, task] of copies.entries()) {
+      const id = `${now.replace(/[:.]/g, "-")}-fork${index}-${process.pid.toString(36)}`;
+      const meta: TaskMeta = {
+        ...task,
+        id,
+        // All turns share the fork time so the conversation lists as just-forked; the id's index
+        // keeps the turns in their original order (list() breaks startedAt ties by id, descending).
+        startedAt: now,
+        sessionFile: forkedFile,
+        starred: undefined,
+      };
+      mkdirSync(this.dir(id), { recursive: true });
+      writeFileSync(join(this.dir(id), "task.json"), JSON.stringify(meta));
+      const log = join(this.dir(task.id), "task.jsonl");
+      if (existsSync(log)) copyFileSync(log, join(this.dir(id), "task.jsonl"));
+      firstId ??= id;
+    }
+    return firstId;
+  }
+
+  /** Conversation identity, mode and retained-turn count of a session file, for forking it. The
+   * turn count feeds the alignment check that refuses a fork when records and file have drifted. */
+  conversationBySession(sessionFile: string): { id: string; mode: AgentMode; projectPath?: string; turnCount: number } | null {
+    const tasks = this.list().filter((task) => task.sessionFile === sessionFile);
+    const latest = tasks[0];
+    if (!latest) return null;
+    return { id: tasks.at(-1)!.id, mode: latest.mode, turnCount: tasks.length, ...(latest.projectPath ? { projectPath: latest.projectPath } : {}) };
+  }
+
   private list(): TaskMeta[] {
     const root = join(this.userData, "tasks");
     if (!existsSync(root)) return [];
@@ -117,6 +203,10 @@ export class TaskStore {
       .filter((name) => existsSync(join(root, name, "task.json")))
       .map((name) => JSON.parse(readFileSync(join(root, name, "task.json"), "utf8")) as TaskMeta)
       .sort((a, b) => b.startedAt.localeCompare(a.startedAt) || b.id.localeCompare(a.id));
+  }
+
+  private writeMeta(meta: TaskMeta): void {
+    writeFileSync(join(this.dir(meta.id), "task.json"), JSON.stringify(meta));
   }
 
   private readEvents(id: string): AgentEvent[] {

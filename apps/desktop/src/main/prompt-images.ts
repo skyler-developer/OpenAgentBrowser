@@ -38,6 +38,15 @@ export function parsePromptImages(input: unknown): PromptImage[] {
   return images;
 }
 
+/** Upper bound for the draft's text form; it is typed text and file names, never a payload. */
+const MAX_MARKUP_LENGTH = 64 * 1024;
+
+/** Validates the `markup` field of a prompt IPC call (see `TaskMeta.markup`); absent or unusable means none. */
+export function parsePromptMarkup(input: unknown): string | undefined {
+  if (typeof input !== "string" || input.length > MAX_MARKUP_LENGTH) return undefined;
+  return input || undefined;
+}
+
 /** The task-directory record of a prompt image: `attachment-<n>.<ext>`, extension by MIME type. */
 export function attachmentFor(index: number, image: PromptImage): TaskAttachment {
   return { file: `attachment-${index + 1}.${EXTENSIONS[image.mimeType] ?? "bin"}`, name: image.name, mimeType: image.mimeType };

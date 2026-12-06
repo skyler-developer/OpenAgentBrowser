@@ -68,7 +68,10 @@ async function main() {
     window.setContentSize(1280, 800);
     window.show(); window.focus(); app.focus({ steal: true });
     window.webContents.on("console-message", (_event, _level, message) => { if (message.includes("Error")) console.log(`[renderer] ${message}`); });
-    const js = (fn, ...args) => window.webContents.executeJavaScript(`(${fn})(...${JSON.stringify(args)})`);
+    const js = (fn, ...args) => window.webContents.executeJavaScript(`(${fn})(...${JSON.stringify(args)})`).catch((error) => {
+      console.error(`[js] ${error.message} in: ${String(fn).slice(0, 160)}`);
+      throw error;
+    });
     await js(composerInstall);
     const capture = async (name) => {
       if (process.platform === "win32") return undefined;
@@ -101,9 +104,11 @@ async function main() {
 
     const field = COMPOSER;
     const send = "button.send[aria-label='发送']";
-    const chips = () => js(() => document.querySelectorAll(".composer-chip").length);
+    const chips = () => js(() => document.querySelectorAll(".agent-input .composer-chip").length);
     const text = () => js(composerText, field);
-    const bubbleImages = () => js(() => [...document.querySelectorAll(".entry.user .entry-images img")].map((img) => [img.naturalWidth, img.naturalHeight]));
+    // Sent images echo as chips whose thumbnail is the picture itself; its natural size proves the bytes.
+    const bubbleImages = () => js(() => [...document.querySelectorAll(".entry.user .composer-chip-thumb")].map((img) => [img.naturalWidth, img.naturalHeight]));
+    const bubbleChips = () => js(() => [...document.querySelectorAll(".entry.user .composer-chip")].map((chip) => chip.querySelector(".composer-chip-label")?.textContent));
     /** Types at the caret the way an input method commits text: through the platform, so the editor's
      * own insertion path runs and chips stay where they are. */
     const type = async (text) => {
@@ -151,17 +156,17 @@ async function main() {
     }, field);
     /** Hovers the first chip: a bubbling mouseover whose relatedTarget is outside the chip (`enter`),
      * or a mouseout whose relatedTarget is null, i.e. the pointer left the window. */
-    const hoverFirstChip = (enter) => js((enter) => {
-      document.querySelector(".composer-chip").dispatchEvent(new MouseEvent(enter ? "mouseover" : "mouseout", { bubbles: true, relatedTarget: enter ? document.body : null }));
-    }, enter);
-    const preview = () => js(() => {
+    const hoverFirstChip = (enter, selector = ".composer-chip") => js((enter, selector) => {
+      document.querySelector(selector).dispatchEvent(new MouseEvent(enter ? "mouseover" : "mouseout", { bubbles: true, relatedTarget: enter ? document.body : null }));
+    }, enter, selector);
+    const preview = (selector = ".composer-chip") => js((selector) => {
       const popup = document.querySelector(".composer-chip-preview");
-      const chip = document.querySelector(".composer-chip");
+      const chip = document.querySelector(selector);
       if (!popup || !chip) return null;
       const rect = popup.getBoundingClientRect();
       const image = popup.querySelector("img");
       return { size: [Math.round(rect.width), Math.round(rect.height)], natural: [image.naturalWidth, image.naturalHeight], above: rect.bottom <= chip.getBoundingClientRect().top };
-    });
+    }, selector);
     const selectModel = async (modelId) => {
       await js(() => document.querySelector("#agent-model-switcher").click());
       await until(`switcher menu lists ${modelId}`, () => js((modelId) => [...document.querySelectorAll("#agent-model-switcher-menu [role='option']")].some((option) => option.dataset.value === `custom-e2e\n${modelId}`), modelId));
@@ -264,7 +269,7 @@ async function main() {
       ipcMain.removeHandler("agent:prompt");
       ipcMain.handle("agent:prompt", originalPromptHandler);
     }
-    await capture("05-refused-prompt-restored.png");
+    await capture("06-refused-prompt-restored.png");
 
     // Back on a vision model the same draft goes through the real agent path to the model.
     await selectModel("e2e-vision");
@@ -274,10 +279,23 @@ async function main() {
     assert.equal(blocks.find((block) => block.type === "text")?.text, "这张图是什么颜色？", "the typed text reaches the model unchanged, with no chip text");
     assert.match(blocks.find((block) => block.type === "image_url")?.image_url.url ?? "", /^data:image\/png;base64,/, "the pasted image reaches the model as a data URL");
     await waitReplied();
-    assert.deepEqual(await bubbleImages(), [[320, 200]], "the user bubble shows the sent image");
-    assert.equal(await js(() => document.querySelector(".entry.user .md")?.textContent.trim()), "这张图是什么颜色？", "the bubble keeps the typed text");
+    assert.deepEqual(await bubbleImages(), [[320, 200]], "the user bubble echoes the sent image as a chip");
+    assert.deepEqual(await bubbleChips(), ["image.png"], "the chip carries the file name");
+    assert.deepEqual(await js(() => [...document.querySelector(".entry.user .entry-user-flow").children].map((child) => child.classList.contains("composer-chip") ? "chip" : child.textContent.trim())), ["这张图是什么颜色？", "chip"], "the chip sits where it was pasted (after the words in this draft), in the same wrapping row");
+    assert.equal(await js(() => document.querySelector(".entry.user .entry-user-text .md")?.textContent.trim()), "这张图是什么颜色？", "the bubble keeps the typed text");
+    // Hovering the echoed chip previews the picture at its own size, below the chip.
+    const echoedSelector = ".entry.user .composer-chip";
+    await hoverFirstChip(true, echoedSelector);
+    await until("the echoed chip's preview appears", async () => (await preview(echoedSelector)) !== null);
+    const echoed = await preview(echoedSelector);
+    assert.deepEqual(echoed.size, [320, 200], "a sent image previews at its own size");
+    assert.deepEqual(echoed.natural, [320, 200]);
+    assert.equal(echoed.above, false, "the preview floats below the chip in the transcript");
+    await capture("05-echoed-chip-preview.png");
+    await hoverFirstChip(false, echoedSelector);
+    await until("the echoed chip's preview disappears", async () => (await preview(echoedSelector)) === null);
     assert.equal(await text(), "", "the composer is empty after a successful send");
-    await capture("06-bubble-with-image.png");
+    await capture("07-bubble-with-image.png");
 
     // Image-only: no text in the composer, a fixed placeholder in the request, images only in the bubble.
     await paste(1);
@@ -289,8 +307,9 @@ async function main() {
     assert.equal(imageOnly.filter((block) => block.type === "image_url").length, 1);
     await waitReplied();
     assert.equal(await js(() => document.querySelectorAll(".entry.user").length), 2, "two user bubbles");
-    assert.equal(await js(() => document.querySelectorAll(".entry.user")[1].querySelector(".md")), null, "the image-only bubble shows no text");
-    assert.equal(await js(() => document.querySelectorAll(".entry.user")[1].querySelectorAll(".entry-images img").length), 1, "the image-only bubble shows its image");
+    assert.equal(await js(() => document.querySelectorAll(".entry.user")[1].querySelector(".md") !== null), false, "the image-only bubble shows no text");
+    assert.deepEqual(await bubbleChips(), ["image.png", "image.png"], "both bubbles echo one chip each");
+    assert.equal(await js(() => document.querySelectorAll(".entry.user")[1].querySelector(".entry-user-text") !== null), false, "an image-only message has no text piece");
 
     // History: the stored conversation replays with both images, read back from the task directory.
     const list = await js(() => window.oab.history.list());
@@ -307,9 +326,24 @@ async function main() {
     const historyTitle = "这张图是什么颜色？";
     await until("the history column lists the stored conversation", () => js((title) => [...document.querySelectorAll(".history-column .history-item:not(.live)")].some((row) => row.textContent.includes(title)), historyTitle));
     await js((title) => [...document.querySelectorAll(".history-column .history-item:not(.live)")].find((row) => row.textContent.includes(title)).querySelector(".history-item-main").click(), historyTitle);
-    await until("the replayed conversation shows both images", () => js(() => document.querySelectorAll(".entry.user .entry-images img").length === 2 && !document.querySelector(".history-column")));
+    await until("the replayed conversation shows both images", () => js(() => document.querySelectorAll(".entry.user .composer-chip").length === 2 && !document.querySelector(".history-column")));
     assert.deepEqual(await bubbleImages(), [[320, 200], [320, 200]], "replayed images come from the task directory at full size");
-    const replay = await capture("07-history-replay.png");
+    assert.deepEqual(await js(() => [...document.querySelector(".entry.user .entry-user-flow").children].map((child) => child.classList.contains("composer-chip") ? "chip" : child.textContent.trim())), ["这张图是什么颜色？", "chip"], "the replay keeps the chip where it was pasted");
+    assert.equal(detail.turns[0].markup, "这张图是什么颜色？@image.png", "the task record keeps the layout the user typed");
+    // A record from before the layout was kept: no markup, and the image-only placeholder as text.
+    // The replay shows the chips without the placeholder.
+    const legacy = JSON.parse(readFileSync(join(profile, "tasks", detail.turns[1].id, "task.json"), "utf8"));
+    assert.equal(legacy.text, IMAGE_ONLY_TEXT, "the image-only turn carries the placeholder text");
+    writeFileSync(join(profile, "tasks", detail.turns[1].id, "task.json"), JSON.stringify({ ...legacy, markup: undefined }));
+    await js(() => document.querySelector('button[aria-label="新对话"]').click());
+    await until("a fresh draft opens again", () => js(() => document.querySelectorAll(".entry.user").length === 0));
+    await js(() => document.querySelector('.agent-head button[aria-label="展开历史会话"]').click());
+    await until("the history column lists the stored conversation again", () => js((title) => [...document.querySelectorAll(".history-column .history-item:not(.live)")].some((row) => row.textContent.includes(title)), historyTitle));
+    await js((title) => [...document.querySelectorAll(".history-column .history-item:not(.live)")].find((row) => row.textContent.includes(title)).querySelector(".history-item-main").click(), historyTitle);
+    await until("the legacy record replays", () => js(() => document.querySelectorAll(".entry.user").length === 2 && !document.querySelector(".history-column")));
+    assert.equal(await js(() => document.querySelectorAll(".entry.user")[1].querySelector(".md") !== null), false, "an image-only record without a layout shows no placeholder text");
+    assert.deepEqual(await bubbleImages(), [[320, 200], [320, 200]], "a record without a layout still shows both images");
+    const replay = await capture("08-history-replay.png");
 
     // Narrow sidebar (280px): a normal page shows the side panel; three chips wrap without overflow.
     await js(() => window.oab.tabs.navigate("data:text/html,<title>page</title><h1>page</h1>"));
@@ -329,7 +363,7 @@ async function main() {
       return composer.scrollWidth <= composer.clientWidth && rect.right <= innerWidth && box.right <= rect.right && editor.scrollWidth <= editor.clientWidth &&
         [...composer.querySelectorAll(".composer-chip")].every((chip) => { const r = chip.getBoundingClientRect(); return r.left >= box.left && r.right <= box.right; });
     }), "three chips wrap inside the 280px composer without overflow");
-    const sidebar = await capture("08-sidebar-280px.png");
+    const sidebar = await capture("09-sidebar-280px.png");
     for (const width of [360, 560]) {
       await js((width) => window.oab.shell.setPanelWidth(width), width);
       await until(`the panel is ${width}px wide`, () => js((width) => Math.abs(document.querySelector(".agent-panel").getBoundingClientRect().width - width) <= 1, width));

@@ -84,8 +84,8 @@ export class AgentProcess {
 
   /** Runs one prompt and resolves to its task record id, which the renderer routes events by.
    * `images` (already validated by the IPC handler) are stored with the task and sent to the agent. */
-  async prompt(text: string, options: { conversation?: string; continued?: boolean; project?: ProjectRef | null; images?: PromptImage[] } = {}): Promise<string> {
-    const { project = null, images, ...resume } = options;
+  async prompt(text: string, options: { conversation?: string; continued?: boolean; project?: ProjectRef | null; images?: PromptImage[]; markup?: string } = {}): Promise<string> {
+    const { project = null, images, markup, ...resume } = options;
     await this.start();
     if (!this.port) throw new Error("agent process unavailable");
     this.pushTabs();
@@ -103,7 +103,7 @@ export class AgentProcess {
       mode: this.mode,
       ...model,
       ...(project ? { projectId: project.id, projectName: project.name, projectPath: project.path } : {}),
-      ...(images?.length ? { images } : {}),
+      ...(images?.length ? { images, ...(markup ? { markup } : {}) } : {}),
     });
     // Announce the resolved model with the task established but before the prompt reaches the
     // worker, so the panel and the task log can say which model is actually answering.

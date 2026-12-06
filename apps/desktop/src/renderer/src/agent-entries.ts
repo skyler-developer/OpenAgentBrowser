@@ -9,6 +9,10 @@ export interface Entry {
   text: string;
   /** User rows: data URLs of the images pasted with the prompt, in attachment order. */
   images?: string[];
+  /** User rows: the prompt's text form with each image as `@name` where it sat; absent when unknown. */
+  markup?: string;
+  /** User rows: file names of the pasted images, in the same order as `images`. */
+  imageNames?: string[];
   running?: boolean;
   incomplete?: boolean;
   error?: boolean;
@@ -154,7 +158,7 @@ export function replayEntries(conversation: ConversationDetail) {
       modelId: turn.modelId,
       modelName: turn.modelName ?? turn.modelId,
     } : null;
-    entries.push({ key: ++key.current, kind: "user", text: turn.text, ...(turn.images?.length ? { images: turn.images } : {}) });
+    entries.push({ key: ++key.current, kind: "user", text: turn.text, ...(turn.images?.length ? { images: turn.images, ...(turn.imageNames ? { imageNames: turn.imageNames } : {}), ...(turn.markup ? { markup: turn.markup } : {}) } : {}) });
     for (const event of turn.events) {
       if (event.kind === "usage") {
         usage.input += event.input;

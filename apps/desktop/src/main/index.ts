@@ -43,7 +43,7 @@ import { fetchSuggestions } from "./search";
 import { ZoomStore } from "./zoom-store";
 import { PluginHost } from "./plugin-host";
 import { isRevealPathAllowed, ProjectStore } from "./project-store";
-import { parsePromptImages } from "./prompt-images";
+import { parsePromptImages, parsePromptMarkup } from "./prompt-images";
 import type { PluginAction, PluginResult, PluginView } from "../shared/plugins";
 
 /** The persistent partition keeps logins across launches (ADR 0007). */
@@ -1429,17 +1429,18 @@ export class ShellApp {
     ipcMain.handle(IPC.AGENT_SET_MODE, perWindow((s, mode) => s.agent.setMode(mode as AgentMode)));
     ipcMain.handle(IPC.AGENT_RESET, perWindow((s) => s.agent.reset()));
     ipcMain.handle(IPC.AGENT_PROMPT, async (event, text, options) => {
-      const raw = (options ?? {}) as { conversation?: unknown; continued?: unknown; projectId?: unknown; images?: unknown };
+      const raw = (options ?? {}) as { conversation?: unknown; continued?: unknown; projectId?: unknown; images?: unknown; markup?: unknown };
       if (raw.projectId !== undefined && raw.projectId !== null && typeof raw.projectId !== "string") throw new Error("无效的项目 ID");
       const conversation = typeof raw.conversation === "string" && raw.conversation ? raw.conversation : undefined;
       const project = typeof raw.projectId === "string" ? await this.resolvePromptProject(raw.projectId, conversation) : null;
       const images = parsePromptImages(raw.images);
+      const markup = parsePromptMarkup(raw.markup);
       if (!String(text).trim() && !images.length) throw new Error("请输入任务或粘贴一张图片");
       const promptOptions = {
         ...(conversation ? { conversation } : {}),
         ...(raw.continued === true ? { continued: true } : {}),
         project,
-        ...(images.length ? { images } : {}),
+        ...(images.length ? { images, ...(markup ? { markup } : {}) } : {}),
       };
       return this.shellFor(event.sender.id).agent.prompt(String(text), promptOptions);
     });

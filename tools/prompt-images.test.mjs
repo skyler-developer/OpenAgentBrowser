@@ -14,7 +14,7 @@ import { register } from "node:module";
 // agent-core/desktop sources use .js specifiers for their .ts files; plain Node needs the hook.
 register("./ts-resolve.mjs", import.meta.url);
 
-const { MAX_PROMPT_IMAGES, parsePromptImages, attachmentFor } = await import("../apps/desktop/src/main/prompt-images.ts");
+const { MAX_PROMPT_IMAGES, parsePromptImages, parsePromptMarkup, attachmentFor } = await import("../apps/desktop/src/main/prompt-images.ts");
 const { TaskStore } = await import("../apps/desktop/src/main/task-store.ts");
 
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64");
@@ -47,6 +47,14 @@ test("parsePromptImages refuses malformed, non-image, oversized and too many ima
   assert.throws(() => parsePromptImages([large, large, large]), /总大小不能超过 50 MB/, "three 20 MB images exceed the 50 MB total");
 });
 
+test("parsePromptMarkup keeps a usable layout and drops anything else", () => {
+  assert.equal(parsePromptMarkup(undefined), undefined);
+  assert.equal(parsePromptMarkup(""), undefined);
+  assert.equal(parsePromptMarkup(42), undefined, "not a string");
+  assert.equal(parsePromptMarkup("@image.png看这张图"), "@image.png看这张图");
+  assert.equal(parsePromptMarkup("x".repeat(64 * 1024 + 1)), undefined, "over the length bound");
+});
+
 test("attachmentFor names the file by position and MIME type", () => {
   assert.equal(attachmentFor(0, image()).file, "attachment-1.png");
   assert.equal(attachmentFor(2, image({ mimeType: "image/jpeg" })).file, "attachment-3.jpg");
@@ -57,7 +65,7 @@ async function seededStore() {
   const userData = mkdtempSync(join(tmpdir(), "oab-prompt-images-"));
   const store = new TaskStore(userData);
   const sessionFile = join(userData, "sessions", "chat", "a.jsonl");
-  const first = store.begin({ text: "（只发送了图片）", mode: "chat", images: [image(), image({ mimeType: "image/jpeg" })] });
+  const first = store.begin({ text: "（只发送了图片）", mode: "chat", images: [image(), image({ mimeType: "image/jpeg" })], markup: "@image.png@image.png" });
   store.finish(first.id, "done");
   store.attachSession(first.id, sessionFile);
   await delay(2);
@@ -79,10 +87,14 @@ test("a prompt's images are stored beside task.json and read back as data URLs i
       { file: "attachment-2.jpg", name: "image.png", mimeType: "image/jpeg" },
     ]);
     assert.equal(readFileSync(join(dir, "task.json"), "utf8").includes(PNG.toString("base64")), false, "image bytes never go into task.json");
+    assert.equal(meta.markup, "@image.png@image.png", "the layout is stored with the task, outside the images");
+    assert.equal(JSON.parse(readFileSync(join(dir, "task.json"), "utf8")).markup, "@image.png@image.png");
     const conversation = store.readConversation(first.id);
     assert.deepEqual(conversation.turns[0].images, [`data:image/png;base64,${PNG.toString("base64")}`, `data:image/jpeg;base64,${PNG.toString("base64")}`]);
     assert.equal(conversation.turns[1].id, second.id);
     assert.equal(conversation.turns[1].images, undefined, "a turn without images has no images field");
+    assert.equal(conversation.turns[1].markup, undefined, "a turn without images has no layout field");
+    assert.deepEqual(conversation.turns[0].attachments.map((attachment) => attachment.name), ["image.png", "image.png"], "names come back with the turn for the echo");
     assert.equal(store.listConversations()[0].turnCount, 2, "listing still groups the turns");
   } finally {
     rmSync(userData, { recursive: true, force: true });
@@ -112,7 +124,13 @@ test("a record whose image file is missing replays without it instead of failing
   const { userData, store, first } = await seededStore();
   try {
     rmSync(join(userData, "tasks", first.id, "attachment-1.png"));
-    assert.deepEqual(store.readConversation(first.id).turns[0].images, [`data:image/jpeg;base64,${PNG.toString("base64")}`]);
+    const { images, imageNames } = store.readConversation(first.id).turns[0];
+    assert.deepEqual(images, [`data:image/jpeg;base64,${PNG.toString("base64")}`]);
+    // The name goes with its image, so the remaining chip is not named after the missing one.
+    assert.deepEqual(imageNames, ["image.png"]);
+    assert.notEqual(imageNames, undefined);
+    const [kept] = store.readConversation(first.id).turns[0].attachments;
+    assert.equal(kept.file, "attachment-1.png", "the record itself still lists both attachments");
   } finally {
     rmSync(userData, { recursive: true, force: true });
   }

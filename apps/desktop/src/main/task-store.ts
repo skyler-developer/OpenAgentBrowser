@@ -30,7 +30,7 @@ export class TaskStore {
     return join(this.userData, "tasks", id);
   }
 
-  begin(input: { text: string; mode: AgentMode; providerId?: string; providerName?: string; modelId?: string; modelName?: string; projectId?: string; projectName?: string; projectPath?: string; images?: PromptImage[] }): TaskMeta {
+  begin(input: { text: string; mode: AgentMode; providerId?: string; providerName?: string; modelId?: string; modelName?: string; projectId?: string; projectName?: string; projectPath?: string; images?: PromptImage[]; markup?: string }): TaskMeta {
     const startedAt = new Date();
     const id = `${startedAt.toISOString().replace(/[:.]/g, "-")}-${process.pid.toString(36)}`;
     mkdirSync(this.dir(id), { recursive: true });
@@ -54,6 +54,7 @@ export class TaskStore {
       projectName: input.projectName,
       projectPath: input.projectPath,
       ...(attachments?.length ? { attachments } : {}),
+      ...(attachments?.length && input.markup ? { markup: input.markup } : {}),
     };
     writeFileSync(join(this.dir(id), "task.json"), JSON.stringify(meta));
     return meta;
@@ -133,16 +134,21 @@ export class TaskStore {
     return { sessionFile, turns: turns.map((task) => ({ ...task, events: this.readEvents(task.id), ...this.readImages(task) })) };
   }
 
-  /** The prompt images of a task as data URLs for the history replay. A missing file (a record
-   * restored without its attachment) yields no image for that slot instead of failing the history. */
-  private readImages(task: TaskMeta): { images?: string[] } {
+  /** The prompt images of a task as data URLs (with their names) for the history replay. A missing
+   * file (a record restored without its attachment) is skipped whole, name included, instead of
+   * failing the history or shifting the names of the images after it. */
+  private readImages(task: TaskMeta): { images?: string[]; imageNames?: string[] } {
     const images: string[] = [];
+    const imageNames: string[] = [];
     for (const attachment of task.attachments ?? []) {
       if (!ATTACHMENT_FILE.test(attachment.file)) continue;
       const file = join(this.dir(task.id), attachment.file);
-      if (existsSync(file)) images.push(`data:${attachment.mimeType};base64,${readFileSync(file).toString("base64")}`);
+      if (!existsSync(file)) continue;
+      images.push(`data:${attachment.mimeType};base64,${readFileSync(file).toString("base64")}`);
+      // The name travels with its image, so a skipped attachment never shifts the names.
+      imageNames.push(attachment.name);
     }
-    return images.length ? { images } : {};
+    return images.length ? { images, imageNames } : {};
   }
 
   /** Conversation grouping key: tasks of one session file form one conversation, others stand alone. */

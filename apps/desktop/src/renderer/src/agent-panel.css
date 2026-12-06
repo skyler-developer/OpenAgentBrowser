@@ -253,6 +253,9 @@
 .composer-chip:hover { border-color: var(--agent-control-line); }
 .composer-chip .panel-icon { width: 12px; height: 12px; color: var(--muted); }
 .composer-chip-label { max-width: 160px; overflow: hidden; text-overflow: ellipsis; }
+/* A sent message shows the picture itself in place of the paperclip (Tabbit's echo of pasted images). */
+.composer-chip-sent { padding: 2px 9px 2px 3px; }
+.composer-chip-thumb { display: block; width: 20px; height: 20px; border-radius: 5px; object-fit: cover; }
 /* The remove control only appears while the chip is pointed at or focused; it keeps a 24px hit area. */
 .composer-chip-remove { position: absolute; top: -8px; right: -8px; display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border-radius: 50%; background: var(--agent-surface); color: var(--fg); opacity: 0; pointer-events: none; box-shadow: 0 0 0 1px var(--agent-line); cursor: pointer; }
 .composer-chip-remove .panel-icon { width: 12px; height: 12px; color: var(--fg); }
@@ -261,11 +264,15 @@
 /* Preview is portalled to the body (the editor scrolls) and floats above the chip. */
 .composer-chip-preview { position: fixed; z-index: 1000; display: grid; place-items: center; width: 256px; height: 256px; padding: 4px; border: 1px solid var(--agent-line); border-radius: 12px; background: var(--agent-surface); box-shadow: 0 8px 24px rgb(0 0 0 / 18%); pointer-events: none; }
 .composer-chip-preview img { display: block; max-width: 100%; max-height: 100%; border-radius: 8px; object-fit: contain; }
+/* A sent image's preview is the picture at its own size: no frame, it floats over the transcript. */
+.composer-chip-preview-natural { padding: 0; border: 0; background: none; box-shadow: none; }
+.composer-chip-preview-natural img { width: 100%; height: 100%; border-radius: 6px; object-fit: contain; }
 .agent-search input::placeholder { color: var(--muted); opacity: 1; }
-/* User bubbles show their images above the text; a bubble may shrink, so images never exceed its width. */
-.entry-images { display: flex; flex-wrap: wrap; gap: 6px; max-width: 100%; }
-.entry-images + .md { margin-top: 8px; }
-.entry-images img { display: block; max-width: 100%; max-height: 220px; border-radius: 10px; object-fit: contain; }
+/* A user bubble holds its image chips and its words in one wrapping row: a chip sits where the image
+ * was pasted, and the words take the remaining width (or wrap under the chips when narrow). */
+.entry-user-flow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; max-width: 100%; }
+.entry-user-text { flex: 1 1 0; min-width: 0; }
+.agent-panel.new-tab .entry-user-text { flex-basis: 160px; }
 .agent-bar { display: flex; align-items: center; gap: 6px; min-width: 0; min-height: 34px; }
 .send, .stop { flex: none; display: grid; place-items: center; width: 34px; height: 34px; padding: 0; border-radius: 50%; color: var(--agent-on-accent); background: var(--agent-accent); }
 .send:disabled { background: var(--agent-inset); color: var(--muted); cursor: default; }

@@ -1,13 +1,14 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import type { AgentMode, AgentState, ConversationDetail, ModelSelectionUpdate, PromptImage, TabSummary } from "../../shared/ipc";
 import { copyText, Markdown } from "./Markdown";
-import { Composer, type ComposerHandle, type ComposerImage, type ComposerKeyContext, type ComposerValue } from "./Composer";
+import { Composer, segmentsMarkup, type ComposerHandle, type ComposerImage, type ComposerKeyContext, type ComposerValue } from "./Composer";
 import { conversations } from "./conversations";
 import { formatTokens, IMAGE_ONLY_TEXT, MODE_LABEL, OUTCOME_LABEL, toolDetail, type Entry } from "./agent-entries";
 import { modelAcceptsImages, resolveModelName, useModelCatalog } from "./ModelCatalogClient";
 import { ModelSwitcher, type ModelSelectionView } from "./ModelSwitcher";
 import { PanelIcon } from "./PanelIcon";
 import { ProjectPicker } from "./ProjectPicker";
+import { UserImages } from "./UserImages";
 import productLogo from "./assets/product-logo.png";
 
 const SEARCH_MODIFIER = navigator.platform.startsWith("Mac") ? "Meta" : "Control";
@@ -491,10 +492,11 @@ export const AgentPanel = forwardRef<
     // being loaded from the task list); anything else starts a new conversation.
     const { sessionFile, continued, project } = active;
     const sent = attachments;
-    const images: PromptImage[] = sent.map((image) => ({ name: image.name, mimeType: image.mimeType, data: image.dataUrl.slice(image.dataUrl.indexOf(",") + 1) }));
-    const conversationId = conversations.beginPrompt(text, sent.map((image) => image.dataUrl));
-    // The draft goes back as it was — chips in their places — if the prompt is refused.
     const snapshot = composerRef.current?.snapshot() ?? [];
+    const markup = segmentsMarkup(snapshot);
+    const images: PromptImage[] = sent.map((image) => ({ name: image.name, mimeType: image.mimeType, data: image.dataUrl.slice(image.dataUrl.indexOf(",") + 1) }));
+    const conversationId = conversations.beginPrompt(text, sent.map((image) => ({ src: image.dataUrl, name: image.name })), markup);
+    // The draft goes back as it was — chips in their places — if the prompt is refused.
     inputRef.current = "";
     setInput("");
     setAttachments([]);
@@ -506,7 +508,7 @@ export const AgentPanel = forwardRef<
     void window.oab.agent.prompt(text, {
       ...(sessionFile ? { conversation: sessionFile, ...(continued ? { continued: true } : {}) } : {}),
       projectId: project?.id ?? null,
-      ...(images.length ? { images } : {}),
+      ...(images.length ? { images, markup } : {}),
     })
       .then((taskId) => conversations.attach(conversationId, taskId))
       .catch((error) => {
@@ -674,12 +676,15 @@ export const AgentPanel = forwardRef<
       case "agent":
         return (
           <div key={entry.key} className={`entry ${entry.kind} ${entry.error ? "error" : ""} ${entry.streaming ? "streaming" : ""}`} aria-busy={entry.streaming || undefined}>
-            {entry.kind === "user" && entry.images?.length ? (
-              <div className="entry-images">
-                {entry.images.map((src, index) => <img key={index} src={src} alt={`图片 ${index + 1}`} />)}
-              </div>
-            ) : null}
-            {entry.kind === "user" && entry.text === IMAGE_ONLY_TEXT && entry.images?.length ? null : <Markdown text={entry.text} />}
+            {entry.kind === "user" && entry.images?.length
+              ? <UserImages
+                  // A record from before the layout was kept has no markup; its image-only placeholder is not text.
+                  text={entry.markup || entry.text !== IMAGE_ONLY_TEXT ? entry.text : ""}
+                  markup={entry.markup}
+                  names={entry.imageNames ?? []}
+                  images={entry.images}
+                />
+              : <Markdown text={entry.text} />}
             {entry.kind === "agent" && !entry.error ? (
               <div className="message-footer">
                 <button className="message-action" title={copiedKey === entry.key ? "已复制" : "复制回答"} aria-label={copiedKey === entry.key ? "已复制" : "复制回答"} onClick={() => void copyAnswer(entry)}>

@@ -5,7 +5,6 @@
 // The typed text and the images are read from the editor state and reported through `onChange`, so
 // the panel never keeps a second copy of the draft.
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type ReactElement, type ReactNode, type Ref } from "react";
-import { createPortal } from "react-dom";
 import {
   $getRoot, $getSelection, $isElementNode, $isLineBreakNode, $isRangeSelection, $isTextNode,
   BLUR_COMMAND, COMMAND_PRIORITY_HIGH, DecoratorNode, FOCUS_COMMAND, KEY_DOWN_COMMAND, KEY_ENTER_COMMAND,
@@ -17,7 +16,7 @@ import { PlainTextPlugin } from "@lexical/react/LexicalPlainTextPlugin";
 import { HistoryPlugin } from "@lexical/react/LexicalHistoryPlugin";
 import { ContentEditable } from "@lexical/react/LexicalContentEditable";
 import { useLexicalComposerContext } from "@lexical/react/LexicalComposerContext";
-import { PanelIcon } from "./PanelIcon";
+import { ImageChip } from "./ImageChip";
 
 /** Most images one prompt may carry; the main process refuses more, so extra ones are not added. */
 const MAX_PASTE_IMAGES = 9;
@@ -139,7 +138,7 @@ class ImageChipNode extends DecoratorNode<ReactElement> {
   }
 
   override decorate(): ReactElement {
-    return <ImageChip node={this} />;
+    return <DraftChip node={this} />;
   }
 
   override exportJSON(): SerializedImageChipNode {
@@ -155,38 +154,10 @@ function $createImageChipNode(image: ComposerImage): ImageChipNode {
   return new ImageChipNode(image);
 }
 
-const PREVIEW_SIZE = 256;
-
-/** The chip's visible face plus a hover preview. The preview is portalled to the body: the editor
- * scrolls, and a popup inside it would be clipped. */
-function ImageChip({ node }: { node: ImageChipNode }) {
+/** Decorates an image chip in the draft: paperclip, file name, Remove control and a hover preview. */
+function DraftChip({ node }: { node: ImageChipNode }) {
   const [editor] = useLexicalComposerContext();
   const image = node.__image;
-  const label = `@${image.name}`;
-  const chipRef = useRef<HTMLSpanElement>(null);
-  const [preview, setPreview] = useState<{ top: number; left: number } | null>(null);
-
-  useEffect(() => {
-    if (!preview) return;
-    // The chip moves with typing and scrolling; keep the popup above it while it is shown.
-    const place = () => {
-      const rect = chipRef.current?.getBoundingClientRect();
-      if (!rect) return;
-      const left = Math.min(Math.max(8, rect.left + rect.width / 2 - PREVIEW_SIZE / 2), window.innerWidth - PREVIEW_SIZE - 8);
-      const top = rect.top >= PREVIEW_SIZE + 16 ? rect.top - PREVIEW_SIZE - 8 : rect.bottom + 8;
-      // Keep the same state object when the position did not change, so this effect does not
-      // schedule itself again.
-      setPreview((current) => (current?.top === top && current.left === left ? current : { top, left }));
-    };
-    place();
-    window.addEventListener("resize", place);
-    window.addEventListener("scroll", place, true);
-    return () => {
-      window.removeEventListener("resize", place);
-      window.removeEventListener("scroll", place, true);
-    };
-  }, [preview]);
-
   const remove = () => {
     editor.update(() => {
       node.selectPrevious();
@@ -194,42 +165,13 @@ function ImageChip({ node }: { node: ImageChipNode }) {
     });
     editor.focus();
   };
+  return <ImageChip name={image.name} src={image.dataUrl} preview="square" thumbnail={false} onRemove={remove} />;
+}
 
-  return (
-    <span
-      ref={chipRef}
-      className="composer-chip"
-      title={label}
-      // Over/out with a relatedTarget check is the reliable enter/leave pair for a chip whose
-      // remove button and preview are separate hover targets.
-      onMouseOver={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setPreview({ top: 0, left: 0 });
-      }}
-      onMouseOut={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setPreview(null);
-      }}
-    >
-      <PanelIcon name="attach" />
-      <span className="composer-chip-label" role="img" aria-label={label}>{image.name}</span>
-      <button
-        type="button"
-        className="composer-chip-remove"
-        aria-label={`Remove ${label}`}
-        title={`Remove ${label}`}
-        // Keep the caret in the editor: the button is only a pointer for the removal.
-        onMouseDown={(event) => event.preventDefault()}
-        onClick={remove}
-      >
-        <PanelIcon name="close" />
-      </button>
-      {preview && createPortal(
-        <div className="composer-chip-preview" style={{ top: preview.top, left: preview.left }} aria-hidden="true">
-          <img src={image.dataUrl} alt="" />
-        </div>,
-        document.body,
-      )}
-    </span>
-  );
+/** The text form of the draft: typed text, new lines, and each pasted image as `@name` where it sits.
+ * The shell keeps it with the task so a replay can put the chips back among the words. */
+export function segmentsMarkup(segments: ComposerSegment[]): string {
+  return segments.map((segment) => (segment.type === "text" ? segment.text : segment.type === "linebreak" ? "\n" : `@${segment.image.name}`)).join("");
 }
 
 // ---------------------------------------------------------------- reading and writing content

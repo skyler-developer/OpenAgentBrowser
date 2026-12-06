@@ -291,8 +291,9 @@ export interface AgentApi {
   /** Sends a prompt and resolves to its task id. Without `conversation` a new conversation starts;
    * `continued` appends the continuation note for a conversation loaded from history (ADR 0013).
    * `projectId` is resolved to a canonical cwd by main; null keeps the unassociated fallback.
-   * `images` are the pasted images of this prompt, validated by main before they reach the agent. */
-  prompt(text: string, options?: { conversation?: string; continued?: boolean; projectId?: string | null; images?: PromptImage[] }): Promise<string>;
+   * `images` are the pasted images of this prompt, validated by main before they reach the agent.
+   * `markup` is the draft's text form with each image as `@name` where it sat, kept for the replay. */
+  prompt(text: string, options?: { conversation?: string; continued?: boolean; projectId?: string | null; images?: PromptImage[]; markup?: string }): Promise<string>;
   /** Releases conversations that are not running. */
   reset(): Promise<void>;
   /** Stops the task with this id; other conversations keep running. */
@@ -330,6 +331,9 @@ export interface TaskMeta {
   /** Images the user pasted into the prompt; the bytes live beside task.json under `file`.
    * Absent on tasks recorded before image paste existed. */
   attachments?: TaskAttachment[];
+  /** The prompt as the user laid it out: the text with each attached image standing as `@name` where
+   * it was pasted. The replay puts the image chips back between the words. */
+  markup?: string;
 }
 
 /** One image attached to a task's prompt. */
@@ -343,8 +347,10 @@ export interface TaskAttachment {
 
 export interface TaskDetail extends TaskMeta {
   events: AgentEvent[];
-  /** Data URLs of the prompt's attached images, read from the task directory; in attachment order. */
+  /** Data URLs of the prompt's attached images, read from the task directory; in attachment order,
+   * skipping an attachment whose file is gone. `imageNames` names them in the same order. */
   images?: string[];
+  imageNames?: string[];
 }
 
 export interface ConversationSummary {

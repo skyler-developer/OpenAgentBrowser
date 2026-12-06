@@ -592,11 +592,31 @@ export const AgentPanel = forwardRef<
    * in flight whose turns are not all flushed to disk yet. */
   const forkable = Boolean(active.sessionFile) && !active.running;
 
-  /** Forks the conversation up to one user turn; the fork opens as a new conversation on screen. */
-  const forkFromEntry = (entry: Entry) => {
+  /** Keys of each turn's last reply message. A fork keeps whole turns, so the only fork points are
+   * right after a turn's final reply; earlier messages of a multi-message turn cannot anchor one.
+   * Error replies never anchor: their footer (the button's home) is not rendered. */
+  const forkableReplyKeys = useMemo(() => {
+    const keys = new Set<number>();
+    let lastReply: Entry | null = null;
+    for (const entry of entries) {
+      if (entry.kind === "agent" && !entry.error) lastReply = entry;
+      else if (entry.kind === "user") {
+        if (lastReply) keys.add(lastReply.key);
+        lastReply = null;
+      }
+    }
+    if (lastReply) keys.add(lastReply.key);
+    return keys;
+  }, [entries]);
+
+  /** Forks the conversation after the turn this reply closes; the fork opens as a new conversation. */
+  const forkFromReply = (reply: Entry) => {
     if (!forkable || forkLock.current) return;
     const sessionFile = active.sessionFile!;
-    const turnIndex = entries.filter((candidate) => candidate.kind === "user").findIndex((candidate) => candidate.key === entry.key) + 1;
+    const index = entries.findIndex((candidate) => candidate.key === reply.key);
+    if (index < 0) return;
+    // The reply closes the turn whose user message precedes it.
+    const turnIndex = entries.slice(0, index + 1).filter((candidate) => candidate.kind === "user").length;
     if (turnIndex < 1) return;
     forkLock.current = true;
     setActionError("");
@@ -627,18 +647,16 @@ export const AgentPanel = forwardRef<
         return (
           <div key={entry.key} className={`entry ${entry.kind} ${entry.error ? "error" : ""} ${entry.streaming ? "streaming" : ""}`} aria-busy={entry.streaming || undefined}>
             <Markdown text={entry.text} />
-            {entry.kind === "user" && forkable ? (
-              <div className="message-footer">
-                <button className="message-action" title="从此处分叉新会话（保留这轮及之前的对话，之后独立继续）" aria-label={`从消息「${entry.text.slice(0, 30)}」处分叉新会话`} onClick={() => forkFromEntry(entry)}>
-                  <PanelIcon name="fork" />
-                </button>
-              </div>
-            ) : null}
             {entry.kind === "agent" && !entry.error ? (
               <div className="message-footer">
                 <button className="message-action" title={copiedKey === entry.key ? "已复制" : "复制回答"} aria-label={copiedKey === entry.key ? "已复制" : "复制回答"} onClick={() => void copyAnswer(entry)}>
                   <PanelIcon name={copiedKey === entry.key ? "check" : "copy"} />
                 </button>
+                {forkable && forkableReplyKeys.has(entry.key) ? (
+                  <button className="message-action" title="从此回复后分叉新会话（保留这轮及之前的对话，之后独立继续）" aria-label={`从回复「${entry.text.slice(0, 30)}」后分叉新会话`} onClick={() => forkFromReply(entry)}>
+                    <PanelIcon name="fork" />
+                  </button>
+                ) : null}
                 {/* Each reply retains its own model across later turns; only legacy rows without
                     metadata use the conversation/default placeholder. */}
                 <span className="message-model" title={(entry.model ?? active.model) ? `${(entry.model ?? active.model)!.providerName} · ${(entry.model ?? active.model)!.modelId}` : undefined}>

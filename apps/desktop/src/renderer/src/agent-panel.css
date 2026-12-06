@@ -270,17 +270,21 @@
 .mode-check .panel-icon { width: 14px; height: 14px; }
 .agent-foot { flex: 1; display: flex; align-items: baseline; justify-content: flex-end; gap: 7px; min-width: 0; margin-left: auto; color: var(--muted); font-size: 11px; line-height: 16px; font-variant-numeric: tabular-nums; }
 .agent-tokens { flex: none; white-space: nowrap; }
-/* Quick model switcher: the settings searchable select restyled as a quiet panel control. The menu
-   opens upward (forceUp) like the mode menu and shares the panel's surface tokens. */
-.model-switcher { width: auto; flex: 0 1 auto; align-self: center; min-width: 0; max-width: 100%; }
-.model-switcher .settings-select-trigger { width: auto; min-height: 24px; padding: 3px 4px; border: 0; border-radius: 7px; background: none; color: var(--muted); font-size: 11px; line-height: 16px; gap: 3px; }
-.model-switcher .settings-select-trigger:not(:disabled):hover, .model-switcher.open .settings-select-trigger { background: var(--agent-hover); color: var(--fg); }
-.model-switcher.open .settings-select-trigger { border-color: transparent; }
-.model-switcher .settings-select-caret { width: 14px; height: 14px; }
-.model-switcher .settings-select-caret svg { width: 10px; height: 10px; }
-.model-switcher .settings-select-menu { width: min(340px, calc(100cqw - 28px)); max-width: min(340px, calc(100cqw - 28px)); border-color: var(--agent-line); border-radius: 15px; background: var(--agent-surface); box-shadow: var(--shadow-pop); }
-.model-switcher .settings-select-search { border-color: var(--agent-control-line); background: var(--agent-inset); }
-.agent-panel.new-tab .model-switcher .settings-select-trigger { font-size: 12px; }
+/* Quick project/model switchers: settings searchable selects restyled as quiet panel controls. Menus
+open upward (forceUp) like the mode menu and share the panel's surface tokens. */
+.model-switcher, .project-switcher { width: auto; flex: 0 1 auto; align-self: center; min-width: 0; max-width: 100%; }
+.project-switcher { max-width: 150px; }
+.model-switcher .settings-select-trigger, .project-switcher .settings-select-trigger { width: auto; min-height: 24px; padding: 3px 4px; border: 0; border-radius: 7px; background: none; color: var(--muted); font-size: 11px; line-height: 16px; gap: 3px; }
+.model-switcher .settings-select-trigger:not(:disabled):hover, .model-switcher.open .settings-select-trigger, .project-switcher .settings-select-trigger:not(:disabled):hover, .project-switcher.open .settings-select-trigger { background: var(--agent-hover); color: var(--fg); }
+.model-switcher.open .settings-select-trigger, .project-switcher.open .settings-select-trigger { border-color: transparent; }
+.model-switcher .settings-select-caret, .project-switcher .settings-select-caret { width: 14px; height: 14px; }
+.model-switcher .settings-select-caret svg, .project-switcher .settings-select-caret svg { width: 10px; height: 10px; }
+.model-switcher .settings-select-menu, .project-switcher .settings-select-menu { width: min(340px, calc(100cqw - 28px)); max-width: min(340px, calc(100cqw - 28px)); border-color: var(--agent-line); border-radius: 15px; background: var(--agent-surface); box-shadow: var(--shadow-pop); }
+.project-switcher .settings-select-menu { right: auto; left: 0; width: min(340px, calc(100cqw - 96px)); max-width: min(340px, calc(100cqw - 96px)); }
+.agent-panel.new-tab .project-switcher .settings-select-menu { width: min(340px, calc(100cqw - 28px)); max-width: min(340px, calc(100cqw - 28px)); }
+.model-switcher .settings-select-search, .project-switcher .settings-select-search { border-color: var(--agent-control-line); background: var(--agent-inset); }
+.project-switcher .settings-select-option-copy small { overflow-wrap: anywhere; }
+.agent-panel.new-tab .model-switcher .settings-select-trigger, .agent-panel.new-tab .project-switcher .settings-select-trigger { font-size: 12px; }
 .jump-bottom { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); display: grid; place-items: center; width: 36px; height: 36px; padding: 0; border: 1px solid var(--agent-line); border-radius: 50%; background: var(--agent-surface); color: var(--fg); box-shadow: var(--shadow-pop); z-index: 2; }
 .agent-empty { display: flex; flex-direction: column; gap: 12px; margin-top: auto; padding: 20px 0 10px; }
 .agent-empty p { margin: 0; color: var(--muted); font-size: 13px; line-height: 21px; }
@@ -328,6 +332,7 @@
 .history-dot.cancelled { background: var(--muted); }
 .history-dot.unfinished { background: var(--warning); }
 .history-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; line-height: 20px; }
+.history-project { flex: 0 1 auto; max-width: 88px; overflow: hidden; color: var(--muted); font-size: 11px; line-height: 16px; text-overflow: ellipsis; white-space: nowrap; }
 .history-time { flex: none; color: var(--muted); font-size: 11px; line-height: 16px; font-variant-numeric: tabular-nums; }
 
 .agent-panel button, .history button { transition: background-color var(--motion-fast) ease-out, color var(--motion-fast) ease-out, border-color var(--motion-fast) ease-out; }
@@ -366,6 +371,15 @@
 @keyframes panel-pop { from { opacity: 0; } to { opacity: 1; } }
 @keyframes mode-menu-enter { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 @keyframes mode-menu-exit { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateY(4px); } }
+@container panel (max-width: 340px) {
+  /* Keep every control usable in the 280px sidebar: project stays beside mode/send, while model and
+     token metadata take a full second row instead of overflowing or shrinking to unreadable text. */
+  .agent-panel:not(.new-tab) .agent-bar { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 4px 6px; }
+  .agent-panel:not(.new-tab) .project-switcher { grid-column: 2; grid-row: 1; width: 100%; max-width: 100%; }
+  .agent-panel:not(.new-tab) .project-switcher .settings-select-trigger { max-width: 100%; }
+  .agent-panel:not(.new-tab) .agent-foot { grid-column: 1 / -1; grid-row: 2; justify-content: flex-start; margin-left: 0; }
+  .agent-panel:not(.new-tab) .send, .agent-panel:not(.new-tab) .stop { grid-column: 3; grid-row: 1; }
+}
 @container panel (min-width: 440px) {
   .agent-panel, .history { --panel-gutter: 16px; }
   .entry.user { max-width: 84%; }

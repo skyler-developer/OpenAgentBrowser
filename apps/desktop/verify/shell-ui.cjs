@@ -1,12 +1,12 @@
 // Verify the built desktop shell in Electron with a disposable profile and local pages.
 const assert = require("node:assert/strict");
 const { execFile } = require("node:child_process");
-const { copyFile, mkdtemp, mkdir, readFile, rm, writeFile } = require("node:fs/promises");
+const { copyFile, mkdtemp, mkdir, readFile, realpath, rm, writeFile } = require("node:fs/promises");
 const { readFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { promisify } = require("node:util");
-const { app, BrowserWindow, clipboard, ipcMain, Menu, nativeTheme, screen, session } = require("electron");
+const { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, screen, session } = require("electron");
 
 async function until(label, predicate) {
   const end = Date.now() + 5000;
@@ -71,6 +71,7 @@ async function main() {
     await verifyThemePreference(js, settingsFile);
     await verifySettingsExperience(window, js, settingsFile);
     await verifyModelSwitcher(window, js, settingsFile);
+    await verifyProjectSelection(window, js, profile);
     await verifyShellUi(window, js);
     await verifyThemeRestart(settingsFile);
     await verifyNewTabWindow(window, js);
@@ -443,6 +444,109 @@ async function verifyModelSwitcher(window, js, settingsFile) {
   await js(() => window.oab.tabs.create());
   await until("a fresh blank tab is active", () => js(() => Boolean(document.querySelector(".agent-panel.new-tab.empty textarea[aria-label='输入任务']"))));
   console.log("PASS: model switcher opens upward with search, keyboard, failure recovery and the settings entry; tasks show their actual model and parallel conversations never cross");
+}
+
+// Project selection through the real main/preload IPC and renderer: native cancel is a no-op, a
+// chosen directory is canonicalized and persisted, the prompt carries only its id, and switching a
+// running conversation opens a new draft while the old task stays alive. No real agent is contacted.
+async function verifyProjectSelection(window, js, profile) {
+  const projectDir = join(profile, "selected-project");
+  const projectsFile = join(profile, "projects.json");
+  const trigger = ".agent-panel.new-tab .project-switcher .settings-select-trigger";
+  const click = (selector) => js((selector) => document.querySelector(selector)?.click(), selector);
+  const key = (key) => js((key) => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })), key);
+  const settle = async () => {
+    await js(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await until("project picker visual transitions settle", () => js(() => {
+      const menu = document.querySelector(".project-switcher .settings-select-menu");
+      return Boolean(menu && getComputedStyle(menu).opacity === "1" &&
+        document.getAnimations().filter((animation) => animation instanceof CSSTransition).every((animation) => animation.playState === "finished"));
+    }));
+  };
+  const originalShowOpenDialog = dialog.showOpenDialog;
+  const originalTheme = nativeTheme.themeSource;
+  await mkdir(projectDir);
+  try {
+    await until("project picker initializes before submit", () => js((trigger) => {
+      const button = document.querySelector(trigger);
+      return Boolean(button && !button.disabled && button.textContent === "不关联项目");
+    }, trigger));
+
+    await click(trigger);
+    await until("project menu focuses its search field", () => js(() => document.activeElement?.getAttribute("aria-label") === "搜索项目或路径"));
+    await key("Escape");
+    await until("Escape returns focus to the project trigger", () => js((trigger) => document.activeElement === document.querySelector(trigger) && !document.querySelector(".project-switcher .settings-select-menu"), trigger));
+
+    let cancelCalls = 0;
+    dialog.showOpenDialog = async () => { cancelCalls += 1; return { canceled: true, filePaths: [] }; };
+    await click(trigger);
+    await js(() => [...document.querySelectorAll(".project-switcher .settings-select-menu button")].find((button) => button.textContent === "打开文件夹…")?.click());
+    await until("native project cancellation settles without a selection", () => cancelCalls === 1 && js((trigger) => !document.querySelector(trigger)?.disabled, trigger));
+    assert.equal(await js(async () => (await window.oab.projects.list()).selectedProjectId), null);
+
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [projectDir] });
+    await click(trigger);
+    await js(() => [...document.querySelectorAll(".project-switcher .settings-select-menu button")].find((button) => button.textContent === "打开文件夹…")?.click());
+    const canonical = await realpath(projectDir);
+    await until("picked project is selected and persisted", async () => {
+      const saved = await readFile(projectsFile, "utf8").then((raw) => JSON.parse(raw), () => null);
+      if (!saved) return false;
+      return saved.selectedProjectId === saved.projects[0]?.id && saved.projects[0]?.path === canonical &&
+        await js((trigger) => document.querySelector(trigger)?.textContent === "selected-project", trigger);
+    });
+
+    await click(trigger);
+    await until("recent project exposes its name and canonical path", () => js((canonical) => {
+      const menu = document.querySelector(".project-switcher .settings-select-menu");
+      return Boolean(menu && menu.textContent.includes("最近项目") && menu.textContent.includes("selected-project") && menu.textContent.includes(canonical));
+    }, canonical));
+    nativeTheme.themeSource = "light";
+    await until("project picker light screenshot", () => js(() => matchMedia("(prefers-color-scheme: light)").matches));
+    await settle();
+    await writeFile("/tmp/oab-project-picker-light.png", (await window.capturePage()).toPNG());
+    nativeTheme.themeSource = "dark";
+    await until("project picker dark screenshot", () => js(() => matchMedia("(prefers-color-scheme: dark)").matches && Boolean(document.querySelector(".project-switcher .settings-select-menu"))));
+    await settle();
+    await writeFile("/tmp/oab-project-picker-dark.png", (await window.capturePage()).toPNG());
+    nativeTheme.themeSource = originalTheme;
+    await key("Escape");
+
+    const calls = [];
+    ipcMain.removeHandler("agent:prompt");
+    ipcMain.handle("agent:prompt", (_event, text, options) => {
+      const id = calls.length + 1;
+      const taskId = `project-${id}`;
+      const sessionFile = `project-session-${id}.jsonl`;
+      calls.push({ text, options });
+      window.webContents.send("agent:event", taskId, { kind: "session", sessionFile, mode: "chat" });
+      window.webContents.send("agent:event", taskId, { kind: "message", text: "项目任务已收到" });
+      if (id > 1) window.webContents.send("agent:event", taskId, { kind: "done", id, text: "完成", sessionFile });
+      return Promise.resolve(taskId);
+    });
+    await js(() => {
+      const field = document.querySelector(".agent-panel.new-tab textarea[aria-label='输入任务']");
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(field, "读取当前项目");
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await until("project task send enables", () => js(() => !document.querySelector(".agent-panel.new-tab button.send")?.disabled));
+    await click(".agent-panel.new-tab button.send");
+    await until("project prompt reaches main with the selected id", () => calls.length === 1 && js(() => document.querySelector(".agent-log")?.textContent.includes("项目任务已收到")));
+    const saved = JSON.parse(await readFile(projectsFile, "utf8"));
+    assert.equal(calls[0].options.projectId, saved.projects[0].id);
+    assert.equal(calls[0].options.conversation, undefined);
+
+    await click(trigger);
+    await js(() => document.querySelector('.project-switcher [role="option"][data-value="__no_project__"]')?.click());
+    await until("switching a running conversation opens an unassociated empty draft", () => js((trigger) =>
+      document.querySelector(trigger)?.textContent === "不关联项目" && Boolean(document.querySelector(".agent-panel.new-tab.empty")) &&
+      document.querySelector(".background-note")?.textContent.includes("1 个会话在后台回复"), trigger));
+    window.webContents.send("agent:event", "project-1", { kind: "done", id: 1, text: "完成", sessionFile: "project-session-1.jsonl" });
+    await until("finishing the old task clears only the background indicator", () => js(() => !document.querySelector(".background-note") && Boolean(document.querySelector(".agent-panel.new-tab.empty"))));
+  } finally {
+    dialog.showOpenDialog = originalShowOpenDialog;
+    nativeTheme.themeSource = originalTheme;
+  }
+  console.log("PASS: project picker cancel/persist/search/focus, id-only prompt binding and non-destructive project switching");
 }
 
 async function verifyNewTabWindow(window, js) {

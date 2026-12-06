@@ -25,13 +25,15 @@ apps/desktop/            Electron shell
     agent.ts             AgentProcess: forks the agent utility process and relays MessagePort events
     settings.ts          settings.json / secrets.json (safeStorage) and the dev .env loader
     task-store.ts        task records (task.json + task.jsonl, newest 500)
+    project-store.ts     canonical local projects, recent order and default selection (projects.json, newest 24)
     network-log.ts       per-tab API log (ADR 0008): CDP Network session per page view -> index.jsonl + <seq>.json / .jsonl
   src/preload/           Sandboxed preload exposing window.oab.{tabs,omnibox,agent,history,browserHistory,
-                         bookmarks,downloads,permissions,settings,shell,plugins,chromeExtensions};
+                         bookmarks,downloads,permissions,settings,projects,shell,plugins,chromeExtensions};
                          extension-compat.ts aligns browser.* with the enhanced chrome.* APIs
   src/renderer/src/      React shell and UI composition
     main.tsx, App.tsx     app assembly, window snapshot, slot geometry and capability injection
     AgentPanel.tsx       conversation, task events, mode menu and composer; Markdown.tsx renders safe Markdown
+    ProjectPicker.tsx    recent-project/native-folder menu; ConversationStore fixes the project per conversation
     agent-panel.css      Tabbit-aligned panel tokens and layouts; loaded after app.css
     product-plugin-host/ bundled provider selection, slot mounting and desktop-to-SDK capability adapter
     product-plugins/     static registration list; imports plugin packages and their CSS by package name
@@ -49,6 +51,7 @@ packages/agent-core/     Agent core on the pi SDK. No Electron, no Playwright.
   src/model-catalog.ts   Offline pi provider/chat-model catalog and single-key eligibility rules
   src/model-discovery.ts Explicit OpenAI/Anthropic custom-endpoint model discovery
   src/worker.ts          Utility-process entry: owns the BrowserAdapter and the pi session
+  src/working-directory.ts Resolves one conversation's validated project cwd or legacy mode fallback
   verify/                Phase 1 script, the phase 4 agent worker, and the capability benchmark driver (bench.mjs)
 packages/browser-adapter/ Browser access layer. The only place that imports Playwright.
   src/index.ts           BrowserAdapter: connect over CDP, tab registry, tab -> Page by target id
@@ -120,7 +123,11 @@ history and the background indicator all work per conversation. Conversations be
 stays in its default state instead of showing another tab's conversation. The mode menu supports
 arrow/Home/End keys, Escape focus
 restoration and outside-click dismissal. 新对话 stays available in every header state, including the
-empty new tab. The history drawer uses the same structure: back to the conversation, an 全部/对话/本机
+empty new tab. The composer also has a project menu (ADR 0016): open a native folder or search the 24
+recent projects, with a no-project fallback. Empty drafts change in place; choosing another project in
+an existing conversation opens a new draft and leaves running work in the background. At 280px the
+project stays beside mode/send and the model/token row wraps below instead of overflowing. The history
+drawer uses the same structure: back to the conversation, an 全部/对话/本机
 scope filter, title search, and date-grouped rows (今天/昨天/近 7 天/更早) carrying a status dot and a
 relative time instead of cards. On the new-tab surface the drawer is a left column behind one header
 toggle (the composer stays usable beside it); its edge drags between 240 and 480px (capped at 45% of
@@ -216,7 +223,8 @@ Complex pages: virtualised lists render only rows near the viewport, so the agen
 
 - The mode is fixed when a prompt is sent (`AgentPrompt.mode`); the switch is disabled while a task runs.
 - Each mode has its own pi session (the prompt and tool set are fixed at session creation), so the modes keep separate memory.
-- The local session's `cwd` is the deliverables directory (`~/Downloads/OpenAgentBrowser`), which is also where pi's bash and file tools operate.
+- The local session's `cwd` is its selected project directory, or the deliverables directory (`~/Downloads/OpenAgentBrowser`) when no project is associated. Project paths are canonicalized by main and fixed per session file (ADR 0016).
+- The chat session likewise uses its selected project as read-only cwd; without one it uses the internal `agentDir/chat-cwd`.
 - `createTerminalActionGate` is registered only in the local session. It withholds login submissions, password fields, payment / order buttons, captcha pages and a fixed list of destructive shell commands, emits a `handoff` event, and the model tells the user what to do. Matching is by command text, URL fragments and DOM facts of the target element; no model judgement is involved. In a login form only the password field and the submit control are withheld.
 - `createSiteBlocklist` is registered in both sessions: any tool call whose `url` argument points at a host in the user's "AI 不可访问的网站" list (suffix match, subdomains included) is refused and reported as a `blocked` event.
 
@@ -224,11 +232,11 @@ Complex pages: virtualised lists render only rows near the viewport, so the agen
 
 | File kind | Tool | Written to |
 |---|---|---|
-| `.docx` | `create_docx` (title, headings, paragraphs, bullets, tables) | deliverables directory |
-| `.xlsx` | `create_xlsx` (one sheet, header row, data rows) | deliverables directory |
-| `.md`, `.html`, anything else | pi's built-in `write` | working directory = deliverables directory |
+| `.docx` | `create_docx` (title, headings, paragraphs, bullets, tables) | selected project directory, else deliverables directory |
+| `.xlsx` | `create_xlsx` (one sheet, header row, data rows) | selected project directory, else deliverables directory |
+| `.md`, `.html`, anything else | pi's built-in `write` | selected project directory, else working directory = deliverables directory |
 
-Every produced file is reported as a `file` event and shown as a card with "在 Finder 中显示"; the shell only reveals paths inside the deliverables directory.
+Every produced file is reported as a `file` event and shown as a card with "在 Finder 中显示"; the shell only reveals paths inside the deliverables directory or a registered project directory.
 
 ## Task outcome line
 
@@ -238,7 +246,7 @@ Each prompt ends with one summary line in the panel: outcome (`完成` / `已停
 
 `packages/agent-core/src/protocol.ts`. The main process forks `@oab/agent-core/worker` (resolved by path, never imported), hands it a `MessagePort`, and then:
 
-- shell -> agent: `init` (debugging port, selected provider/model/key, agent directory, the window's network log directory), `settings` (on every change; releases idle conversations and retires stale running ones after completion), `tabs`, `prompt` (mode and optional conversation file), `reset`, `cancel`, and request-ID-based `modelCatalog.list` / `modelCatalog.discover`
+- shell -> agent: `init` (debugging port, selected provider/model/key, agent directory, the window's network log directory), `settings` (on every change; releases idle conversations and retires stale running ones after completion), `tabs`, `prompt` (mode, optional conversation file and main-validated `projectPath`), `reset`, `cancel`, and request-ID-based `modelCatalog.list` / `modelCatalog.discover`
 - agent -> shell: `ready`, `tabs.request`, catalog/discovery responses, `event` (`model` (the prompt's provider/model snapshot), `tool`, assistant `message`, `usage`, `handoff`, `blocked`, `file`, `session`, `done`, `cancelled`, `error`). Tool events include the raw name, arguments and a scrubbed result summary; the model event is task metadata, not a chat message.
 
 Stop is two-step: `cancel` asks the session to abort; if it has not finished within 2 s the shell kills the process — a last resort for a stuck worker that also ends every other conversation running in it (ADR 0013's parallel sessions die with it, each recorded as failed). The next prompt starts a fresh one. Verified with the process frozen: the panel reports `失败 · agent process stopped` about 4 s after Stop and the next prompt works.
@@ -252,9 +260,10 @@ Everything lives under Electron's `userData` (`~/Library/Application Support/@oa
 | Path | What | Cleared by |
 |---|---|---|
 | `settings.json` | selected provider/model, model memory per provider, custom providers, default mode, deliverables directory, blocked sites | — |
+| `projects.json` | stable project ids, canonical paths, names, recent order and default for new conversations (max 24; retained task history re-registers an evicted project on resume) | 选择「不关联项目」只清默认，不删除最近记录 |
 | `secrets.json` | API keys by provider id, encrypted with Electron `safeStorage` (OS keychain); saved keys never return to the renderer | 保存新 Key / 清除 Key / 删除自定义供应商 |
 | `Partitions/oab-main` | the persistent browser profile (logins, storage, cache); temporary windows use in-memory `oab-temp-*` partitions | 设置 → 清除浏览数据 |
-| `tasks/<id>/task.json` + `task.jsonl` | one record per task: the prompt, mode, outcome, conversation file, and every agent event as a JSON line; newest 500 kept | — |
+| `tasks/<id>/task.json` + `task.jsonl` | one record per task: the prompt, mode, outcome, model/project snapshots, conversation file, and every agent event as a JSON line; newest 500 kept | — |
 | `agent/sessions/<mode>/*.jsonl` | pi conversation files, one per conversation | 「新对话」 switches to an empty conversation; files stay |
 | `history.json` | browser history (title, URL, visited time; newest 500, 30 s de-duplication) | 历史页「清空」 |
 | `bookmarks.json` | flat bookmarks (no folders by design) | 取消收藏 |
@@ -263,7 +272,7 @@ Everything lives under Electron's `userData` (`~/Library/Application Support/@oa
 | `network/<window>/<tabId>/` | per-tab network log (below) | tab close; wiped on every launch |
 
 - The settings page is a renderer view (`SettingsPage`, left section nav) that covers the page area; the shell hides the `WebContentsView`s meanwhile (`shell.setPageHidden`). `ModelSettings` searches pi's offline single-key provider/catalog DTO and manages a separate key per provider; `CustomProviderDialog` manages multiple OpenAI Completions / Anthropic Messages endpoints and manual or discovered model lists. The composer's `ModelSwitcher` lists only configured models and changes the default for later prompts, never a running prompt.
-- History drawer: list → detail → 「继续对话」, which sends the next prompt with the conversation file; the agent is told that page state may have changed and should call `list_tabs` first. Task turns and individual answers retain their actual provider/model metadata.
+- History drawer: list → detail → 「继续对话」, which sends the next prompt with the conversation file and its recorded project; the agent is told that page state may have changed and should call `list_tabs` first. Task turns and individual answers retain their actual provider/model metadata.
 - If `safeStorage` is unavailable the key is not stored and the page says so; `DEEPSEEK_API_KEY` from the environment (or the repo's `.env` in development) is the DeepSeek-only fallback. Custom keyless local endpoints use pi's placeholder-credential convention; built-in providers still require their key.
 - The app takes Electron's single-instance lock: a second launch on the same profile quits immediately (two instances would fight over the profile's databases).
 - New tabs open the in-shell Agent surface (`about:blank`, page view hidden): an empty conversation
@@ -273,7 +282,7 @@ Everything lives under Electron's `userData` (`~/Library/Application Support/@oa
   tabs switches the panel to each tab's own conversation (ADR 0014). The address bar
   resolves input through `address.ts` — explicit schemes and host-like input navigate, everything
   else searches the configured engine (Google by default, DuckDuckGo or Bing selectable).
-- Deliverables go to the configured directory (default `~/Downloads/OpenAgentBrowser/`), which is also the local-mode working directory.
+- Deliverables go to the conversation's project directory when one is selected; otherwise they use the configured directory (default `~/Downloads/OpenAgentBrowser/`), which remains the no-project local-mode working directory.
 
 ## Network log (ADR 0008)
 

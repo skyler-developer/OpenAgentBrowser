@@ -6,7 +6,7 @@
 import { MessageChannelMain, utilityProcess, type MessagePortMain, type UtilityProcess } from "electron";
 import { createRequire } from "node:module";
 import type { AgentEvent, AgentMode, AgentSettings, AgentToHost, DiscoverModelsRequest, DiscoverModelsResult, ModelCatalogProvider } from "@oab/agent-core";
-import type { AgentState } from "../shared/ipc";
+import type { AgentState, ProjectRef } from "../shared/ipc";
 import type { TabManager } from "./tabs";
 import type { TaskStore } from "./task-store";
 
@@ -81,7 +81,8 @@ export class AgentProcess {
   }
 
   /** Runs one prompt and resolves to its task record id, which the renderer routes events by. */
-  async prompt(text: string, options: { conversation?: string; continued?: boolean } = {}): Promise<string> {
+  async prompt(text: string, options: { conversation?: string; continued?: boolean; project?: ProjectRef | null } = {}): Promise<string> {
+    const { project = null, ...resume } = options;
     await this.start();
     if (!this.port) throw new Error("agent process unavailable");
     this.pushTabs();
@@ -94,7 +95,12 @@ export class AgentProcess {
       modelId: settings.provider.model,
       modelName: this.modelName(settings),
     };
-    const task = this.options.tasks.begin({ text, mode: this.mode, ...model });
+    const task = this.options.tasks.begin({
+      text,
+      mode: this.mode,
+      ...model,
+      ...(project ? { projectId: project.id, projectName: project.name, projectPath: project.path } : {}),
+    });
     // Announce the resolved model with the task established but before the prompt reaches the
     // worker, so the panel and the task log can say which model is actually answering.
     const modelEvent: AgentEvent = { kind: "model", ...model };
@@ -104,7 +110,7 @@ export class AgentProcess {
     this.tasksByPrompt.set(promptId, task.id);
     this.promptsByTask.set(task.id, promptId);
     this.setState("running");
-    this.port.postMessage({ type: "prompt", id: promptId, text, mode: this.mode, ...options });
+    this.port.postMessage({ type: "prompt", id: promptId, text, mode: this.mode, ...resume, ...(project ? { projectPath: project.path } : {}) });
     return task.id;
   }
 

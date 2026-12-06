@@ -5,6 +5,7 @@ import { conversations } from "./conversations";
 import { formatTokens, MODE_LABEL, OUTCOME_LABEL, toolDetail, type Entry } from "./agent-entries";
 import { resolveModelName, useModelCatalog } from "./ModelCatalogClient";
 import { ModelSwitcher, type ModelSelectionView } from "./ModelSwitcher";
+import { ProjectPicker } from "./ProjectPicker";
 import productLogo from "./assets/product-logo.png";
 
 const SEARCH_MODIFIER = navigator.platform.startsWith("Mac") ? "Meta" : "Control";
@@ -97,6 +98,7 @@ export const AgentPanel = forwardRef<
   const mounted = useRef(false);
   const [mode, setModeState] = useState<AgentMode>("chat");
   const [modeReady, setModeReady] = useState(false);
+  const [projectPending, setProjectPending] = useState(false);
   const [input, setInput] = useState("");
   const [composerActionsDismissed, setComposerActionsDismissed] = useState(false);
   const [composerComposing, setComposerComposing] = useState(false);
@@ -330,14 +332,14 @@ export const AgentPanel = forwardRef<
 
   // "Running" is per conversation: another one may keep working in the background.
   const running = active.running;
-  const busy = actionPending !== null || state === null || !modeReady;
+  const busy = actionPending !== null || state === null || !modeReady || !active.projectReady || projectPending;
   const draft = input.trim();
   const showComposerActions = variant === "newTab" && Boolean(draft) && !composerActionsDismissed;
   const tabId = activeTab?.id;
   const suggests = showComposerActions && !inert && !composerComposing && actionPending === null;
   const suggestions = !composerComposing && completions?.tabId === tabId && completions?.draft === draft ? completions.rows : [];
-  const statusText = stopPending ? "正在停止 · 等待确认" : actionPending === "submit" ? "正在提交" : actionPending === "reset" ? "正在新建对话" : actionPending === "mode" ? "正在切换模式" : actionPending === "search" ? "正在打开搜索结果" : running ? (status || "任务执行中") : state === null || !modeReady ? (actionError ? "状态读取失败" : "正在读取状态与模式") : status;
-  const showStatus = stopPending || actionPending !== null || running || state === null || !modeReady;
+  const statusText = stopPending ? "正在停止 · 等待确认" : actionPending === "submit" ? "正在提交" : actionPending === "reset" ? "正在新建对话" : actionPending === "mode" ? "正在切换模式" : actionPending === "search" ? "正在打开搜索结果" : projectPending ? "正在切换项目" : !active.projectReady ? "正在读取项目" : running ? (status || "任务执行中") : state === null || !modeReady ? (actionError ? "状态读取失败" : "正在读取状态与模式") : status;
+  const showStatus = stopPending || actionPending !== null || running || state === null || !modeReady || !active.projectReady || projectPending;
   const needle = query.trim().toLowerCase();
   const visible = useMemo(() => (needle ? entries.filter((entry) => entry.text.toLowerCase().includes(needle)) : entries), [entries, needle]);
 
@@ -466,20 +468,24 @@ export const AgentPanel = forwardRef<
     setSearchOpen(false);
     // A conversation with a file continues it (with the history note only on its first prompt after
     // being loaded from the task list); anything else starts a new conversation.
-    const { sessionFile, continued } = active;
+    const { sessionFile, continued, project } = active;
     const conversationId = conversations.beginPrompt(text);
     setInput("");
     atBottomRef.current = true;
     setAtBottom(true);
     // The history drawer covers the panel; it must not hide the running task or its Stop button.
     onPromptSent();
-    void window.oab.agent.prompt(text, sessionFile ? { conversation: sessionFile, ...(continued ? { continued: true } : {}) } : {})
+    void window.oab.agent.prompt(text, {
+      ...(sessionFile ? { conversation: sessionFile, ...(continued ? { continued: true } : {}) } : {}),
+      projectId: project?.id ?? null,
+    })
       .then((taskId) => conversations.attach(conversationId, taskId))
-      .catch(() => {
+      .catch((error) => {
         conversations.failPrompt(conversationId);
         if (!mounted.current || conversations.activeId() !== conversationId) return;
         setInput((draft) => draft ? `${text}\n\n${draft}` : text);
-        setActionError("任务提交失败，输入已保留，请重试。");
+        const projectFailed = project && error instanceof Error && error.message.includes("项目");
+        setActionError(projectFailed ? "项目目录不可用，输入已保留。请重新选择项目或不关联项目后再发送。" : "任务提交失败，输入已保留，请重试。");
       })
       .finally(() => {
         actionLock.current = false;
@@ -864,6 +870,16 @@ export const AgentPanel = forwardRef<
                 </div>
               ) : null}
             </div>
+            <ProjectPicker
+              project={active.project}
+              disabled={busy}
+              onError={setActionError}
+              onPendingChange={setProjectPending}
+              onSelected={() => {
+                resetViewState("");
+                setFocusSeq((seq) => seq + 1);
+              }}
+            />
             <div className="agent-foot">
               <ModelSwitcher id="agent-model-switcher" view={modelView} onOpenSettings={onOpenSettings} onSave={onModelSave} onError={setActionError} />
               {usage.input + usage.output > 0 ? (

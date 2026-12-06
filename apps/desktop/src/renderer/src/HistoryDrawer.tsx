@@ -360,14 +360,15 @@ export function HistoryDrawer({ variant, closing, width, onResize, live, onSwitc
                 <button
                   key={conversation.id}
                   className={`history-item ${openingId === conversation.id ? "opening" : ""}`}
-                  title={`${conversation.title}${model ? `\n${model}` : ""}\n${outcome} · ${conversation.turnCount} 轮 · ${new Date(conversation.updatedAt).toLocaleString()}`}
-                  aria-label={`${conversation.title}${model ? `，${model}` : ""}，${outcome}，${conversation.turnCount} 轮，${time}`}
+                  title={`${conversation.title}${conversation.projectName ? `\n项目：${conversation.projectName} · ${conversation.projectPath ?? ""}` : ""}${model ? `\n${model}` : ""}\n${outcome} · ${conversation.turnCount} 轮 · ${new Date(conversation.updatedAt).toLocaleString()}`}
+                  aria-label={`${conversation.title}${conversation.projectName ? `，项目 ${conversation.projectName}` : ""}${model ? `，${model}` : ""}，${outcome}，${conversation.turnCount} 轮，${time}`}
                   aria-disabled={loading || openingId !== null}
                   aria-busy={openingId === conversation.id}
                   onClick={() => void open(conversation.id)}
                 >
                   <span className={`history-dot ${conversation.latestOutcome ?? "unfinished"}`} aria-hidden />
                   <span className="history-text">{conversation.title}</span>
+                  {conversation.projectName ? <span className="history-project" title={conversation.projectPath}>{conversation.projectName}</span> : null}
                   <span className="history-time">{openingId === conversation.id ? "打开中…" : time}</span>
                 </button>
               );

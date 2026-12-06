@@ -1,0 +1,144 @@
+// Project selection for the Agent composer. Main owns directories and persistence; this component
+// only chooses ids and binds the returned project to an empty or new conversation.
+
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import type { ProjectRef, ProjectsView } from "../../shared/ipc";
+import { conversations } from "./conversations";
+import { SearchableSelect, type SearchableOption } from "./SearchableSelect";
+
+const NO_PROJECT = "__no_project__";
+
+function selectedProject(view: ProjectsView): ProjectRef | null {
+  const project = view.projects.find((entry) => entry.id === view.selectedProjectId);
+  return project ? { id: project.id, name: project.name, path: project.path } : null;
+}
+
+export function ProjectPicker({ project, disabled, onSelected, onPendingChange, onError }: {
+  /** Project fixed to the conversation currently on screen. */
+  project: ProjectRef | null;
+  disabled: boolean;
+  /** Called after an explicit selection changes the visible conversation. */
+  onSelected: () => void;
+  /** Prevents submit from using the old project while a selection is in flight. */
+  onPendingChange: (pending: boolean) => void;
+  onError: (message: string) => void;
+}) {
+  const id = `agent-project-${useId().replace(/:/g, "")}`;
+  const [view, setView] = useState<ProjectsView | null>(null);
+  const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
+  const [pending, setPending] = useState(false);
+  const mounted = useRef(true);
+  const operation = useRef(0);
+
+  useEffect(() => {
+    mounted.current = true;
+    let cancelled = false;
+    let changed = false;
+    const applyDefault = (next: ProjectsView) => {
+      setView(next);
+      setStatus("ready");
+      conversations.setDefaultProject(selectedProject(next));
+    };
+    const off = window.oab.projects.onChanged((next) => {
+      changed = true;
+      if (!cancelled) applyDefault(next);
+    });
+    void window.oab.projects.list().then((next) => {
+      if (!cancelled && !changed && mounted.current) applyDefault(next);
+    }, () => {
+      if (cancelled || changed || !mounted.current) return;
+      setStatus("error");
+      // A registry failure must not block unrelated chat; the explicit fallback remains retryable.
+      conversations.setDefaultProject(null);
+      onError("项目列表读取失败，请打开项目菜单重试。");
+    });
+    return () => {
+      cancelled = true;
+      mounted.current = false;
+      operation.current += 1;
+      off();
+      onPendingChange(false);
+    };
+  }, [onError, onPendingChange]);
+
+  const options = useMemo<SearchableOption[]>(() => [
+    { value: NO_PROJECT, label: "不关联项目", description: "使用默认工作目录与交付目录" },
+    ...(view?.projects ?? []).map((entry) => ({
+      value: entry.id,
+      label: entry.name,
+      description: entry.path,
+      keywords: entry.path,
+      section: "最近项目",
+    })),
+  ], [view]);
+
+  const applySelection = (next: ProjectsView) => {
+    if (!mounted.current) return;
+    setView(next);
+    setStatus("ready");
+    conversations.selectProject(selectedProject(next));
+    onSelected();
+  };
+
+  const run = (request: () => Promise<ProjectsView | null>, failure: string) => {
+    if (pending) return;
+    const seq = ++operation.current;
+    setPending(true);
+    onPendingChange(true);
+    onError("");
+    void request().then((next) => {
+      if (!mounted.current || seq !== operation.current || !next) return;
+      applySelection(next);
+    }, () => {
+      if (mounted.current && seq === operation.current) onError(failure);
+    }).finally(() => {
+      if (mounted.current && seq === operation.current) {
+        setPending(false);
+        onPendingChange(false);
+      }
+    });
+  };
+
+  const choose = (value: string) => {
+    const nextId = value === NO_PROJECT ? null : value;
+    if (nextId === (project?.id ?? null)) return;
+    run(() => window.oab.projects.select(nextId), "项目切换失败，目录可能已被移除。请重试或选择其他项目。");
+  };
+
+  const retry = () => {
+    const seq = ++operation.current;
+    setStatus("loading");
+    onError("");
+    void window.oab.projects.list().then((next) => {
+      if (!mounted.current || seq !== operation.current) return;
+      setView(next);
+      setStatus("ready");
+      conversations.setDefaultProject(selectedProject(next));
+    }, () => {
+      if (!mounted.current || seq !== operation.current) return;
+      setStatus("error");
+      onError("项目列表读取失败，请重试。");
+    });
+  };
+
+  return (
+    <SearchableSelect
+      id={id}
+      className="project-switcher"
+      forceUp
+      value={project?.id ?? NO_PROJECT}
+      selectedLabel={pending ? "正在选择项目…" : project?.name ?? "选择项目"}
+      options={options}
+      onChange={choose}
+      disabled={disabled || pending}
+      status={pending ? "loading" : status}
+      onRetry={retry}
+      searchPlaceholder="搜索项目或路径"
+      emptyText="没有匹配的项目"
+      loadingText="正在读取项目…"
+      note={project ? "此目录固定到当前对话，交付物也写入这里" : "选择项目会用于之后的新对话"}
+      footerLabel="打开文件夹…"
+      onFooterSelect={() => run(() => window.oab.projects.pick(), "无法打开项目文件夹，请重试。当前对话未变更。")}
+    />
+  );
+}

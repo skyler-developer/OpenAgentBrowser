@@ -4,7 +4,7 @@
 import { BrowserWindow, Menu, MenuItem, WebContentsView, app, clipboard, dialog, ipcMain, nativeTheme, safeStorage, session, shell, type WebContents } from "electron";
 import http from "node:http";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import type { AgentMode, AgentSettings, CustomProviderConfig } from "@oab/agent-core";
 import type { ProductMenuItem, ProductMenuRequest } from "@oab/plugin-sdk";
 import {
@@ -18,6 +18,7 @@ import {
   type OmniboxSuggestion,
   type PermissionDecision,
   type PermissionKind,
+  type ProjectRef,
   type SiteInfoPopupState,
   type TabSummary,
 } from "../shared/ipc";
@@ -38,6 +39,7 @@ import { NetworkLog } from "./network-log";
 import { fetchSuggestions } from "./search";
 import { ZoomStore } from "./zoom-store";
 import { PluginHost } from "./plugin-host";
+import { isRevealPathAllowed, ProjectStore } from "./project-store";
 import type { PluginAction, PluginResult, PluginView } from "../shared/plugins";
 
 /** The persistent partition keeps logins across launches (ADR 0007). */
@@ -87,6 +89,7 @@ export class ShellApp {
   private readonly downloads = new DownloadManager();
   private readonly zoom: ZoomStore;
   private readonly plugins: PluginHost;
+  private readonly projects: ProjectStore;
   private chromeExtensions: ChromeExtensionHost | null = null;
   private chromeExtensionsReady: Promise<void> | null = null;
   private settings!: AppSettings;
@@ -97,6 +100,8 @@ export class ShellApp {
   private readonly attachedSessions = new WeakSet<Electron.Session>();
   /** "allow-always"/"deny" decisions per origin+permission (session lifetime; Chrome persists theirs). */
   private readonly permissionDecisions = new Map<string, PermissionDecision>();
+  /** Native project picker is shared by all windows; only one may wait for a folder at a time. */
+  private projectPickerActive = false;
   private nextPermissionId = 1;
   /** Debounces panel-width persistence: a drag sends a width every frame. */
   private panelWidthSaveTimer: NodeJS.Timeout | null = null;
@@ -119,6 +124,7 @@ export class ShellApp {
     this.bookmarks = new BookmarkStore(userData);
     this.zoom = new ZoomStore(userData);
     this.plugins = new PluginHost(userData, () => this.publishPlugins());
+    this.projects = new ProjectStore(userData);
   }
 
   get agentDir(): string {
@@ -1005,6 +1011,23 @@ export class ShellApp {
     return template(items);
   }
 
+  private publishProjects(): void {
+    const view = this.projects.view();
+    for (const { win } of this.shells.values()) win.webContents.send(IPC.PROJECTS_CHANGED, view);
+  }
+
+  private async resolvePromptProject(projectId: string, conversationFile?: string): Promise<ProjectRef | null> {
+    try {
+      return await this.projects.resolve(projectId);
+    } catch (error) {
+      const recorded = conversationFile ? this.tasks.projectForSession(conversationFile, projectId) : null;
+      if (!recorded) throw error;
+      const restored = await this.projects.restore(recorded);
+      this.publishProjects();
+      return restored;
+    }
+  }
+
   private registerIpc(): void {
     // Per-window handlers resolve the window from the sender.
     const perWindow = <T>(fn: (shell: Shell, ...args: unknown[]) => T | Promise<T>) =>
@@ -1176,20 +1199,23 @@ export class ShellApp {
     ipcMain.handle(IPC.AGENT_MODE, perWindow((s) => s.agent.currentMode()));
     ipcMain.handle(IPC.AGENT_SET_MODE, perWindow((s, mode) => s.agent.setMode(mode as AgentMode)));
     ipcMain.handle(IPC.AGENT_RESET, perWindow((s) => s.agent.reset()));
-    ipcMain.handle(IPC.AGENT_PROMPT, (event, text, options) => {
-      const raw = (options ?? {}) as { conversation?: unknown; continued?: unknown };
+    ipcMain.handle(IPC.AGENT_PROMPT, async (event, text, options) => {
+      const raw = (options ?? {}) as { conversation?: unknown; continued?: unknown; projectId?: unknown };
+      if (raw.projectId !== undefined && raw.projectId !== null && typeof raw.projectId !== "string") throw new Error("无效的项目 ID");
+      const conversation = typeof raw.conversation === "string" && raw.conversation ? raw.conversation : undefined;
+      const project = typeof raw.projectId === "string" ? await this.resolvePromptProject(raw.projectId, conversation) : null;
       const promptOptions = {
-        ...(typeof raw.conversation === "string" && raw.conversation ? { conversation: raw.conversation } : {}),
+        ...(conversation ? { conversation } : {}),
         ...(raw.continued === true ? { continued: true } : {}),
+        project,
       };
       return this.shellFor(event.sender.id).agent.prompt(String(text), promptOptions);
     });
     ipcMain.handle(IPC.AGENT_CANCEL, perWindow((s, taskId) => s.agent.cancel(String(taskId))));
     ipcMain.handle(IPC.AGENT_REVEAL, perWindow((s, requested) => {
-      const target = resolve(this.settings.workspaceDir, String(requested));
-      const rel = relative(this.settings.workspaceDir, target);
-      if (rel.startsWith("..") || isAbsolute(rel)) throw new Error("refusing to reveal a path outside the deliverables directory");
-      shell.showItemInFolder(target);
+      const roots = [this.settings.workspaceDir, ...this.projects.directories()];
+      if (!isRevealPathAllowed(String(requested), roots)) throw new Error("refusing to reveal a path outside the deliverables or project directories");
+      shell.showItemInFolder(resolve(String(requested)));
     }));
 
     // The handler result crosses IPC, so only plain data may be returned (never the shell record).
@@ -1250,6 +1276,26 @@ export class ShellApp {
       const result = await dialog.showOpenDialog({ properties: ["openDirectory", "createDirectory"] });
       return result.canceled || !result.filePaths[0] ? null : result.filePaths[0];
     });
+    ipcMain.handle(IPC.PROJECTS_LIST, () => this.projects.view());
+    ipcMain.handle(IPC.PROJECTS_SELECT, async (_event, id: unknown) => {
+      if (id !== null && typeof id !== "string") throw new Error("无效的项目 ID");
+      const view = await this.projects.select(id);
+      this.publishProjects();
+      return view;
+    });
+    ipcMain.handle(IPC.PROJECTS_PICK, perWindow(async (s) => {
+      if (this.projectPickerActive) throw new Error("正在等待选择项目文件夹，请先完成或取消当前选择。");
+      this.projectPickerActive = true;
+      try {
+        const result = await dialog.showOpenDialog(s.win, { properties: ["openDirectory", "createDirectory"] });
+        if (result.canceled || !result.filePaths[0]) return null;
+        const view = await this.projects.open(result.filePaths[0]);
+        this.publishProjects();
+        return view;
+      } finally {
+        this.projectPickerActive = false;
+      }
+    }));
   }
 
   /** Rebuilds the application menu (C11). Re-run when settings that the menu reflects change. */

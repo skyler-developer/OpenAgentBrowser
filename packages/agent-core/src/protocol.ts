@@ -101,7 +101,7 @@ export type DiscoverModelsResult =
 export interface AgentSettings {
   provider: ModelProviderSettings;
   apiKey: string;
-  /** Directory for deliverables; also the working directory of the local-mode file and bash tools. */
+  /** Directory for deliverables; also the fallback working directory of local mode without a project. */
   workspaceDir: string;
   /** Domains the agent may not touch (navigation and tool calls), matched by suffix. */
   blockedSites: string[];
@@ -139,6 +139,8 @@ export interface AgentPrompt {
   conversation?: string;
   /** True when continuing a conversation loaded from history: the prompt gets the continuation note. */
   continued?: boolean;
+  /** Canonical project directory resolved by the shell; fixed for the lifetime of a session file. */
+  projectPath?: string;
 }
 
 /** Releases every conversation that is not running a prompt (ADR 0013). */

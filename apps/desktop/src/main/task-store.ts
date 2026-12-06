@@ -4,19 +4,23 @@
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync, appendFileSync } from "node:fs";
 import { join } from "node:path";
-import type { AgentEvent, AgentMode, ConversationDetail, ConversationSummary, TaskMeta, TaskOutcome } from "../shared/ipc";
+import type { AgentEvent, AgentMode, ConversationDetail, ConversationSummary, ProjectRef, TaskMeta, TaskOutcome } from "../shared/ipc";
 
 /** New tasks are kept, oldest removed beyond this count. */
 export const MAX_TASKS = 500;
 
 export class TaskStore {
-  constructor(private readonly userData: string) {}
+  private readonly userData: string;
+
+  constructor(userData: string) {
+    this.userData = userData;
+  }
 
   private dir(id: string): string {
     return join(this.userData, "tasks", id);
   }
 
-  begin(input: { text: string; mode: AgentMode; providerId?: string; providerName?: string; modelId?: string; modelName?: string }): TaskMeta {
+  begin(input: { text: string; mode: AgentMode; providerId?: string; providerName?: string; modelId?: string; modelName?: string; projectId?: string; projectName?: string; projectPath?: string }): TaskMeta {
     const startedAt = new Date();
     const id = `${startedAt.toISOString().replace(/[:.]/g, "-")}-${process.pid.toString(36)}`;
     const meta: TaskMeta = {
@@ -28,6 +32,9 @@ export class TaskStore {
       providerName: input.providerName,
       modelId: input.modelId,
       modelName: input.modelName,
+      projectId: input.projectId,
+      projectName: input.projectName,
+      projectPath: input.projectPath,
     };
     mkdirSync(this.dir(id), { recursive: true });
     writeFileSync(join(this.dir(id), "task.json"), JSON.stringify(meta));
@@ -77,10 +84,21 @@ export class TaskStore {
           latestOutcome: task.outcome,
           providerName: task.providerName,
           modelName: task.modelName,
+          projectId: task.projectId,
+          projectName: task.projectName,
+          projectPath: task.projectPath,
         });
       }
     }
     return [...conversations.values()];
+  }
+
+  /** Returns the main-recorded project for a resumed session after its recent entry was evicted. */
+  projectForSession(sessionFile: string, projectId: string): ProjectRef | null {
+    const task = this.list().find((candidate) => candidate.sessionFile === sessionFile && candidate.projectId === projectId && candidate.projectName && candidate.projectPath);
+    return task?.projectId && task.projectName && task.projectPath
+      ? { id: task.projectId, name: task.projectName, path: task.projectPath }
+      : null;
   }
 
   readConversation(id: string): ConversationDetail | null {

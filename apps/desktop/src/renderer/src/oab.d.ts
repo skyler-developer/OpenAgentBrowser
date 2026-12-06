@@ -1,4 +1,4 @@
-import type { TabsApi, AgentApi, AuthApi, BookmarksApi, BrowserHistoryApi, ChromeExtensionsApi, DownloadsApi, HistoryApi, OmniboxApi, PermissionsApi, SettingsApi, ShellApi } from "../../shared/ipc";
+import type { TabsApi, AgentApi, AuthApi, BookmarksApi, BrowserHistoryApi, ChromeExtensionsApi, DownloadsApi, HistoryApi, OmniboxApi, PermissionsApi, ProjectsApi, SettingsApi, ShellApi } from "../../shared/ipc";
 
 import type { PluginsApi } from "../../shared/plugins";
 
@@ -16,6 +16,7 @@ declare global {
       permissions: PermissionsApi;
       auth: AuthApi;
       settings: SettingsApi;
+      projects: ProjectsApi;
       shell: ShellApi;
       plugins: PluginsApi;
       chromeExtensions: ChromeExtensionsApi;

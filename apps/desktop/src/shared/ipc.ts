@@ -220,13 +220,41 @@ export interface AuthApi {
   onCancel(listener: (id: number) => void): () => void;
 }
 
+export interface ProjectRef {
+  id: string;
+  name: string;
+  /** Canonical absolute directory path, resolved and validated by the main process. */
+  path: string;
+}
+
+export interface ProjectEntry extends ProjectRef {
+  lastOpenedAt: string;
+}
+
+export interface ProjectsView {
+  /** Default for empty drafts and new conversations; existing conversations keep their project. */
+  selectedProjectId: string | null;
+  /** Most recently opened first. */
+  projects: ProjectEntry[];
+}
+
+export interface ProjectsApi {
+  list(): Promise<ProjectsView>;
+  /** Opens the native directory picker, registers the choice and selects it. Cancel returns null. */
+  pick(): Promise<ProjectsView | null>;
+  /** Selects a recent project for new conversations; null restores the unassociated-directory fallback. */
+  select(id: string | null): Promise<ProjectsView>;
+  onChanged(listener: (view: ProjectsView) => void): () => void;
+}
+
 export interface AgentApi {
   state(): Promise<AgentState>;
   mode(): Promise<AgentMode>;
   setMode(mode: AgentMode): Promise<void>;
   /** Sends a prompt and resolves to its task id. Without `conversation` a new conversation starts;
-   * `continued` appends the continuation note for a conversation loaded from history (ADR 0013). */
-  prompt(text: string, options?: { conversation?: string; continued?: boolean }): Promise<string>;
+   * `continued` appends the continuation note for a conversation loaded from history (ADR 0013).
+   * `projectId` is resolved to a canonical cwd by main; null keeps the unassociated fallback. */
+  prompt(text: string, options?: { conversation?: string; continued?: boolean; projectId?: string | null }): Promise<string>;
   /** Releases conversations that are not running. */
   reset(): Promise<void>;
   /** Stops the task with this id; other conversations keep running. */
@@ -255,6 +283,10 @@ export interface TaskMeta {
   endedAt?: string;
   /** Conversation file the task ran in, if one was recorded. */
   sessionFile?: string;
+  /** Project directory snapshot; absent on tasks recorded before project selection existed. */
+  projectId?: string;
+  projectName?: string;
+  projectPath?: string;
 }
 
 export interface TaskDetail extends TaskMeta {
@@ -273,6 +305,10 @@ export interface ConversationSummary {
   /** Model the most recent turn actually ran with, for the history rows (never a key). */
   providerName?: string;
   modelName?: string;
+  /** Project of the most recent turn, used to identify and resume the conversation. */
+  projectId?: string;
+  projectName?: string;
+  projectPath?: string;
 }
 
 export interface ConversationDetail {
@@ -514,6 +550,10 @@ export const IPC = {
   SETTINGS_DISCOVER_MODELS: "settings:discover-models",
   SETTINGS_CLEAR_DATA: "settings:clear-data",
   SETTINGS_PICK_DIR: "settings:pick-dir",
+  PROJECTS_LIST: "projects:list",
+  PROJECTS_PICK: "projects:pick",
+  PROJECTS_SELECT: "projects:select",
+  PROJECTS_CHANGED: "projects:changed",
   CHROME_EXTENSIONS_VIEW: "chrome-extensions:view",
   CHROME_EXTENSIONS_INSTALL: "chrome-extensions:install",
   CHROME_EXTENSIONS_ENABLE: "chrome-extensions:enable",

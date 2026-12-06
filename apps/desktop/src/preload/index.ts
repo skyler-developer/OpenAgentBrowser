@@ -2,7 +2,7 @@
 
 import { contextBridge, ipcRenderer } from "electron";
 import { injectBrowserAction } from "electron-chrome-extensions/browser-action";
-import { IPC, type AgentApi, type AgentEvent, type AgentMode, type AgentState, type BookmarksApi, type BrowserHistoryApi, type ChromeExtensionsApi, type DownloadsApi, type HistoryApi, type OmniboxApi, type AuthApi, type PermissionsApi, type SettingsApi, type ShellApi, type TabsApi } from "../shared/ipc";
+import { IPC, type AgentApi, type AgentEvent, type AgentMode, type AgentState, type BookmarksApi, type BrowserHistoryApi, type ChromeExtensionsApi, type DownloadsApi, type HistoryApi, type OmniboxApi, type AuthApi, type PermissionsApi, type ProjectsApi, type SettingsApi, type ShellApi, type TabsApi } from "../shared/ipc";
 
 import type { PluginsApi } from "../shared/plugins";
 
@@ -112,6 +112,13 @@ const settings: SettingsApi = {
   pickDirectory: () => ipcRenderer.invoke(IPC.SETTINGS_PICK_DIR),
 };
 
+const projects: ProjectsApi = {
+  list: () => ipcRenderer.invoke(IPC.PROJECTS_LIST),
+  pick: () => ipcRenderer.invoke(IPC.PROJECTS_PICK),
+  select: (id) => ipcRenderer.invoke(IPC.PROJECTS_SELECT, id),
+  onChanged: (listener) => on(IPC.PROJECTS_CHANGED, listener),
+};
+
 const shell: ShellApi = {
   setPageHidden: (hidden) => ipcRenderer.invoke(IPC.SHELL_SET_PAGE_HIDDEN, hidden),
   newTemporaryWindow: () => ipcRenderer.invoke(IPC.SHELL_NEW_TEMP_WINDOW),
@@ -172,5 +179,5 @@ if (process.argv.includes("--oab-site-info")) {
   contextBridge.exposeInMainWorld("oabSiteInfo", { close: (focusAddress = false) => ipcRenderer.send(IPC.SITE_INFO_CLOSE, focusAddress) });
 } else {
   if (process.argv.includes("--oab-extension-actions")) injectBrowserAction();
-  contextBridge.exposeInMainWorld("oab", { tabs, omnibox, agent, history, browserHistory, bookmarks, downloads, permissions, auth, settings, shell, plugins, chromeExtensions });
+  contextBridge.exposeInMainWorld("oab", { tabs, omnibox, agent, history, browserHistory, bookmarks, downloads, permissions, auth, settings, projects, shell, plugins, chromeExtensions });
 }

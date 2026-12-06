@@ -5,7 +5,7 @@
 // one conversation per mode. Conversations are file-backed under the shell's agent directory, so they
 // survive restarts and can be resumed from the task history.
 
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { SessionManager, createCodemodeExtension, type AgentSession } from "@earendil-works/pi-coding-agent";
 import { BrowserAdapter } from "@oab/browser-adapter";
@@ -26,6 +26,7 @@ import {
   salvageInterruptedReply,
   withNetworkLog,
 } from "./index.js";
+import { assertConversationProject, conversationCwd } from "./working-directory.js";
 import type { AgentEvent, AgentMode, AgentSettings, AgentToHost, DiscoverModelsRequest, HostToAgent } from "./protocol.js";
 
 /** The subset of Electron's MessagePortMain / parentPort that this worker relies on, declared structurally. */
@@ -67,6 +68,10 @@ async function run(port: PortLike, debuggingPort: number, initialSettings: Agent
     sessionManager: SessionManager;
     sessionFile: string;
     mode: AgentMode;
+    /** Absolute working root captured when the session file is opened. */
+    cwd: string;
+    /** Null for legacy/unassociated sessions; a selected project cannot change within one file. */
+    projectPath: string | null;
     promptId: number | null;
     lastUsed: number;
     /** Settings revision the session was created under; a change releases the conversation when idle. */
@@ -94,14 +99,14 @@ async function run(port: PortLike, debuggingPort: number, initialSettings: Agent
 
   const event = (e: AgentEvent, promptId: number | null = null) => send({ type: "event", id: promptId, event: e });
 
-  function extensions(mode: AgentMode, emit: (e: AgentEvent) => void) {
+  function extensions(mode: AgentMode, cwd: string, emit: (e: AgentEvent) => void) {
     const tools = createBrowserTools({ adapter, refreshTabs: requestTabs });
     const blocklist = createSiteBlocklist({ blockedSites: () => settings.blockedSites, onBlocked: ({ host }) => emit({ kind: "blocked", callId: "", host }) });
     if (mode === "chat") return [tools, blocklist];
     return [
       tools,
       blocklist,
-      createDeliverableTools({ workspaceDir: settings.workspaceDir, onFile: (path) => emit({ kind: "file", path }) }),
+      createDeliverableTools({ workspaceDir: cwd, onFile: (path) => emit({ kind: "file", path }) }),
       createTerminalActionGate({ adapter, onHandoff: (info) => emit({ kind: "handoff", callId: "", ...info }) }),
       createCodemodeExtension({ mode: "on" }),
     ];
@@ -143,23 +148,26 @@ async function run(port: PortLike, debuggingPort: number, initialSettings: Agent
    * the session-creation window the conversation is not in the map yet, and two concurrent opens
    * would each build a session writing the same file. */
   const openingByFile = new Map<string, Promise<Conversation>>();
-  async function open(mode: AgentMode, conversationFile?: string): Promise<Conversation> {
+  async function open(mode: AgentMode, conversationFile: string | undefined, projectPath: string | undefined): Promise<Conversation> {
     // A prompt arriving for the same file during the creation window waits for the first open to
     // finish; the first caller's continuation sets its promptId before this one resumes, so the
     // running-task check below rejects it instead of racing a second session onto the file.
     const pending = conversationFile ? openingByFile.get(conversationFile) : undefined;
     if (pending) await pending.catch(() => {});
+    const cwd = conversationCwd(mode, projectPath, settings.workspaceDir, agentDir);
     const existing = conversationFile ? conversations.get(conversationFile) : undefined;
     if (existing && existing.promptId !== null) {
       throw new Error("该会话正在执行上一个任务，请等它结束或先停止后再发送");
     }
+    if (existing) assertConversationProject(existing.projectPath, projectPath);
     if (existing && existing.mode === mode) {
       existing.lastUsed = Date.now();
       return existing;
     }
     if (existing) dispose(existing);
-    const cwd = mode === "local" ? settings.workspaceDir : join(agentDir, "chat-cwd");
-    mkdirSync(cwd, { recursive: true });
+    if (projectPath) {
+      if (!existsSync(cwd) || !statSync(cwd).isDirectory()) throw new Error("项目目录不存在或不可用，请重新选择。");
+    } else mkdirSync(cwd, { recursive: true });
     const sessionDir = join(agentDir, "sessions", mode);
     mkdirSync(sessionDir, { recursive: true });
     const sessionManager = conversationFile ? SessionManager.open(conversationFile, sessionDir, cwd) : SessionManager.create(cwd, sessionDir);
@@ -168,6 +176,8 @@ async function run(port: PortLike, debuggingPort: number, initialSettings: Agent
       sessionManager,
       sessionFile: sessionManager.getSessionFile() || conversationFile || "",
       mode,
+      cwd,
+      projectPath: projectPath ?? null,
       promptId: null,
       lastUsed: Date.now(),
       configVersion,
@@ -182,7 +192,7 @@ async function run(port: PortLike, debuggingPort: number, initialSettings: Agent
         provider: settings.provider,
         apiKey: settings.apiKey,
         systemPrompt: withNetworkLog(mode === "local" ? LOCAL_PROMPT : CHAT_PROMPT, networkDir),
-        extensions: extensions(mode, emit),
+        extensions: extensions(mode, cwd, emit),
         tools: toolNames(mode),
         sessionManager,
       });
@@ -198,7 +208,7 @@ async function run(port: PortLike, debuggingPort: number, initialSettings: Agent
           // pi's built-in write tool is how markdown and HTML deliverables get produced.
           const writeArgs = starts.get(e.toolCallId) as { path?: unknown } | undefined;
           if (e.toolName === "write" && !e.isError && typeof writeArgs?.path === "string") {
-            emit({ kind: "file", path: resolve(settings.workspaceDir, writeArgs.path) });
+            emit({ kind: "file", path: resolve(conversation.cwd, writeArgs.path) });
           }
         } else if (e.type === "message_update" && (e as { assistantMessageEvent?: { type: string; delta?: string } }).assistantMessageEvent?.type === "text_delta") {
           queueDelta(conversation, (e as { assistantMessageEvent: { delta: string } }).assistantMessageEvent.delta);
@@ -261,7 +271,7 @@ async function run(port: PortLike, debuggingPort: number, initialSettings: Agent
       void (async () => {
         let conversation: Conversation | null = null;
         try {
-          conversation = await open(msg.mode, msg.conversation);
+          conversation = await open(msg.mode, msg.conversation, msg.projectPath);
           conversation.promptId = msg.id;
           conversation.sessionFile ||= conversation.sessionManager.getSessionFile() || "";
           // Associate every turn before execution, even when reusing an open session and the prompt fails.

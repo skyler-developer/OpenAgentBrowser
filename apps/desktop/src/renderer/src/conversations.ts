@@ -3,7 +3,7 @@
 // recording background conversations while the panel is hidden or another one is active.
 // Each tab shows its own conversation (ADR 0014): switching tabs swaps the conversation on screen,
 // and a tab that never sent one starts on a fresh draft instead of another tab's conversation.
-import type { AgentEvent, ConversationDetail } from "../../shared/ipc";
+import type { AgentEvent, ConversationDetail, ProjectRef } from "../../shared/ipc";
 import { entriesFor, replayEntries, type Entry, type TaskCounters, type TaskModelInfo } from "./agent-entries";
 
 export type Outcome = "done" | "cancelled" | "failed";
@@ -26,6 +26,12 @@ export interface Snapshot {
   /** Model the current/last task in this conversation actually runs with; null until the task's
    * `model` event arrives (or forever, for tasks recorded before model metadata existed). */
   model: TaskModelInfo | null;
+  /** Project fixed to this conversation; null preserves the mode-specific fallback cwd. */
+  project: ProjectRef | null;
+  /** False until the persisted default resolves; submitting early would silently drop that default. */
+  projectReady: boolean;
+  /** Explicit/history selections survive default changes from other tabs and windows. */
+  projectExplicit: boolean;
   /** Resumed from a task that saved no conversation file: the next prompt starts a new conversation. */
   fromHistory: boolean;
   /** The next prompt continues a conversation loaded from history and carries the continuation note. */
@@ -35,7 +41,7 @@ export interface Snapshot {
 /** Upper bound on events buffered for a task whose id the panel has not learned yet. */
 const UNROUTED_LIMIT = 2_000;
 
-const fresh = (): Snapshot => ({
+const fresh = (project: ProjectRef | null = null, projectReady = false, projectExplicit = false): Snapshot => ({
   entries: [],
   lastKey: 0,
   pendingStarts: new Map(),
@@ -48,6 +54,9 @@ const fresh = (): Snapshot => ({
   outcome: null,
   title: "",
   model: null,
+  project,
+  projectReady,
+  projectExplicit,
   fromHistory: false,
   continued: false,
 });
@@ -154,6 +163,9 @@ export class ConversationStore {
   private current: string;
   /** tab id -> the conversation shown while that tab is active. */
   private readonly tabs = new Map<string, string>();
+  /** The main-process default applies only to pristine drafts and future conversations. */
+  private defaultProject: ProjectRef | null = null;
+  private defaultProjectReady = false;
   /** The tab whose conversation is on screen; null before the tab list arrives. */
   private activeTabId: string | null = null;
 
@@ -206,7 +218,7 @@ export class ConversationStore {
     if (bound !== undefined) this.current = bound;
     else {
       const id = `c${this.snapshots.size + 1}-${Date.now().toString(36)}`;
-      this.snapshots.set(id, fresh());
+      this.snapshots.set(id, fresh(this.defaultProject, this.defaultProjectReady));
       this.current = id;
       this.tabs.set(tabId, id);
     }
@@ -219,12 +231,44 @@ export class ConversationStore {
   };
 
   /** Switches to a new, empty conversation; anything still running keeps going in the background. */
-  startDraft = (): string => {
+  startDraft = (project: ProjectRef | null = this.defaultProject): string => {
     const id = `c${this.snapshots.size + 1}-${Date.now().toString(36)}`;
-    this.snapshots.set(id, fresh());
+    this.snapshots.set(id, fresh(project, this.defaultProjectReady));
     this.show(id);
     this.emit();
     return id;
+  };
+
+  /** Applies a cross-window default change only to empty drafts; existing sessions stay fixed. */
+  setDefaultProject = (project: ProjectRef | null): void => {
+    this.defaultProject = project;
+    this.defaultProjectReady = true;
+    for (const [id, snapshot] of this.snapshots) {
+      if (snapshot.entries.length === 0 && !snapshot.running && !snapshot.sessionFile && !snapshot.fromHistory && !snapshot.projectExplicit) {
+        this.snapshots.set(id, { ...snapshot, project, projectReady: true });
+      }
+    }
+    this.emit();
+  };
+
+  /** Selects a project in place for an empty draft, or opens a new draft beside an existing task. */
+  selectProject = (project: ProjectRef | null): void => {
+    this.defaultProject = project;
+    this.defaultProjectReady = true;
+    const current = this.active();
+    if (current.project?.id === project?.id) {
+      if (!current.projectReady || !current.projectExplicit) this.snapshots.set(this.current, { ...current, projectReady: true, projectExplicit: true });
+      this.emit();
+      return;
+    }
+    if (current.entries.length === 0 && !current.running && !current.sessionFile && !current.fromHistory) {
+      this.snapshots.set(this.current, { ...current, project, projectReady: true, projectExplicit: true });
+    } else {
+      const id = `c${this.snapshots.size + 1}-${Date.now().toString(36)}`;
+      this.snapshots.set(id, fresh(project, true, true));
+      this.show(id);
+    }
+    this.emit();
   };
 
   /** Shows a conversation that is already in memory (typically one still running). */
@@ -237,6 +281,10 @@ export class ConversationStore {
   /** Replays a saved conversation and makes it current; the next prompt continues its file. */
   loadFromHistory = (conversation: ConversationDetail): string => {
     const replayed = replayEntries(conversation);
+    const projectTurn = conversation.turns.findLast((turn) => turn.projectId && turn.projectName && turn.projectPath);
+    const project = projectTurn?.projectId && projectTurn.projectName && projectTurn.projectPath
+      ? { id: projectTurn.projectId, name: projectTurn.projectName, path: projectTurn.projectPath }
+      : null;
     const id = `h${this.snapshots.size + 1}-${Date.now().toString(36)}`;
     const snapshot = fresh();
     Object.assign(snapshot, {
@@ -248,6 +296,9 @@ export class ConversationStore {
       continued: Boolean(conversation.sessionFile),
       title: conversation.turns[0]?.text ?? "",
       model: replayed.model,
+      project,
+      projectReady: true,
+      projectExplicit: true,
     });
     this.snapshots.set(id, snapshot);
     this.show(id);

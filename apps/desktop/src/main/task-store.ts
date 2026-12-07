@@ -30,7 +30,7 @@ export class TaskStore {
     return join(this.userData, "tasks", id);
   }
 
-  begin(input: { text: string; mode: AgentMode; providerId?: string; providerName?: string; modelId?: string; modelName?: string; projectId?: string; projectName?: string; projectPath?: string; images?: PromptImage[]; markup?: string }): TaskMeta {
+  begin(input: { text: string; mode: AgentMode; providerId?: string; providerName?: string; modelId?: string; modelName?: string; projectId?: string; projectName?: string; projectPath?: string; images?: PromptImage[]; markup?: string; htmlContent?: string }): TaskMeta {
     const startedAt = new Date();
     const id = `${startedAt.toISOString().replace(/[:.]/g, "-")}-${process.pid.toString(36)}`;
     mkdirSync(this.dir(id), { recursive: true });
@@ -55,6 +55,7 @@ export class TaskStore {
       projectPath: input.projectPath,
       ...(attachments?.length ? { attachments } : {}),
       ...(attachments?.length && input.markup ? { markup: input.markup } : {}),
+      ...(input.htmlContent ? { htmlContent: input.htmlContent } : {}),
     };
     writeFileSync(join(this.dir(id), "task.json"), JSON.stringify(meta));
     return meta;

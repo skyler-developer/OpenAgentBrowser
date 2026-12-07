@@ -22,11 +22,11 @@ function optionValue(providerId: string, modelId: string): string {
 }
 
 export function ModelSwitcher({ id, view, onOpenSettings, onSave, onError }: {
-  /** Stable element id, also the return-focus target after the settings overlay closes. */
+  /** Stable id for the trigger and its menu. */
   id: string;
   view: ModelSelectionView | null;
-  /** Opens the settings overlay; receives the trigger so closing the overlay restores focus. */
-  onOpenSettings: (trigger: HTMLElement | null) => void;
+  /** Opens the settings tab. */
+  onOpenSettings: () => void;
   /** Persists a new default selection; rejecting keeps the previous selection on screen. */
   onSave: (patch: ModelSelectionUpdate) => Promise<void>;
   /** Reports save failures (and clears a report of its own after a successful retry). */
@@ -111,7 +111,7 @@ export function ModelSwitcher({ id, view, onOpenSettings, onSave, onError }: {
       loadingText="正在读取模型…"
       note="用于之后发送的消息"
       footerLabel="管理供应商与 Key…"
-      onFooterSelect={() => onOpenSettings(document.getElementById(id))}
+      onFooterSelect={onOpenSettings}
     />
   );
 }

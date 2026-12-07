@@ -245,7 +245,16 @@
 .entry.tool.expanded .tool-detail { display: block; }
 
 /* Context and composer share the reference panel's large, quiet rounded surfaces. */
-.agent-composer { flex: none; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 8px var(--panel-gutter) 14px; }
+.agent-composer { position: relative; flex: none; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 8px var(--panel-gutter) 14px; }
+/* `@` picker: floats above the composer and lists the open tabs to reference. */
+.tab-picker { position: absolute; left: var(--panel-gutter); right: var(--panel-gutter); bottom: calc(100% + 4px); z-index: 6; display: grid; gap: 1px; max-height: 280px; overflow: auto; padding: 6px; border: 1px solid var(--agent-line); border-radius: 16px; background: var(--agent-surface); box-shadow: var(--shadow-pop); animation: mode-menu-enter var(--motion-pop) var(--ease-enter) both; }
+.tab-picker > button { display: flex; align-items: center; gap: 8px; min-width: 0; width: 100%; padding: 8px 10px; border-radius: 10px; color: var(--fg); text-align: left; }
+.tab-picker > button:hover, .tab-picker > button:focus-visible { background: var(--agent-hover); }
+.tab-picker > button > .panel-icon { flex: none; color: var(--muted); }
+.tab-picker-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; line-height: 18px; }
+.tab-picker-host { flex: none; color: var(--muted); font-size: 11px; line-height: 16px; }
+.tab-picker-empty { padding: 8px 10px; color: var(--muted); font-size: 12px; }
+.composer-chip-reference .composer-chip-label { max-width: 200px; }
 .agent-status-row { display: flex; align-items: center; min-height: 20px; padding: 0 4px; }
 .agent-status { color: var(--agent-accent); font-size: 12px; line-height: 18px; }
 .agent-action-error { margin: 0; color: var(--danger); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }

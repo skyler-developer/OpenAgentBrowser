@@ -137,12 +137,23 @@ export interface AgentImage {
   data: string;
 }
 
+/** A page the user referenced in the composer. The shell only names the tab; the worker reads the page
+ * itself before the prompt runs, so page content reaches the model inline, never through a server. */
+export type AgentReference =
+  | { type: "webpage"; tabId: string; title: string; url: string }
+  /** Text selected on a page. The page's own text is sent under the same reference. */
+  | { type: "selection"; tabId: string; title: string; url: string; text: string };
+
 export interface AgentPrompt {
   type: "prompt";
   id: number;
   text: string;
   /** Images attached to this prompt, in display order. */
   images?: AgentImage[];
+  /** Pages the composer referenced; resolved to inline content by the worker before the prompt runs. */
+  references?: AgentReference[];
+  /** The draft's structured form (reference chips keep their data-* attributes), for replay. */
+  htmlContent?: string;
   /** The mode this prompt runs under; fixed when the prompt is sent. */
   mode: AgentMode;
   /** Session file of the conversation to continue. Omit for a brand-new conversation. */

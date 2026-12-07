@@ -67,12 +67,14 @@ async function main() {
     const appItems = (label) => Menu.getApplicationMenu().items.find((item) => item.label === label)?.submenu?.items ?? [];
     const openSettings = async () => {
       assert(await click('button[title="设置"]'));
-      await until("open plugin settings", () => click(".settings-nav button", "插件"));
+      await until("open plugin settings", () => click(".settings:not([hidden]) .settings-nav button", "插件"));
     };
     const closeSettings = async () => {
-      assert(await click('button[aria-label="Close settings"]'));
-      await until("plugin settings close", async () => !await exists(".settings"));
-      await until("settings trigger focus restoration", () => js(() => document.activeElement?.matches('button[title="设置"]')));
+      await js(async () => {
+        const active = (await window.oab.tabs.list()).find((tab) => tab.active);
+        if (active?.url === "oab://settings") await window.oab.tabs.close(active.id);
+      });
+      await until("plugin settings tab closes", async () => !await exists(".settings"));
     };
     await until("default tabs ready", () => exists(".strip-tab.active").catch(() => false));
     assert.equal((await view()).installed[0]?.status, "failed");

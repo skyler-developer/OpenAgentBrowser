@@ -3,7 +3,7 @@
 
 import { dialog, WebContentsView, type Rectangle, type View, type WebContents } from "electron";
 import type { TabInfo } from "@oab/agent-core";
-import type { FindResult, NavigationError, SearchEngine, TabSummary } from "../shared/ipc";
+import { isSettingsUrl, SETTINGS_URL, type FindResult, type NavigationError, type SearchEngine, type TabSummary } from "../shared/ipc";
 import { externalProtocolOf, resolveInput } from "./address";
 import { describeNavigationError } from "./error-page";
 import type { NetworkLog, TabNetworkLog } from "./network-log";
@@ -58,6 +58,7 @@ export interface TabManagerOptions {
   onZoomChange: (host: string, level: number) => void;
   /** ⌘F match counter for the active tab (E2). */
   onFindResult: (result: FindResult) => void;
+  onReloadSettings: (tabId: string) => void;
   /** Where each tab's API traffic is logged (ADR 0008). */
   networkLog: NetworkLog;
   /** Called when a tab's page is pressed or takes keyboard focus, so the shell can close what it shows over it. */
@@ -117,6 +118,7 @@ export class TabManager {
   private readonly selectionRechecks = new Map<string, NodeJS.Timeout>();
   /** Current find query on the active tab; equal text on the next call means "next match". */
   private findText = "";
+  private openingSettings: Promise<TabSummary> | null = null;
 
   constructor(private readonly options: TabManagerOptions) {}
 
@@ -127,16 +129,42 @@ export class TabManager {
     const tab = this.register(view, initialUrl, options?.atIndex ?? this.order.length, false);
     this.openingInBackground = false;
     await this.identify(tab);
-    this.loadUrl(tab, initialUrl);
+    const loaded = this.loadUrl(tab, initialUrl);
+    // Commit the internal URL before selecting it, so no blank tab is selected in between.
+    if (isSettingsUrl(initialUrl)) await loaded;
     if (options?.activate !== false) this.activate(tab.id);
     else this.notify();
     return this.summary(tab);
+  }
+
+  /** The Settings command reuses an existing tab; typing an address still navigates normally. */
+  async openSettings(): Promise<string> {
+    if (this.openingSettings) return (await this.openingSettings).id;
+    const existing = this.order.find((id) => isSettingsUrl(this.tabs.get(id)?.view.webContents.getURL() ?? ""));
+    if (existing) {
+      const tab = this.tabs.get(existing);
+      if (tab && this.activeId && this.activeId !== existing) tab.openerId = this.activeId;
+      this.activate(existing);
+      return existing;
+    }
+    const openerId = this.activeId;
+    this.openingSettings = this.create(SETTINGS_URL, { activate: false });
+    try {
+      const { id } = await this.openingSettings;
+      const tab = this.tabs.get(id);
+      if (tab && openerId) tab.openerId = openerId;
+      if (tab) this.activate(id);
+      return id;
+    } finally {
+      this.openingSettings = null;
+    }
   }
 
   /** Wires a page view into the rail. The caller decides what loads in it: `create` loads a URL,
    * a page-opened popup is already loading when its view arrives, so its first requests are not recorded. */
   private register(view: WebContentsView, initialUrl: string, atIndex: number, fromPage: boolean): Tab {
     const id = `tab-${++this.seq}`;
+    if (isSettingsUrl(initialUrl)) view.setVisible(false);
     this.options.contentView.addChildView(view);
     view.setBounds(this.options.bounds());
     // Recording starts before the first load so that a page's startup requests are captured too.
@@ -282,8 +310,13 @@ export class TabManager {
     // A mailto:, tel: or app link opens in its application (Chrome asks first when a page asked).
     // A file dropped on the page opens as a tab of its own instead of replacing the page, as in Chrome;
     // links between local files stay in the tab.
+    view.webContents.on("will-redirect", (event) => {
+      if (isSettingsUrl(event.url)) event.preventDefault();
+    });
     view.webContents.on("will-navigate", (event, url) => {
-      if (externalProtocolOf(url)) {
+      if (isSettingsUrl(url)) {
+        event.preventDefault();
+      } else if (externalProtocolOf(url)) {
         event.preventDefault();
         this.options.openExternal(url, true);
       } else if (url.startsWith("file:") && !view.webContents.getURL().startsWith("file:")) {
@@ -311,6 +344,7 @@ export class TabManager {
    * `deny` plus create(url) loses: window.opener, window.close() from the popup, and POST form targets.
    * Chrome opens Shift-click in a new window; it gets a foreground tab here like the other kinds. */
   private openFromPage(opener: Tab, details: Electron.HandlerDetails): Electron.WindowOpenHandlerResponse {
+    if (isSettingsUrl(details.url)) return { action: "deny" };
     // window.open("mailto:…") has no page to show, so the application opens instead of a blank tab.
     if (externalProtocolOf(details.url)) {
       this.options.openExternal(details.url, true);
@@ -538,15 +572,15 @@ export class TabManager {
   /** Navigates the active tab to an already-resolved URL (search fallback, paste-and-go). */
   navigateUrl(url: string): void {
     const tab = this.activeTab();
-    if (tab) this.loadUrl(tab, url);
+    if (tab) void this.loadUrl(tab, url);
   }
-  private loadUrl(tab: Tab, url: string): void {
+  private loadUrl(tab: Tab, url: string): Promise<void> | undefined {
     // An address such as mailto:someone@example.com has no page to load; the system opens it, as in Chrome.
     if (externalProtocolOf(url)) {
       this.options.openExternal(url, false);
       return;
     }
-    void tab.view.webContents.loadURL(url).catch(() => { /* Navigation errors are handled by did-fail-load. */ });
+    return tab.view.webContents.loadURL(isSettingsUrl(url) ? SETTINGS_URL : url).catch(() => { /* Navigation errors are handled by did-fail-load. */ });
   }
 
   /** Trackpad swipe between pages: fingers moving right go back, left go forward, as in Chrome. */
@@ -562,14 +596,18 @@ export class TabManager {
     this.activeTab()?.view.webContents.navigationHistory.goForward();
   }
   reload(): void {
-    this.activeTab()?.view.webContents.reload();
+    if (this.activeId) this.reloadTab(this.activeId);
   }
   /** Reloads one specific tab (the context menu can act on a background tab). */
-  reloadTab(id: string): void {
-    this.tabs.get(id)?.view.webContents.reload();
+  reloadTab(id: string, hard = false): void {
+    const tab = this.tabs.get(id);
+    if (!tab) return;
+    if (isSettingsUrl(this.displayUrl(tab))) this.options.onReloadSettings(id);
+    else if (hard) tab.view.webContents.reloadIgnoringCache();
+    else tab.view.webContents.reload();
   }
   hardReload(): void {
-    this.activeTab()?.view.webContents.reloadIgnoringCache();
+    if (this.activeId) this.reloadTab(this.activeId, true);
   }
   stopLoading(): void {
     this.activeTab()?.view.webContents.stop();
@@ -642,17 +680,21 @@ export class TabManager {
   emptyCacheHardReload(): void {
     const active = this.activeTab();
     if (!active) return;
+    if (isSettingsUrl(this.displayUrl(active))) {
+      this.reloadTab(active.id);
+      return;
+    }
     void active.view.webContents.session.clearCache().then(() => active.view.webContents.reloadIgnoringCache());
   }
 
   /** Tabs as the agent process sees them (with CDP target ids). */
   listForAgent(): TabInfo[] {
     // Extension documents can call privileged chrome.* APIs. They are browser UI, never Agent
-    // targets; background pages and action popups are not TabManager tabs in the first place.
+    // targets. Settings belong to the browser shell, not the Agent either.
     return this.order.filter((id) => {
       const tab = this.tabs.get(id)!;
       return tab.targetId !== "" && [this.displayUrl(tab), tab.view.webContents.getURL()]
-        .every((url) => URL.parse(url)?.protocol !== "chrome-extension:");
+        .every((url) => !isSettingsUrl(url) && URL.parse(url)?.protocol !== "chrome-extension:");
     }).map((id) => {
       const tab = this.tabs.get(id)!;
       return { id, targetId: tab.targetId, url: this.displayUrl(tab), title: this.summary(tab).title };
@@ -678,25 +720,25 @@ export class TabManager {
     for (const tab of this.tabs.values()) tab.view.setBounds(bounds);
   }
 
-  /** Shows or hides the page area (hidden while the settings page covers it). */
+  /** Shows or hides the page area for window-level overlays. */
   setHidden(hidden: boolean): void {
     this.hidden = hidden;
     this.applyVisibility();
   }
 
-  /** One rule for view visibility: only the active tab shows, and the new-tab page is drawn by the
-   * renderer (its page view stays hidden so React can own the area, matrix N1). A page-opened popup
-   * on about:blank is content the opener wrote, not the new-tab page. */
+  /** Settings and the new-tab page are drawn by the shell; their native views stay hidden.
+   * A page-opened popup on about:blank is content the opener wrote, not the new-tab page. */
   private applyVisibility(): void {
     for (const [tabId, tab] of this.tabs) {
-      const visible = !this.hidden && tabId === this.activeId && !tab.navigationError && (tab.fromPage || !isNewTabPage(tab.view.webContents.getURL()));
+      const url = tab.view.webContents.getURL();
+      const visible = !this.hidden && tabId === this.activeId && !tab.navigationError && !isSettingsUrl(url) && (tab.fromPage || !isNewTabPage(url));
       tab.view.setVisible(visible);
     }
   }
 
   private onVisitIfLoaded(tab: Tab): void {
     const { webContents } = tab.view;
-    if (tab.navigationError || webContents.isLoading()) return;
+    if (tab.navigationError || webContents.isLoading() || isSettingsUrl(webContents.getURL())) return;
     this.options.onVisit(webContents.getURL(), webContents.getTitle());
   }
 
@@ -717,18 +759,20 @@ export class TabManager {
   private summary(tab: Tab): TabSummary {
     const { webContents } = tab.view;
     const history = webContents.navigationHistory;
-    const host = hostOf(this.displayUrl(tab));
+    const url = this.displayUrl(tab);
+    const settings = isSettingsUrl(url) && !tab.navigationError;
+    const host = hostOf(url);
     return {
       id: tab.id,
       webContentsId: webContents.id,
-      url: this.displayUrl(tab),
-      title: tab.navigationError ? hostOf(tab.navigationError.url) || "无法访问此网站" : webContents.getTitle(),
+      url: settings ? SETTINGS_URL : url,
+      title: settings ? "设置" : tab.navigationError ? hostOf(tab.navigationError.url) || "无法访问此网站" : webContents.getTitle(),
       active: tab.id === this.activeId,
       canGoBack: history.canGoBack(),
       canGoForward: history.canGoForward(),
       loading: tab.loading,
       navigationError: tab.navigationError,
-      favicon: tab.favicon,
+      favicon: settings ? SETTINGS_FAVICON : tab.favicon,
       audible: tab.audible,
       muted: this.mutedSites.has(host),
       pinned: tab.pinned,
@@ -750,6 +794,8 @@ export class TabManager {
     for (const listener of this.listeners) listener();
   }
 }
+
+const SETTINGS_FAVICON = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#707984" stroke-width="2" stroke-linejoin="round"><path d="m9 3-.7 2.4-2 .9L4 5.8l-2 3.4 1.7 1.8v2L2 14.8l2 3.4 2.3-.5 2 .9L9 21h6l.7-2.4 2-.9 2.3.5 2-3.4-1.7-1.8v-2L22 9.2l-2-3.4-2.3.5-2-.9L15 3Z"/><circle cx="12" cy="12" r="3"/></svg>')}`;
 
 /** The new tab opens on the in-shell Agent page (matrix N1), drawn by the renderer. */
 export const HOME_URL = "about:blank";

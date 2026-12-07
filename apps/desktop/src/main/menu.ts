@@ -38,6 +38,7 @@ export interface MenuActions {
   onFindNext: () => void;
   onFindPrevious: () => void;
   onPrint: () => void;
+  onOpenSettings: () => void;
   onOpenHistory: () => void;
   onOpenDownloads: () => void;
   onToggleBookmark: () => void;
@@ -52,6 +53,7 @@ export function buildAppMenu(actions: MenuActions): Menu {
     label: app.getName(),
     submenu: [
       { role: "about" },
+      { label: "设置…", accelerator: "CmdOrCtrl+,", click: actions.onOpenSettings },
       { type: "separator" },
       // Chrome hides this option in its app menu. Chrome's press-and-hold confirm cannot be
       // reproduced with Electron (it needs raw NSEvent monitoring), so the setting drives a
@@ -109,7 +111,7 @@ export function buildAppMenu(actions: MenuActions): Menu {
     {
       label: "View",
       submenu: [
-        { role: "reload" },
+        { label: "Reload", accelerator: "CmdOrCtrl+R", click: actions.onReload },
         { label: "Hard Reload", accelerator: "CmdOrCtrl+Shift+R", click: actions.onHardReload },
         { label: "Stop", accelerator: "CmdOrCtrl+.", click: actions.onStop },
         { type: "separator" },

@@ -6,7 +6,7 @@
 import { MessageChannelMain, utilityProcess, type MessagePortMain, type UtilityProcess } from "electron";
 import { createRequire } from "node:module";
 import type { AgentEvent, AgentFork, AgentMode, AgentSettings, AgentToHost, DiscoverModelsRequest, DiscoverModelsResult, ModelCatalogProvider, ModelProviderSettings } from "@oab/agent-core";
-import type { AgentState, ProjectRef, PromptImage } from "../shared/ipc";
+import type { AgentState, ProjectRef, PromptImage, PromptReference } from "../shared/ipc";
 import type { TabManager } from "./tabs";
 import type { TaskStore } from "./task-store";
 
@@ -50,7 +50,7 @@ export class AgentProcess {
   /** Queued follow-up prompts per session file (F5): sent while that file's task was running, they
    * fire when it ends. A queue is dropped when its task is cancelled, its session file is released
    * or the app resets. */
-  private readonly queued = new Map<string, Array<{ text: string; options: { continued?: boolean; project?: ProjectRef | null; images?: PromptImage[]; markup?: string; modelOverride?: { provider: ModelProviderSettings; apiKey: string }; mode?: AgentMode } }>>();
+  private readonly queued = new Map<string, Array<{ text: string; options: { continued?: boolean; project?: ProjectRef | null; images?: PromptImage[]; markup?: string; references?: PromptReference[]; htmlContent?: string; modelOverride?: { provider: ModelProviderSettings; apiKey: string }; mode?: AgentMode } }>>();
   /** In-flight start, so two quick prompts share one process launch. */
   private starting: Promise<void> | null = null;
   /** Pending modelCatalog/fork requests by requestId; resolved by the matching worker response,
@@ -95,14 +95,14 @@ export class AgentProcess {
    * `mode` is the conversation's sticky mode (F5); omitting it falls back to the global switch.
    * A prompt for a session file whose task is still running resolves to "queued" instead: the
    * prompt fires when that task ends, and a "queued" event then carries its new task id. */
-  async prompt(text: string, options: { conversation?: string; continued?: boolean; project?: ProjectRef | null; images?: PromptImage[]; markup?: string; modelOverride?: { provider: ModelProviderSettings; apiKey: string }; mode?: AgentMode } = {}): Promise<string> {
-    const { project = null, images, markup, modelOverride, mode: promptMode, ...resume } = options;
+  async prompt(text: string, options: { conversation?: string; continued?: boolean; project?: ProjectRef | null; images?: PromptImage[]; markup?: string; references?: PromptReference[]; htmlContent?: string; modelOverride?: { provider: ModelProviderSettings; apiKey: string }; mode?: AgentMode } = {}): Promise<string> {
+    const { project = null, images, markup, references, htmlContent, modelOverride, mode: promptMode, ...resume } = options;
     await this.start();
     if (!this.port) throw new Error("agent process unavailable");
     // A running task on the same session file keeps its turn: the follow-up queues behind it.
     if (resume.conversation && this.busyFor(resume.conversation)) {
       const queue = this.queued.get(resume.conversation) ?? [];
-      queue.push({ text, options: { continued: resume.continued, project, images, markup, modelOverride, mode: promptMode } });
+      queue.push({ text, options: { continued: resume.continued, project, images, markup, references, htmlContent, modelOverride, mode: promptMode } });
       this.queued.set(resume.conversation, queue);
       return "queued";
     }
@@ -123,6 +123,7 @@ export class AgentProcess {
       ...model,
       ...(project ? { projectId: project.id, projectName: project.name, projectPath: project.path } : {}),
       ...(images?.length ? { images, ...(markup ? { markup } : {}) } : {}),
+      ...(references?.length ? { references, ...(htmlContent ? { htmlContent } : {}) } : {}),
     });
     // Announce the resolved model with the task established but before the prompt reaches the
     // worker, so the panel and the task log can say which model is actually answering.
@@ -134,7 +135,7 @@ export class AgentProcess {
     this.promptsByTask.set(task.id, promptId);
     this.conversationsByPrompt.set(promptId, resume.conversation);
     this.setState("running");
-    this.port.postMessage({ type: "prompt", id: promptId, text, mode: promptMode ?? this.mode, ...resume, ...(project ? { projectPath: project.path } : {}), ...(images?.length ? { images } : {}), ...(modelOverride ? { provider: modelOverride.provider, apiKey: modelOverride.apiKey } : {}) });
+    this.port.postMessage({ type: "prompt", id: promptId, text, mode: promptMode ?? this.mode, ...resume, ...(project ? { projectPath: project.path } : {}), ...(images?.length ? { images } : {}), ...(references?.length ? { references } : {}), ...(htmlContent ? { htmlContent } : {}), ...(modelOverride ? { provider: modelOverride.provider, apiKey: modelOverride.apiKey } : {}) });
     return task.id;
   }
 

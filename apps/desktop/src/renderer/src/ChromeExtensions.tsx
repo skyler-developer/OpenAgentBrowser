@@ -14,7 +14,7 @@ export function ChromeExtensionActions({ tabId }: { tabId: number }) {
   });
 }
 
-export function ChromeExtensionSettings({ onOpenStore }: { onOpenStore(): void }) {
+export function ChromeExtensionSettings() {
   const [view, setView] = useState<ChromeExtensionsView | null>(null);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
@@ -64,7 +64,6 @@ export function ChromeExtensionSettings({ onOpenStore }: { onOpenStore(): void }
       <div className="settings-plugin-actions chrome-extension-install-actions">
         <button className="settings-button primary" type="button" disabled={Boolean(busy)} onClick={() => void apply("打开应用商店", async () => {
           await window.oab.chromeExtensions.openStore();
-          onOpenStore();
           return null;
         })}>{busy === "打开应用商店" ? "正在打开…" : "打开 Chrome 应用商店"}</button>
         <button className="settings-button" type="button" disabled={Boolean(busy)} onClick={() => void apply("安装扩展", window.oab.chromeExtensions.installUnpacked)}>
@@ -105,7 +104,7 @@ export function ChromeExtensionSettings({ onOpenStore }: { onOpenStore(): void }
                 {extension.error ? <p className="chrome-extension-error" role="alert">扩展错误：{extension.error}</p> : null}
                 <div className="chrome-extension-entry-actions">
                   <button className="settings-button" type="button" disabled={Boolean(busy) || !extension.enabled || !extension.hasOptions}
-                    onClick={() => void apply("打开扩展选项", async () => { await window.oab.chromeExtensions.openOptions(extension.id); onOpenStore(); return null; })}>选项</button>
+                    onClick={() => void apply("打开扩展选项", async () => { await window.oab.chromeExtensions.openOptions(extension.id); return null; })}>选项</button>
                   <button className="settings-button danger" type="button" disabled={Boolean(busy)}
                     onClick={() => void apply("移除扩展", () => window.oab.chromeExtensions.uninstall(extension.id))}>
                     {busy === "移除扩展" ? "正在移除…" : "移除"}

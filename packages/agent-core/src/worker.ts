@@ -28,6 +28,7 @@ import {
 } from "./index.js";
 import { assertConversationProject, conversationCwd } from "./working-directory.js";
 import { forkSessionFile, sessionDirFor } from "./fork-session.js";
+import { renderReferences, resolveReferences } from "./references.js";
 import type { AgentEvent, AgentMode, AgentSettings, AgentToHost, DiscoverModelsRequest, HostToAgent, ModelProviderSettings } from "./protocol.js";
 
 /** The subset of Electron's MessagePortMain / parentPort that this worker relies on, declared structurally. */
@@ -88,6 +89,7 @@ async function run(port: PortLike, debuggingPort: number, initialSettings: Agent
   // Args of tool calls by call id, for the file events of the write tool.
   const starts = new Map<string, unknown>();
   const cancelled = new Set<number>();
+  const cancelSignals = new Map<number, AbortController>();
   // Bumped on every settings push; running prompts keep their snapshot, the next prompt uses the new one.
   let configVersion = 0;
   // Catalog/discover requests are answered independently of prompts; a new discover aborts the previous one.
@@ -290,6 +292,7 @@ async function run(port: PortLike, debuggingPort: number, initialSettings: Agent
       forkConversation(msg.requestId, msg.sourceFile, msg.mode, msg.projectPath, msg.turnIndex);
     } else if (msg.type === "cancel") {
       cancelled.add(msg.id);
+      cancelSignals.get(msg.id)?.abort();
       for (const conversation of conversations.values()) if (conversation.promptId === msg.id) void conversation.session.abort();
     } else if (msg.type === "modelCatalog.list") {
       void listModelCatalog()
@@ -298,6 +301,8 @@ async function run(port: PortLike, debuggingPort: number, initialSettings: Agent
     } else if (msg.type === "modelCatalog.discover") {
       answerDiscover(msg.requestId, msg.request);
     } else if (msg.type === "prompt") {
+      const cancelSignal = new AbortController();
+      cancelSignals.set(msg.id, cancelSignal);
       void (async () => {
         let conversation: Conversation | null = null;
         try {
@@ -309,21 +314,30 @@ async function run(port: PortLike, debuggingPort: number, initialSettings: Agent
           // pi drops stopped replies from the next request's context; put the partial text back.
           await salvageInterruptedReply(conversation.session);
           const promptText = msg.continued ? `${msg.text}\n\n(Note: this continues an earlier conversation. Page state may have changed; call list_tabs before acting on a tab.)` : msg.text;
-          // pi converts unsupported formats, downscales oversized images and appends the size note to the text.
-          const images = msg.images?.map((image) => ({ type: "image" as const, data: image.data, mimeType: image.mimeType }));
-          await conversation.session.prompt(promptText, images?.length ? { images } : undefined);
-          flushDeltas(conversation);
-          // pi resolves prompt() even when the model call failed; surface that instead of an empty "done".
-          const last = conversation.session.messages.findLast((m) => m.role === "assistant");
-          const failure = last && last.stopReason === "error" ? last.errorMessage || "model request failed" : null;
-          if (cancelled.has(msg.id)) event({ kind: "cancelled", id: msg.id, sessionFile: conversation.sessionFile }, msg.id);
-          else if (failure) event({ kind: "error", id: msg.id, message: failure }, msg.id);
-          else event({ kind: "done", id: msg.id, text: (conversation.session.getLastAssistantText() ?? "").trim(), sessionFile: conversation.sessionFile }, msg.id);
+          // Referenced pages are read here and inlined, so the model has their content without a tool call.
+          const references = msg.references?.length ? await resolveReferences(adapter, msg.references, { blockedSites: settings.blockedSites, signal: cancelSignal.signal }) : [];
+          if (cancelled.has(msg.id)) {
+            event({ kind: "cancelled", id: msg.id, sessionFile: conversation.sessionFile }, msg.id);
+          } else {
+            const referenceBlock = renderReferences(references);
+            const fullText = referenceBlock ? `${promptText}\n\n${referenceBlock}` : promptText;
+            // pi converts unsupported formats, downscales oversized images and appends the size note to the text.
+            const images = msg.images?.map((image) => ({ type: "image" as const, data: image.data, mimeType: image.mimeType }));
+            await conversation.session.prompt(fullText, images?.length ? { images } : undefined);
+            flushDeltas(conversation);
+            // pi resolves prompt() even when the model call failed; surface that instead of an empty "done".
+            const last = conversation.session.messages.findLast((m) => m.role === "assistant");
+            const failure = last && last.stopReason === "error" ? last.errorMessage || "model request failed" : null;
+            if (cancelled.has(msg.id)) event({ kind: "cancelled", id: msg.id, sessionFile: conversation.sessionFile }, msg.id);
+            else if (failure) event({ kind: "error", id: msg.id, message: failure }, msg.id);
+            else event({ kind: "done", id: msg.id, text: (conversation.session.getLastAssistantText() ?? "").trim(), sessionFile: conversation.sessionFile }, msg.id);
+          }
         } catch (error) {
           event({ kind: "error", id: msg.id, message: String((error as Error)?.message ?? error) }, msg.id);
         } finally {
           // The cancel marker only matters while the prompt runs; prompt ids are never reused.
           cancelled.delete(msg.id);
+          cancelSignals.delete(msg.id);
           if (conversation) {
             flushDeltas(conversation);
             conversation.promptId = null;

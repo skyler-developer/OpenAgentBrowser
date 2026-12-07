@@ -31,6 +31,13 @@ export type {
   ModelProviderSettings,
 };
 
+export const SETTINGS_URL = "oab://settings";
+
+/** Chromium adds a trailing slash when the internal scheme commits. */
+export function isSettingsUrl(url: string): boolean {
+  return /^oab:\/\/settings\/?$/i.test(url);
+}
+
 export interface NavigationError {
   url: string;
   detail: string;
@@ -287,6 +294,13 @@ export interface PromptImage {
   data: string;
 }
 
+/** A page the composer referenced: a tab the user picked with `@` (`webpage`) or text selected on a
+ * tab (`selection`). The agent reads the page itself before the prompt runs; only the selection text
+ * is sent as-is. */
+export type PromptReference =
+  | { type: "webpage"; tabId: string; title: string; url: string }
+  | { type: "selection"; tabId: string; title: string; url: string; text: string };
+
 /** The provider/model/key selection one prompt runs with when the user regenerates a reply with
  * another model: the ids the renderer picked plus the resolved provider settings and key from main. */
 export interface PromptModelSelection {
@@ -307,8 +321,11 @@ export interface AgentApi {
    * they reach the agent. `markup` is the draft's text form with each image as `@name` where it
    * sat, kept for the replay. `model` picks the provider+model this prompt runs with (regenerate
    * with another model); main resolves it to full provider settings and the stored key. `mode` is
-   * the conversation's sticky mode; it overrides the global switch for this prompt (F5). */
-  prompt(text: string, options?: { conversation?: string; continued?: boolean; projectId?: string | null; images?: PromptImage[]; markup?: string; model?: PromptModelSelection; mode?: AgentMode }): Promise<string>;
+   * the conversation's sticky mode; it overrides the global switch for this prompt (F5). `references`
+   * name the pages the composer referenced; the worker reads them and inlines their content.
+   * `htmlContent` is the draft's structured form (reference chips keep their data-* attributes), kept
+   * for the replay. */
+  prompt(text: string, options?: { conversation?: string; continued?: boolean; projectId?: string | null; images?: PromptImage[]; markup?: string; references?: PromptReference[]; htmlContent?: string; model?: PromptModelSelection; mode?: AgentMode }): Promise<string>;
   /** Releases conversations that are not running. */
   reset(): Promise<void>;
   /** Stops the task with this id; other conversations keep running. */
@@ -349,6 +366,9 @@ export interface TaskMeta {
   /** The prompt as the user laid it out: the text with each attached image standing as `@name` where
    * it was pasted. The replay puts the image chips back between the words. */
   markup?: string;
+  /** The draft's structured form: reference chips as `<oab-reference data-*>` elements, so the
+   * replay can restore them. Absent on tasks recorded before references existed. */
+  htmlContent?: string;
 }
 
 /** One image attached to a task's prompt. */
@@ -452,8 +472,12 @@ export type AppSettingsUpdate = Omit<AppSettingsView, "hasApiKey" | "hasApiKeys"
 export type ModelSelectionUpdate = Pick<AppSettingsView, "selectedModel" | "modelByProvider">;
 
 export interface SettingsApi {
+  /** Opens a settings tab in this window, or switches to its existing settings tab. */
+  open(): Promise<string>;
   get(): Promise<AppSettingsView>;
-  save(settings: AppSettingsUpdate | ModelSelectionUpdate): Promise<void>;
+  onChanged(listener: () => void): () => void;
+  onReload(listener: (tabId: string) => void): () => void;
+  save(settings: Partial<AppSettingsUpdate>): Promise<void>;
   setTheme(theme: ThemePreference): Promise<void>;
   onThemeChanged(listener: (theme: ThemePreference) => void): () => void;
   /** Stores one provider's API key. */
@@ -544,7 +568,7 @@ export interface SiteInfoPopupState {
 }
 
 export interface ShellApi {
-  /** Hides or shows the page views (the settings page covers the page area). */
+  /** Hides or shows the page views for browser history and downloads overlays. */
   setPageHidden(hidden: boolean): Promise<void>;
   newTemporaryWindow(): Promise<void>;
   /** Opens the native tab context menu, optionally including bounded product-provider items. */
@@ -583,6 +607,8 @@ export interface ShellApi {
   resolveOmniboxBlur(): Promise<"popup" | "other">;
   /** The main process closes the suggestions when a page takes focus or the window is hidden. */
   onOmniboxPopupDismiss(listener: () => void): () => void;
+  /** ⌘,: open the settings tab. */
+  onOpenSettings(listener: () => void): () => void;
   /** ⌘Y: open the browser history page. */
   onOpenHistory(listener: () => void): () => void;
   /** ⌘⇧J: open the downloads list. */
@@ -647,6 +673,9 @@ export const IPC = {
   SETTINGS_GET: "settings:get",
   SETTINGS_SAVE: "settings:save",
   SETTINGS_SET_THEME: "settings:set-theme",
+  SETTINGS_OPEN: "settings:open",
+  SETTINGS_CHANGED: "settings:changed",
+  SETTINGS_RELOAD: "settings:reload",
   SETTINGS_THEME_CHANGED: "settings:theme-changed",
   SETTINGS_SET_KEY: "settings:set-key",
   SETTINGS_CLEAR_KEY: "settings:clear-key",
@@ -719,6 +748,7 @@ export const IPC = {
   SHELL_OPEN_DOWNLOADS: "shell:open-downloads",
   SHELL_TOGGLE_BOOKMARK: "shell:toggle-bookmark",
   SHELL_OPEN_FIND: "shell:open-find",
+  SHELL_OPEN_SETTINGS: "shell:open-settings",
   SHELL_FIND_NEXT: "shell:find-next",
   SHELL_FIND_PREVIOUS: "shell:find-previous",
   SHELL_SET_PANEL_WIDTH: "shell:set-panel-width",

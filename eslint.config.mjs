@@ -11,7 +11,7 @@ const NEVER = { allowTypeImports: false };
 const TYPES_ONLY = { allowTypeImports: true };
 
 export default tseslint.config(
-  { ignores: ["**/node_modules/**", "**/dist/**", "**/out/**", "**/verify/**", "references/**"] },
+  { ignores: ["**/node_modules/**", "**/dist/**", "**/out/**", "**/verify/**", "references/**", "**/.pydeps/**"] },
   tseslint.configs.recommended,
   {
     files: ["apps/desktop/src/renderer/**/*.{ts,tsx}", "packages/plugin-*/src/**/*.{ts,tsx}"],

@@ -111,7 +111,10 @@ const auth: AuthApi = {
 };
 
 const settings: SettingsApi = {
+  open: () => ipcRenderer.invoke(IPC.SETTINGS_OPEN),
   get: () => ipcRenderer.invoke(IPC.SETTINGS_GET),
+  onChanged: (listener) => on(IPC.SETTINGS_CHANGED, listener),
+  onReload: (listener) => on(IPC.SETTINGS_RELOAD, listener),
   save: (next) => ipcRenderer.invoke(IPC.SETTINGS_SAVE, next),
   setTheme: (theme) => ipcRenderer.invoke(IPC.SETTINGS_SET_THEME, theme),
   onThemeChanged: (listener) => on(IPC.SETTINGS_THEME_CHANGED, listener),
@@ -154,6 +157,7 @@ const shell: ShellApi = {
   onOmniboxPopupRemove: (listener) => onArgs(IPC.SHELL_OMNIBOX_POPUP_REMOVE, listener),
   resolveOmniboxBlur: () => ipcRenderer.invoke(IPC.SHELL_RESOLVE_OMNIBOX_BLUR),
   onOmniboxPopupDismiss: (listener) => on(IPC.SHELL_OMNIBOX_POPUP_DISMISS, listener),
+  onOpenSettings: (listener) => on(IPC.SHELL_OPEN_SETTINGS, listener),
   onOpenHistory: (listener) => on(IPC.SHELL_OPEN_HISTORY, listener),
   onOpenDownloads: (listener) => on(IPC.SHELL_OPEN_DOWNLOADS, listener),
   onToggleBookmark: (listener) => on(IPC.SHELL_TOGGLE_BOOKMARK, listener),

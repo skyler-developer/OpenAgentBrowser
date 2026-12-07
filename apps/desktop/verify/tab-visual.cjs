@@ -86,7 +86,11 @@ async function main() {
       return Boolean(document.querySelector('.settings-body input[type="checkbox"]'));
     }));
     await js(() => document.querySelector('.settings-body input[type="checkbox"]').click());
-    await js(() => document.querySelector('button[aria-label="Close settings"]').click());
+    await js(async () => {
+      const active = (await window.oab.tabs.list()).find((tab) => tab.active);
+      if (active?.url === "oab://settings") await window.oab.tabs.close(active.id);
+    });
+    await until("settings tab closes", () => js(() => !document.querySelector(".settings")));
     await until("grouped horizontal tabs", () => js(() => Boolean(document.querySelector('[data-product-plugin="oab.tab-groups"] .grouped-tabs'))).catch(() => false));
     await createGroupForActiveTab("工作", true);
     await until("first inline group", () => js(() => Boolean(document.querySelector(".grouped-heading"))));

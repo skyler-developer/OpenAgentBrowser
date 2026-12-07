@@ -3,7 +3,7 @@
 // (`page.goto` -> page_goto, `locator.fill` -> page_fill, ...). Everything goes through the
 // BrowserAdapter; this module never imports Playwright.
 
-import type { BrowserAdapter, FrameLocator, Locator, Page } from "@oab/browser-adapter";
+import { extractPageContext, type BrowserAdapter, type FrameLocator, type Locator, type Page } from "@oab/browser-adapter";
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
 
 export interface BrowserToolsHost {
@@ -30,13 +30,14 @@ export const BROWSER_TOOL_NAMES = [
   "page_key_press",
   "page_inner_text",
   "page_read",
+  "page_markdown",
   "page_wait_for",
   "page_screenshot",
   "page_evaluate",
 ] as const;
 
 /** Read-and-browse tools for chat mode (ADR 0005): reading, navigating, following links; pi's read is for the network logs (ADR 0008). */
-export const CHAT_TOOL_NAMES = ["list_tabs", "page_goto", "page_click_link", "page_scroll", "page_scroll_into_view", "page_inner_text", "page_read", "page_wait_for", "page_screenshot", "page_evaluate", "read"] as const;
+export const CHAT_TOOL_NAMES = ["list_tabs", "page_goto", "page_click_link", "page_scroll", "page_scroll_into_view", "page_inner_text", "page_read", "page_markdown", "page_wait_for", "page_screenshot", "page_evaluate", "read"] as const;
 
 /** pi's built-in computer tools, enabled only in local mode. */
 export const COMPUTER_TOOL_NAMES = ["bash", "read", "write", "edit"] as const;
@@ -306,6 +307,18 @@ export function createBrowserTools(host: BrowserToolsHost): ExtensionFactory {
         const limit = input.maxChars ?? 8000;
         const body = (await locator(target, input.selector ?? "body").first().innerText()).trim();
         return text(body.length > limit ? `${body.slice(0, limit)}\n… [truncated, ${body.length - limit} more chars]` : body);
+      },
+    });
+
+    pi.registerTool({
+      name: "page_markdown",
+      label: "Page markdown",
+      description: "Returns the page as markdown (headings, lists, links, code blocks, tables), trimmed to maxChars. On supported sites it starts with site-specific content, e.g. a bilibili video's subtitles. Prefer it over page_read when you need structure or subtitles.",
+      parameters: schema({ maxChars: { type: "number", description: "Defaults to 20000." }, tab: TAB_PARAM }),
+      async execute(_id, input: ToolInput & { maxChars?: number }) {
+        const { page } = await resolveTarget(host, input);
+        const context = await extractPageContext(page, input.maxChars !== undefined ? { maxChars: input.maxChars } : {});
+        return text(`${context.title}\n${context.url}\n\n${context.markdown}`);
       },
     });
 

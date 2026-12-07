@@ -32,24 +32,9 @@ async function writeWindowCapture(file, window) {
 async function launchShell(profile) {
   app.setPath("userData", profile);
   app.on("before-quit", (event) => event.preventDefault());
-  await import("../out/main/index.js");
-  await until("browser shell", () => BrowserWindow.getAllWindows().length > 0);
-  const window = BrowserWindow.getAllWindows()[0];
-  // Focus assertions need the shell to be the key window even when another app is in front.
-  window.show(); window.focus(); app.focus({ steal: true });
-  // Verifies fail with a bare "Script failed to execute" when a renderer script throws; surface
-  // the console so failures name the actual error instead.
-  window.webContents.on("console-message", (_event, _level, message) => { if (message.includes("error") || message.includes("Error")) console.log(`[renderer] ${message}`); });
-  const js = (fn, ...args) => window.webContents.executeJavaScript(`(${fn})(...${JSON.stringify(args)})`);
-  await js(composerInstall);
-  // Focus-dependent steps cannot pass while another app owns the keyboard; a timeout says so.
-  diagState = async () => `shellFocus=${window.isFocused()} documentFocus=${await js(() => document.hasFocus())} active=${await js(() => document.activeElement?.outerHTML.slice(0, 90))}`;
-  // This harness never runs a real agent utility process (its CDP endpoint is not up by the time the
-  // shell starts), and the model settings page reads the provider catalog from that process. Stub
-  // the catalog IPC with a representative DTO slice; the real catalog is covered by
-  // tools/model-catalog.test.mjs and verify:agent.
-  ipcMain.removeHandler("settings:model-catalog");
-  ipcMain.handle("settings:model-catalog", () => ({
+  // Intercept the main process's registration so the fake is in place before the first renderer can
+  // mount a model switcher. The real catalog is covered by model-catalog tests and verify:agent.
+  const catalogHandler = () => ({
     providers: [
       {
         id: "deepseek",
@@ -68,7 +53,21 @@ async function launchShell(profile) {
         ],
       },
     ],
-  }));
+  });
+  const handle = ipcMain.handle.bind(ipcMain);
+  ipcMain.handle = (channel, listener) => handle(channel, channel === "settings:model-catalog" ? catalogHandler : listener);
+  await import("../out/main/index.js");
+  await until("browser shell", () => BrowserWindow.getAllWindows().length > 0);
+  const window = BrowserWindow.getAllWindows()[0];
+  // Focus assertions need the shell to be the key window even when another app is in front.
+  window.show(); window.focus(); app.focus({ steal: true });
+  // Verifies fail with a bare "Script failed to execute" when a renderer script throws; surface
+  // the console so failures name the actual error instead.
+  window.webContents.on("console-message", (_event, _level, message) => { if (message.includes("error") || message.includes("Error")) console.log(`[renderer] ${message}`); });
+  const js = (fn, ...args) => window.webContents.executeJavaScript(`(${fn})(...${JSON.stringify(args)})`);
+  await js(composerInstall);
+  // Focus-dependent steps cannot pass while another app owns the keyboard; a timeout says so.
+  diagState = async () => `shellFocus=${window.isFocused()} documentFocus=${await js(() => document.hasFocus())} active=${await js(() => document.activeElement?.outerHTML.slice(0, 90))}`;
   return { window, js };
 }
 
@@ -83,6 +82,7 @@ async function main() {
     const { window, js } = await launchShell(profile);
     await verifyBundledTopTabs(js);
     await verifyBundledVerticalTabs(js);
+    await verifySettingsTab(window, js);
     await verifyThemePreference(js, settingsFile);
     await verifySettingsExperience(window, js, settingsFile);
     await verifyModelSwitcher(window, js, settingsFile);
@@ -102,6 +102,67 @@ async function main() {
   }
 }
 
+function closeSettingsTab(js) {
+  return js(() => document.querySelector('[data-tab-id] button[title="关闭 设置"]')?.click());
+}
+
+async function verifySettingsTab(window, js) {
+  const tabs = () => js(() => window.oab.tabs.list());
+  const settingsVisible = () => js(() => Boolean(document.querySelector('.settings:not([hidden])')));
+  const original = (await tabs()).find((tab) => tab.active);
+  const page = await js(() => window.oab.tabs.create("data:text/html,<title>Settings tab test</title><input id=retained>"));
+  const nativePage = window.contentView.children.find((view) => view.webContents?.id === page.webContentsId);
+  await until("web tab is visible", () => nativePage.getVisible() && !nativePage.webContents.isLoading());
+  await nativePage.webContents.executeJavaScript("document.querySelector('#retained').value = 'preserved'");
+  const initialCount = (await tabs()).length;
+  await js(() => {
+    const button = document.querySelector('button[title="设置"]');
+    button.click();
+    button.click();
+  });
+  await until("settings opens a foreground tab", async () => !nativePage.getVisible() && await settingsVisible());
+  const settings = (await tabs()).find((tab) => tab.active);
+  assert.equal(settings.url, "oab://settings");
+  assert.equal(settings.title, "设置");
+  assert.equal((await tabs()).length, initialCount + 1, "rapid opens share one settings tab");
+  const internalView = window.contentView.children.find((view) => view.webContents?.id === settings.webContentsId);
+  assert.equal(await internalView.webContents.executeJavaScript("typeof window.oab"), "undefined", "the internal document has no privileged bridge");
+  assert(await js((id) => document.querySelector(`[role="tab"][data-tab-id="${id}"]`)?.getAttribute("aria-selected") === "true" &&
+    document.querySelector(".omnibox input").value === "oab://settings" &&
+    document.querySelector(".settings").getBoundingClientRect().right === innerWidth &&
+    document.querySelector("#agent-sidebar").hidden, settings.id), "settings has a selected tab, its own address and the full content area");
+  await js(() => {
+    document.querySelector(".settings-nav button:last-child").click();
+    document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  });
+  assert(await settingsVisible(), "Escape does not close a regular tab");
+  await js((id) => document.querySelector(`[role="tab"][data-tab-id="${id}"]`).click(), page.id);
+  await until("switching tabs restores the native web view", async () => nativePage.getVisible() && !await settingsVisible());
+  assert.equal(await nativePage.webContents.executeJavaScript("document.querySelector('#retained').value"), "preserved");
+  if (process.platform === "darwin") Menu.getApplicationMenu().items[0].submenu.items.find((item) => item.label === "设置…").click();
+  else await js(() => window.oab.settings.open());
+  await until("settings command reselects the existing tab without resetting its section", () => js(() =>
+    document.querySelector(".settings:not([hidden]) .settings-nav [aria-current=page]")?.textContent === "插件"));
+  assert.equal((await tabs()).find((tab) => tab.active).id, settings.id);
+  assert.equal((await tabs()).length, initialCount + 1);
+  await closeSettingsTab(js);
+  await until("tab close returns to the browsing tab", async () => nativePage.getVisible() && (await tabs()).length === initialCount);
+  const reopened = await js(() => window.oab.tabs.reopenClosedTab());
+  assert.equal(reopened.url, "oab://settings");
+  await until("closed settings can be reopened as a tab", settingsVisible);
+  await js(() => window.oab.tabs.navigate("data:text/html,<title>After Settings</title>"));
+  await until("navigation in settings uses normal tab history", async () => !await settingsVisible() && (await tabs()).find((tab) => tab.id === reopened.id)?.canGoBack);
+  await js(() => window.oab.tabs.back());
+  await until("back restores the settings surface", settingsVisible);
+  Menu.getApplicationMenu().items.find((item) => item.label === "File").submenu.items.find((item) => item.label === "Close Tab").click();
+  await until("the Close Tab command (Cmd-W) also closes settings", async () => (await tabs()).length === initialCount);
+  await js(async (pageId, originalId) => {
+    await window.oab.tabs.activate(originalId);
+    await window.oab.tabs.close(pageId);
+  }, page.id, original.id);
+  console.log("PASS: native settings tab open, reuse, switch, close, reopen, history and isolated internal document");
+}
+
 async function verifySettingsExperience(window, js, settingsFile) {
   const settingsButton = 'button[title="设置"]';
   const click = (selector) => js((selector) => document.querySelector(selector)?.click(), selector);
@@ -118,7 +179,7 @@ async function verifySettingsExperience(window, js, settingsFile) {
 
   window.setContentSize(1280, 800);
   await click(settingsButton);
-  await until("redesigned settings ready", () => js(() => Boolean(document.querySelector('.settings[role="dialog"] #settings-provider'))));
+  await until("redesigned settings ready", () => js(() => Boolean(document.querySelector('.settings:not([hidden]) #settings-provider'))));
   assert.equal(await js(() => document.querySelectorAll(".settings-nav button").length), 5);
 
   await setInput('input[aria-label="搜索设置"]', "完整 URL");
@@ -243,10 +304,10 @@ async function verifySettingsExperience(window, js, settingsFile) {
     return (saved.customProviders ?? []).length === 0 && saved.selectedModel.providerId === "deepseek";
   });
 
-  // Recoverable validation error on close: an empty deliverables directory keeps the page open.
+  // A bad field reports validation as soon as it is committed, without closing the tab.
   const originalWorkspaceDir = JSON.parse(await readFile(settingsFile, "utf8")).workspaceDir;
   await setInput("#settings-workspace", "");
-  await click('button[aria-label="Close settings"]');
+  await key("Enter");
   await until("invalid settings stay open with a recoverable error", () => js(() => Boolean(document.querySelector(".settings")) && document.querySelector(".settings-save-error")?.textContent.includes("交付目录不能为空")));
   await setInput("#settings-workspace", originalWorkspaceDir);
   await key("Enter");
@@ -304,7 +365,7 @@ async function verifySettingsExperience(window, js, settingsFile) {
       return body.scrollWidth <= body.clientWidth && group.getBoundingClientRect().right <= document.querySelector(".settings").getBoundingClientRect().right;
     }), `${theme} settings has no horizontal overflow`);
   }
-  window.setContentSize(760, 700);
+  window.setContentSize(500, 700);
   await until("narrow settings uses compact navigation", () => js(() => {
     const sidebar = document.querySelector(".settings-sidebar").getBoundingClientRect();
     const body = document.querySelector(".settings-body").getBoundingClientRect();
@@ -312,8 +373,8 @@ async function verifySettingsExperience(window, js, settingsFile) {
   }));
   await writeWindowCapture("/tmp/oab-settings-narrow-dark.png", window);
   window.setContentSize(1180, 690);
-  await click('button[aria-label="Close settings"]');
-  await until("settings close after all edits are saved", () => js(() => !document.querySelector(".settings") && document.activeElement?.matches('button[title="设置"]')));
+  await closeSettingsTab(js);
+  await until("settings close after all edits are saved", () => js(() => !document.querySelector(".settings")));
   console.log("PASS: settings search, keyboard navigation, immediate switch saves, searchable provider/model selects with remembered models, per-provider key save/clear, custom provider add/block/delete, recoverable validation, text commit, destructive confirmation, light/dark and narrow layouts");
 }
 
@@ -339,20 +400,14 @@ async function verifyModelSwitcher(window, js, settingsFile) {
 
   // Two custom endpoints make the menu deterministic without depending on the OS keychain: custom
   // providers are always listed, key or not, so switching between them needs no stored key.
-  // Reopening the settings overlay afterwards makes the shell re-read the selection it shows.
   await js(() => window.oab.settings.save({ customProviders: [
     { id: "custom-a", name: "验证网关甲", baseUrl: "http://127.0.0.1:9/v1", api: "openai-completions", models: [{ id: "model-a", name: "Alpha Model" }] },
     { id: "custom-b", name: "验证网关乙", baseUrl: "http://127.0.0.1:9/v1", api: "openai-completions", models: [{ id: "model-b", name: "Beta Model" }] },
   ] }));
-  await click('button[title="设置"]');
-  await until("settings reopens so the shell refreshes its model view", () => js(() => Boolean(document.querySelector('.settings[role="dialog"]'))));
-  await click('button[aria-label="Close settings"]');
-  await until("settings closes again and restores its trigger focus", () => js(() => !document.querySelector(".settings") && document.activeElement?.matches('button[title="设置"]')));
-
   window.setContentSize(1280, 800);
   await js(() => window.oab.tabs.create());
   await until("new-tab composer shows the model switcher", () => js(() => Boolean(document.querySelector(".agent-panel.new-tab.empty #agent-model-switcher"))));
-  assert.equal((await switcher()).label, "DeepSeek Flash", "the trigger shows the default model's short name");
+  await until("the trigger shows the default model's short name", async () => (await switcher()).label === "DeepSeek Flash");
 
   // The menu lists only runnable models: the keyless default stays with an explicit badge, the
   // custom endpoint appears, the note explains the timing, and the manage action stays pinned.
@@ -410,25 +465,26 @@ async function verifyModelSwitcher(window, js, settingsFile) {
   });
   await until("the successful retry clears the error report", () => js(() => !document.querySelector(".agent-action-error")));
 
-  // The pinned footer opens the settings page; closing it returns focus to the switcher trigger.
+  // The pinned footer opens the settings tab; closing it restores the previous tab.
   await click("#agent-model-switcher");
   await js(() => [...document.querySelectorAll("#agent-model-switcher-menu button")].find((button) => button.textContent === "管理供应商与 Key…").click());
-  await until("the manage action opens the settings page", () => js(() => Boolean(document.querySelector('.settings[role="dialog"] #settings-provider'))));
-  await click('button[aria-label="Close settings"]');
-  await until("closing settings returns focus to the switcher trigger", () => js(() => !document.querySelector(".settings") && document.activeElement?.id === "agent-model-switcher"));
+  await until("the manage action opens the settings page", () => js(() => Boolean(document.querySelector('.settings:not([hidden]) #settings-provider'))));
+  await closeSettingsTab(js);
+  await until("closing settings restores the previous tab's switcher", () => js(() => !document.querySelector(".settings") && Boolean(document.querySelector(".agent-panel.new-tab #agent-model-switcher"))));
 
   // The message footer shows the model the task actually announced (the `model` event), not the
   // current default; each tab's conversation keeps its own model (ADR 0014).
   ipcMain.removeHandler("agent:prompt");
   let promptSeq = 0;
-  ipcMain.handle("agent:prompt", () => {
+  const respondWithModel = () => {
     const taskId = `model-${++promptSeq}`;
     // Emitted with the task established and before the panel learns the task id, like the shell.
     window.webContents.send("agent:event", taskId, { kind: "model", providerId: "anthropic", providerName: "Anthropic", modelId: `claude-${taskId}`, modelName: `任务模型 ${taskId}` });
     window.webContents.send("agent:event", taskId, { kind: "message", text: `${taskId} 的回答` });
     window.webContents.send("agent:event", taskId, { kind: "done", id: promptSeq, text: `${taskId} 的回答`, sessionFile: "" });
     return Promise.resolve(taskId);
-  });
+  };
+  ipcMain.handle("agent:prompt", respondWithModel);
   const listTabs = () => js(async () => await window.oab.tabs.list());
   const submit = async (text) => {
     await js(composerSet, COMPOSER, text);
@@ -441,6 +497,35 @@ async function verifyModelSwitcher(window, js, settingsFile) {
     (await footer()).includes("任务模型 model-1") && (await switcher()).label === "Alpha Model");
   assert(await js(() => document.querySelectorAll(".agent-log .entry").length === 3), "the model event renders no entry of its own");
 
+  // A task that interleaves text with tool calls produces several messages, but the model line is a
+  // caption on the finished reply, not on each message: none while the task runs, one under the
+  // last reply once it is done.
+  ipcMain.removeHandler("agent:prompt");
+  let multiTaskId = null;
+  ipcMain.handle("agent:prompt", () => {
+    multiTaskId = "model-multi";
+    const send = (event) => window.webContents.send("agent:event", multiTaskId, event);
+    send({ kind: "model", providerId: "anthropic", providerName: "Anthropic", modelId: "claude-multi", modelName: "任务模型 multi" });
+    send({ kind: "message", text: "先看一下当前标签页" });
+    send({ kind: "tool", phase: "start", callId: "c1", tool: "list_tabs", input: "{}" });
+    send({ kind: "tool", phase: "end", callId: "c1", tool: "list_tabs", input: "{}", output: "[]", durationMs: 5 });
+    send({ kind: "message", text: "只有一个 400，接下来排查" });
+    return Promise.resolve(multiTaskId);
+  });
+  await submit("多消息任务的模型行");
+  // The two replies of this task, in order; earlier tasks of the conversation stay out of the count.
+  const multiRepliesSource = `[...document.querySelectorAll(".agent-log .entry.agent:not(.error)")].filter((el) => /^(先看一下当前标签页|只有一个 400)/.test(el.textContent))`;
+  const multiReplies = () => js((source) => eval(source).map((el) => ({ footer: el.querySelector(".message-footer")?.textContent ?? "" })), multiRepliesSource);
+  await until("both messages of the running task are on screen", async () => (await multiReplies()).length === 2);
+  assert.equal((await multiReplies()).filter((el) => el.footer).length, 0, "no footer (copy, fork, regenerate or model line) while the task is still running");
+  window.webContents.send("agent:event", multiTaskId, { kind: "done", id: 99, text: "只有一个 400，接下来排查", sessionFile: "" });
+  await until("the finished task shows one footer under its last reply", async () => {
+    const replies = await multiReplies();
+    return replies.filter((el) => el.footer).length === 1 && replies[1].footer.includes("任务模型 multi");
+  });
+
+  ipcMain.removeHandler("agent:prompt");
+  ipcMain.handle("agent:prompt", respondWithModel);
   await js(() => window.oab.tabs.create());
   await until("second blank tab starts a fresh conversation", () => js(() => Boolean(document.querySelector(".agent-panel.new-tab.empty [role='textbox'][aria-label='输入任务']"))));
   const secondTab = (await listTabs()).find((tab) => tab.active).id;
@@ -1189,14 +1274,13 @@ async function verifyThemePreference(js, settingsFile) {
   const themeSelect = "#settings-theme";
   const openAppearance = async () => {
     await js((selector) => document.querySelector(selector).click(), settingsButton);
-    await until("settings takes focus before theme selection", () => js(() => document.activeElement?.matches('button[aria-label="Close settings"]')));
+    await until("settings takes focus before theme selection", () => js(() => document.activeElement?.matches('input[aria-label="搜索设置"]')));
     await js(() => Array.from(document.querySelectorAll(".settings-nav button")).find((button) => button.textContent === "外观与行为").click());
     await until("theme selector ready", () => js((selector) => Boolean(document.querySelector(selector)), themeSelect));
   };
   const closeSettings = async () => {
-    await js(() => document.querySelector('button[aria-label="Close settings"]').click());
-    await until("theme settings restore focus", () => js((selector) =>
-      !document.querySelector(".settings") && document.activeElement?.matches(selector), settingsButton));
+    await closeSettingsTab(js);
+    await until("theme settings tab closes", () => js(() => !document.querySelector(".settings")));
   };
   const theme = () => js((selector) => document.querySelector(selector).dataset.value, themeSelect);
   const pickTheme = async (preference) => {
@@ -1600,9 +1684,9 @@ async function verifyShellUi(window, js) {
           });
         }
         await click(settings);
-        await until("settings focus and native view hidden", async () => !page.getVisible() && await focused('button[aria-label="Close settings"]'));
-        await key("Escape");
-        await until("settings Escape restores view and focus", async () => page.getVisible() && await focused(settings));
+        await until("settings focus and native view hidden", async () => !page.getVisible() && await focused('input[aria-label="搜索设置"]'));
+        await closeSettingsTab(js);
+        await until("closing the settings tab restores the native view", async () => page.getVisible() && !await js(() => document.querySelector(".settings")));
       }
     }
   }

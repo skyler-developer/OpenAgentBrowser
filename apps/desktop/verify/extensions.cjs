@@ -135,10 +135,13 @@ async function runStage(stage, profile, baseUrl, knownId) {
     };
     const openSettings = async () => {
       await js(() => document.querySelector('button[aria-label="管理 Chrome 扩展"]').click());
-      await until("extension settings", () => js(() => Boolean(document.querySelector(".chrome-extension-settings"))));
+      await until("extension settings", () => js(() => Boolean(document.querySelector(".settings:not([hidden]) .chrome-extension-settings"))));
     };
     const closeSettings = async () => {
-      await js(() => document.querySelector('button[aria-label="Close settings"]').click());
+      await js(async () => {
+        const active = (await window.oab.tabs.list()).find((tab) => tab.active);
+        if (active?.url === "oab://settings") await window.oab.tabs.close(active.id);
+      });
       await until("settings closed", () => js(() => !document.querySelector(".settings")));
     };
 
@@ -246,6 +249,7 @@ async function runStage(stage, profile, baseUrl, knownId) {
         tabs.find((tab) => tab.active)?.url.includes("/options.html"))));
       let tabs = await js(() => window.oab.tabs.list());
       const optionsTab = tabs.find((tab) => tab.active);
+      assert(tabs.some((tab) => tab.url === "oab://settings" && !tab.active), "opening extension options keeps the settings tab");
       const options = webContents.fromId(optionsTab.webContentsId);
       await until("service worker, storage and tabs.query", () => options.executeJavaScript(`window.runProbe().then((result) =>
         result.ok && result.stored.optionsProbe && result.stored.workerStarted && result.hasHttpTab && result.tabCount >= 2)`).catch(() => false));

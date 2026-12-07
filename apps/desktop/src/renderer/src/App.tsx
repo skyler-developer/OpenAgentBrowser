@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { LAYOUT } from "../../shared/ipc";
+import { isSettingsUrl, LAYOUT } from "../../shared/ipc";
 import { useSyncExternalStore, type CSSProperties } from "react";
 import { conversations } from "./conversations";
 import type { BookmarkEntry, LayoutState, ModelSelectionUpdate, TabLayout, TabSummary } from "../../shared/ipc";
@@ -24,8 +24,8 @@ import type { ProductUiPlugin } from "@oab/plugin-sdk";
 import { bindProductTabs } from "./product-plugin-host/tabs";
 
 /** Page-area overlays hide the native page views while they are open. */
-type Overlay = "none" | "taskHistory" | "settings" | "browserHistory" | "downloads";
-const PAGE_OVERLAYS: Overlay[] = ["settings", "browserHistory", "downloads"];
+type Overlay = "none" | "taskHistory" | "browserHistory" | "downloads";
+const PAGE_OVERLAYS: Overlay[] = ["browserHistory", "downloads"];
 const PANEL_RESIZER_WIDTH = 12;
 const HISTORY_EXIT_MS = 160;
 const clampPanelWidth = (width: number) => Math.max(280, Math.min(560, Math.round(width)));
@@ -59,7 +59,7 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
       return next;
     });
   };
-  const [tabs, setTabs] = useState<TabSummary[]>([]);
+  const [{ tabs, settingsTabId }, setTabState] = useState<{ tabs: TabSummary[]; settingsTabId?: string }>({ tabs: [] });
   const [overlay, setOverlay] = useState<Overlay>("none");
   const [tabLayout, setTabLayout] = useState<TabLayout>("horizontal");
   const [railCollapsed, setRailCollapsed] = useState(false);
@@ -73,7 +73,7 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
   const [panelDragging, setPanelDragging] = useState(false);
   const [historyLeaving, setHistoryLeaving] = useState(false);
   const [chromeExtensionsAvailable, setChromeExtensionsAvailable] = useState(false);
-  const [pluginsRequest, setPluginsRequest] = useState(0);
+  const [pluginsRequest, setPluginsRequest] = useState<{ tabId: string; sequence: number }>();
   const [bookmarks, setBookmarks] = useState<BookmarkEntry[]>([]);
   const [modelView, setModelView] = useState<ModelSelectionView | null>(null);
   const [findOpen, setFindOpen] = useState(false);
@@ -139,7 +139,17 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
       setHistoryLeaving(false);
     }, HISTORY_EXIT_MS);
   }, [cancelHistoryExit]);
+  const openSettings = useCallback((showPlugins = false) => {
+    closeOverlay(false);
+    setFindOpen(false);
+    void window.oab.settings.open().then((tabId) => {
+      if (showPlugins) setPluginsRequest((request) => ({ tabId, sequence: (request?.sequence ?? 0) + 1 }));
+    }).catch(() => setPluginError("无法打开设置，请重试"));
+  }, [closeOverlay]);
   const active = tabs.find((t) => t.active);
+  const settingsActive = Boolean(active && isSettingsUrl(active.url));
+  const settingsVisible = settingsActive && !PAGE_OVERLAYS.includes(overlay);
+  const sidebarVisible = panelVisible && !settingsActive;
   // Horizontal Chrome-like strip by default; the vertical rail stays available from the View menu.
   const vertical = tabLayout === "vertical";
   const railWidth = vertical ? (railCollapsed ? LAYOUT.railCollapsedWidth : LAYOUT.railWidth) : 0;
@@ -158,6 +168,12 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
 
   useEffect(() => {
     let useInitial = true;
+    const setTabs = (next: TabSummary[]) => setTabState((current) => ({
+      tabs: next,
+      // Keep the surface mounted when switching to a website, but only mount one copy of its form.
+      settingsTabId: next.find((tab) => tab.active && isSettingsUrl(tab.url))?.id ??
+        next.find((tab) => tab.id === current.settingsTabId && isSettingsUrl(tab.url))?.id,
+    }));
     const off = window.oab.tabs.onChanged((next) => { useInitial = false; setTabs(next); });
     void window.oab.tabs.list().then((initial) => { if (useInitial) setTabs(initial); }).catch(() => undefined);
     return () => { useInitial = false; off(); };
@@ -178,21 +194,24 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
     knownTabs.current = live;
   }, [tabs]);
 
-  // The panel's model switcher reads the same selection slice; it refreshes when the settings
-  // overlay closes so edits made on the page appear without a reload.
+  // Settings can change with the tab in the background or in another window.
   useEffect(() => {
-    if (overlay === "settings") return;
-    let active = true;
-    void window.oab.settings.get().then((view) => {
-      if (active) setModelView({
-        selectedModel: { ...view.selectedModel },
-        modelByProvider: { ...view.modelByProvider },
-        customProviders: view.customProviders.map((provider) => ({ ...provider, models: provider.models.map((model) => ({ ...model })) })),
-        hasApiKeys: { ...view.hasApiKeys },
-      });
-    }).catch(() => undefined);
-    return () => { active = false; };
-  }, [overlay]);
+    let request = 0;
+    const refresh = () => {
+      const id = ++request;
+      void window.oab.settings.get().then((view) => {
+        if (id === request) setModelView({
+          selectedModel: view.selectedModel,
+          modelByProvider: view.modelByProvider,
+          customProviders: view.customProviders,
+          hasApiKeys: view.hasApiKeys,
+        });
+      }).catch(() => undefined);
+    };
+    const off = window.oab.settings.onChanged(refresh);
+    refresh();
+    return () => { ++request; off(); };
+  }, []);
 
   // Saves a selection picked in the panel's model switcher; the switcher keeps its previous
   // selection on screen when this rejects (a failed save leaves nothing changed).
@@ -251,7 +270,7 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
 
   useEffect(() => {
     const style = document.documentElement.style;
-    style.setProperty("--panel-w", `${panelVisible ? panelWidth : 0}px`);
+    style.setProperty("--panel-w", `${sidebarVisible ? panelWidth : 0}px`);
     style.setProperty("--rail-w", `${railWidth}px`);
     style.setProperty("--strip-top", `${stripTop}px`);
     // The header is the tab strip plus the omnibox row; the page area (and the panel beside it)
@@ -263,8 +282,8 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
     style.setProperty("--panel-top", `${vertical ? pageTop : pageTop + band}px`);
     // The toolbar is always above the sidebar. Only the bookmark band shares the sidebar's
     // horizontal space in the vertical layout.
-    style.setProperty("--topbar-right", vertical ? `${panelVisible ? panelWidth : 0}px` : "0px");
-  }, [panelVisible, panelWidth, railWidth, stripTop, pageTop, band, vertical]);
+    style.setProperty("--topbar-right", vertical ? `${sidebarVisible ? panelWidth : 0}px` : "0px");
+  }, [sidebarVisible, panelWidth, railWidth, stripTop, pageTop, band, vertical]);
 
   const pageHidden = PAGE_OVERLAYS.includes(overlay);
   useEffect(() => {
@@ -281,18 +300,19 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
       frame = requestAnimationFrame(() => {
         if (cancelled || generation !== visibilityRequest.current || overlayRef.current !== overlay || document.querySelector(".permission-pop")) return;
         if (PAGE_OVERLAYS.includes(overlay)) {
-          const surface = document.querySelector<HTMLElement>(overlay === "settings" ? ".settings" : ".page-overlay");
+          const surface = document.querySelector<HTMLElement>(".page-overlay");
           // The visibility round-trip can resolve after the user has already focused a field.
           // Only choose the initial target while focus is still outside this surface.
           if (surface?.contains(document.activeElement)) return;
           const target = overlay === "browserHistory"
             ? surface?.querySelector<HTMLElement>(".page-overlay-search")
-            : surface?.querySelector<HTMLElement>(overlay === "settings" ? ".settings-head button" : ".page-overlay-head button");
+            : surface?.querySelector<HTMLElement>(".page-overlay-head button");
           (target ?? surface)?.focus({ preventScroll: true });
         } else if (overlay === "none" && restoreFocus.current) {
           restoreFocus.current = false;
           const target = returnFocus.current;
           if (target?.isConnected && !target.closest("[inert]") && !target.matches(":disabled")) target.focus({ preventScroll: true });
+          else if (settingsActive) document.querySelector<HTMLInputElement>(".settings-search-field input")?.focus({ preventScroll: true });
           else if (panelVisibleRef.current || isNewTab) panel.current?.focusComposer();
           else (settingsTrigger.current ?? chatTrigger.current)?.focus({ preventScroll: true });
         }
@@ -300,7 +320,7 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
     };
     void pageVisibility.current.then(focusSurface, () => { /* Never focus a page still covered by a native view. */ });
     return () => { cancelled = true; cancelAnimationFrame(frame); };
-  }, [overlay, isNewTab]);
+  }, [overlay, isNewTab, settingsActive]);
 
   useEffect(() => {
     const onEscape = (event: KeyboardEvent) => {
@@ -317,21 +337,27 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
 
   // Menu-driven actions (⌘D / ⌘F / ⌘Y / ⌘⇧J and the Bookmarks bar toggle).
   useEffect(() => {
+    const offSettings = window.oab.shell.onOpenSettings(() => openSettings());
     const offHistory = window.oab.shell.onOpenHistory(() => openOverlay("browserHistory"));
     const offDownloads = window.oab.shell.onOpenDownloads(() => openOverlay("downloads"));
     const offFind = window.oab.shell.onOpenFind(() => {
       const existing = document.querySelector<HTMLInputElement>(".findbar input");
       if (existing) { existing.focus(); existing.select(); return; }
       if (overlayRef.current !== "none") return;
+      if (settingsActive) {
+        document.querySelector<HTMLInputElement>(".settings-search-field input")?.focus();
+        return;
+      }
       findTrigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       setFindOpen(true);
     });
     return () => {
+      offSettings();
       offHistory();
       offDownloads();
       offFind();
     };
-  }, [openOverlay]);
+  }, [openOverlay, openSettings, settingsActive]);
 
   // ⌘D: toggle a bookmark for the current page. The star button does the same.
   const toggleBookmark = () => {
@@ -408,7 +434,7 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
           {chromeExtensionsAvailable ? <ChromeExtensionActions tabId={active?.webContentsId ?? -1} /> : null}
           {chromeExtensionsAvailable ? (
             <button type="button" className="nav" title="管理 Chrome 扩展" aria-label="管理 Chrome 扩展"
-              onClick={(event) => { setPluginsRequest((value) => value + 1); openOverlay("settings", event.currentTarget); }}>
+              onClick={() => openSettings(true)}>
               <ToolbarIcon kind="puzzle" />
             </button>
           ) : null}
@@ -423,10 +449,10 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
             <ToolbarIcon kind="window" />
           </button>
           <DownloadsIndicator open={overlay === "downloads"} onToggle={(trigger) => overlay === "downloads" ? closeOverlay() : openOverlay("downloads", trigger)} />
-          <button ref={settingsTrigger} type="button" className={`nav ${overlay === "settings" ? "on" : ""}`} title="设置" aria-label="设置" aria-expanded={overlay === "settings"} onClick={(event) => overlay === "settings" ? closeOverlay() : openOverlay("settings", event.currentTarget)}>
+          <button ref={settingsTrigger} type="button" className="nav" title="设置" aria-label="设置" onClick={() => openSettings()}>
             <ToolbarIcon kind="settings" />
           </button>
-          {!newTabSurface ? <button
+          {!newTabSurface && !settingsActive ? <button
             ref={chatTrigger}
             type="button"
             className={`chat-toggle ${panelVisible ? "on" : ""}`}
@@ -441,7 +467,7 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
         </span>
       </div>
       {bookmarksBarVisible ? <BookmarksBar bookmarks={bookmarks} railWidth={railWidth} top={stripTop + LAYOUT.stripHeight} /> : null}
-      {panelVisible && !newTabSurface ? (
+      {sidebarVisible && !newTabSurface ? (
           <div
             className={`panel-resizer ${panelDragging ? "dragging" : ""}`}
             role="separator"
@@ -499,9 +525,9 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
           />
       ) : null}
       {/* Keep the task subscription alive even when the user collapses the panel. */}
-      <aside id="agent-sidebar" className={`sidebar ${newTabSurface ? "new-tab-surface" : ""}`} hidden={!panelVisible && !newTabSurface} aria-label="AI 助手" style={newTabSurface ? { "--history-column-width": `${historyColumnWidth}px` } as CSSProperties : { width: panelWidth }}>
-        <AgentPanel ref={panel} variant={newTabSurface ? "newTab" : "sidebar"} inert={(!panelVisible && !newTabSurface) || (overlay === "taskHistory" && !newTabSurface)} modelView={modelView} onModelSave={saveModelSelection} onOpenSettings={(trigger) => openOverlay("settings", trigger)} activeTab={active} panelWidth={panelWidth} onPanelWidthChange={(width) => { setPanelWidth(width); void window.oab.shell.setPanelWidth(width); }} historyOpen={overlay === "taskHistory"} onToggleHistory={(trigger) => { if (overlayRef.current === "taskHistory") closeOverlay(); else openOverlay("taskHistory", trigger); }} onPromptSent={() => { if (overlayRef.current === "taskHistory" && !newTabSurface) closeOverlay(false); }} />
-        {(panelVisible || newTabSurface) && (overlay === "taskHistory" || historyLeaving) ? (
+      <aside id="agent-sidebar" className={`sidebar ${newTabSurface ? "new-tab-surface" : ""}`} hidden={!sidebarVisible && !newTabSurface} aria-label="AI 助手" style={newTabSurface ? { "--history-column-width": `${historyColumnWidth}px` } as CSSProperties : { width: panelWidth }}>
+        <AgentPanel ref={panel} variant={newTabSurface ? "newTab" : "sidebar"} inert={(!sidebarVisible && !newTabSurface) || (overlay === "taskHistory" && !newTabSurface)} modelView={modelView} onModelSave={saveModelSelection} onOpenSettings={() => openSettings()} activeTab={settingsActive ? undefined : active} panelWidth={panelWidth} onPanelWidthChange={(width) => { setPanelWidth(width); void window.oab.shell.setPanelWidth(width); }} historyOpen={overlay === "taskHistory"} onToggleHistory={(trigger) => { if (overlayRef.current === "taskHistory") closeOverlay(); else openOverlay("taskHistory", trigger); }} onPromptSent={() => { if (overlayRef.current === "taskHistory" && !newTabSurface) closeOverlay(false); }} />
+        {(sidebarVisible || newTabSurface) && (overlay === "taskHistory" || historyLeaving) ? (
           <HistoryDrawer
             variant={newTabSurface ? "column" : "overlay"}
             closing={historyLeaving}
@@ -518,7 +544,7 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
           />
         ) : null}
       </aside>
-      {findOpen && overlay === "none" ? (
+      {findOpen && !settingsActive && overlay === "none" ? (
         <FindBar
           top={stripTop + 3}
           onClose={() => {
@@ -544,9 +570,13 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
           </div>
         </main>
       ) : null}
-      {overlay === "settings" ? <SettingsPage railWidth={railWidth} onClose={() => closeOverlay()} pluginsRequest={pluginsRequest} productPluginOptions={productPlugins.flatMap((plugin) => plugin.optional ? [{
-        id: plugin.id, ...plugin.optional, enabled: enabledProductPlugins.has(plugin.id), toggle: () => toggleProductPlugin(plugin),
-      }] : [])} /> : null}
+      {settingsTabId ? (
+        <SettingsPage key={settingsTabId} tabId={settingsTabId} visible={settingsVisible}
+          pluginsRequest={pluginsRequest?.tabId === settingsTabId ? pluginsRequest.sequence : 0}
+          productPluginOptions={productPlugins.flatMap((plugin) => plugin.optional ? [{
+            id: plugin.id, ...plugin.optional, enabled: enabledProductPlugins.has(plugin.id), toggle: () => toggleProductPlugin(plugin),
+          }] : [])} />
+      ) : null}
       {overlay === "browserHistory" ? <HistoryPage railWidth={railWidth} onClose={() => closeOverlay()} /> : null}
       {overlay === "downloads" ? <DownloadsPage railWidth={railWidth} onClose={() => closeOverlay()} /> : null}
       <PermissionPrompt railWidth={railWidth} top={stripTop} />

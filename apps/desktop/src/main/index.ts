@@ -10,6 +10,7 @@ import type { ProductMenuItem, ProductMenuRequest } from "@oab/plugin-sdk";
 import {
   IPC,
   LAYOUT,
+  isSettingsUrl,
   type AgentState,
   type AppSettingsView,
   type ConversationDetail,
@@ -44,6 +45,7 @@ import { ZoomStore } from "./zoom-store";
 import { PluginHost } from "./plugin-host";
 import { isRevealPathAllowed, ProjectStore } from "./project-store";
 import { parsePromptImages, parsePromptMarkup } from "./prompt-images";
+import { parsePromptHtmlContent, parsePromptReferences } from "./prompt-references";
 import type { PluginAction, PluginResult, PluginView } from "../shared/plugins";
 
 /** The persistent partition keeps logins across launches (ADR 0007). */
@@ -54,7 +56,6 @@ const APP_NAME = "PI 浏览器";
 const IS_MAC = process.platform === "darwin";
 // Must run before whenReady: Electron derives the userData path from this name.
 app.setName(APP_NAME);
-
 function shellBackgroundColor(): string {
   return nativeTheme.shouldUseDarkColors ? "#1f1f23" : "#f4f4f5";
 }
@@ -254,6 +255,10 @@ export class ShellApp {
   private attachSession(target: Electron.Session): void {
     if (this.attachedSessions.has(target)) return;
     this.attachedSessions.add(target);
+    // The response is only a history entry for Chromium. Its native view has no privileged preload.
+    target.protocol.handle("oab", ({ url }) => isSettingsUrl(url)
+      ? new Response("<!doctype html><meta charset=utf-8><title>设置</title>", { headers: { "Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'" } })
+      : new Response(null, { status: 404 }));
     this.downloads.attach(target);
     target.setPermissionRequestHandler((webContents, permission, callback) => {
       this.requestPermission(webContents.id, permission, callback);
@@ -481,6 +486,7 @@ export class ShellApp {
       zoomLevel: (host) => this.zoom.get(host),
       onZoomChange: (host, level) => this.zoom.set(host, level),
       onFindResult: (result) => win.webContents.send(IPC.TABS_FIND_RESULT, result),
+      onReloadSettings: (tabId) => sendToShell(IPC.SETTINGS_RELOAD, tabId),
       networkLog,
       onPageInteract: () => this.dismissOmniboxPopup(shellRecord),
       onEmpty: () => {
@@ -560,11 +566,18 @@ export class ShellApp {
     });
 
     let previousMembership: string | undefined;
+    let focusedSettingsId: string | undefined;
     tabs.onChange(() => {
       if (win.isDestroyed()) return;
       const list = tabs.list() satisfies TabSummary[];
       const active = list.find((tab) => tab.active);
       if (shellRecord.siteInfo && (active?.navigationError || shellRecord.siteInfo.context !== `${active?.id}:${active?.url}`)) shellRecord.siteInfo.close();
+      const settingsId = active && isSettingsUrl(active.url) ? active.id : undefined;
+      if (settingsId && settingsId !== focusedSettingsId) {
+        this.dismissOmniboxPopup(shellRecord);
+        win.webContents.focus();
+      }
+      focusedSettingsId = settingsId;
       win.webContents.send(IPC.TABS_CHANGED, list);
       const membership = JSON.stringify(list.map(({ id, pinned }) => [id, pinned]));
       if (membership !== previousMembership) win.webContents.send(IPC.PLUGINS_CHANGED, this.pluginView(shellRecord));
@@ -1430,12 +1443,14 @@ export class ShellApp {
     ipcMain.handle(IPC.AGENT_SET_MODE, perWindow((s, mode) => s.agent.setMode(mode as AgentMode)));
     ipcMain.handle(IPC.AGENT_RESET, perWindow((s) => s.agent.reset()));
     ipcMain.handle(IPC.AGENT_PROMPT, async (event, text, options) => {
-      const raw = (options ?? {}) as { conversation?: unknown; continued?: unknown; projectId?: unknown; images?: unknown; markup?: unknown; model?: unknown; mode?: unknown };
+      const raw = (options ?? {}) as { conversation?: unknown; continued?: unknown; projectId?: unknown; images?: unknown; markup?: unknown; references?: unknown; htmlContent?: unknown; model?: unknown; mode?: unknown };
       if (raw.projectId !== undefined && raw.projectId !== null && typeof raw.projectId !== "string") throw new Error("无效的项目 ID");
       const conversation = typeof raw.conversation === "string" && raw.conversation ? raw.conversation : undefined;
       const project = typeof raw.projectId === "string" ? await this.resolvePromptProject(raw.projectId, conversation) : null;
       const images = parsePromptImages(raw.images);
       const markup = parsePromptMarkup(raw.markup);
+      const references = parsePromptReferences(raw.references);
+      const htmlContent = parsePromptHtmlContent(raw.htmlContent);
       // The conversation's sticky mode (F5); validated like every other field at the boundary.
       const promptMode: AgentMode | undefined = raw.mode === "chat" || raw.mode === "local" ? raw.mode : undefined;
       // Only provider/model ids cross the IPC boundary; the full provider settings and the key are
@@ -1451,12 +1466,13 @@ export class ShellApp {
         const apiKey = (await this.settingsStore.loadApiKey(provider.id)) ?? "";
         modelOverride = { provider, apiKey };
       }
-      if (!String(text).trim() && !images.length) throw new Error("请输入任务或粘贴一张图片");
+      if (!String(text).trim() && !images.length && !references.length) throw new Error("请输入任务或粘贴一张图片");
       const promptOptions = {
         ...(conversation ? { conversation } : {}),
         ...(raw.continued === true ? { continued: true } : {}),
         project,
         ...(images.length ? { images, ...(markup ? { markup } : {}) } : {}),
+        ...(references.length ? { references, ...(htmlContent ? { htmlContent } : {}) } : {}),
         ...(modelOverride ? { modelOverride } : {}),
         // The conversation's sticky mode (F5), validated above.
         ...(promptMode ? { mode: promptMode } : {}),
@@ -1484,6 +1500,7 @@ export class ShellApp {
     ipcMain.handle(IPC.HISTORY_FORK, perWindow((s, sessionFile, turnIndex) =>
       this.forkConversation(s.agent, String(sessionFile), typeof turnIndex === "number" ? turnIndex : undefined)));
 
+    ipcMain.handle(IPC.SETTINGS_OPEN, perWindow((s) => s.tabs.openSettings()));
     ipcMain.handle(IPC.SETTINGS_GET, () => this.settingsView());
     ipcMain.handle(IPC.SETTINGS_SAVE, async (_e, next: unknown) => {
       // Persist first, commit after: a failed write leaves the previous settings fully in effect.
@@ -1497,6 +1514,7 @@ export class ShellApp {
         shell.tabs.layout();
         shell.win.webContents.send(IPC.SHELL_LAYOUT_CHANGED, this.layoutState(shell));
       }
+      this.publishSettingsChange();
       await Promise.all([...this.shells.values()].map((shell) => shell.agent.updateSettings()));
     });
     ipcMain.handle(IPC.SETTINGS_SET_THEME, (_e, theme: unknown) => {
@@ -1512,12 +1530,14 @@ export class ShellApp {
       if (typeof providerId !== "string" || !providerId || providerId.length > 64) throw new Error("无效的供应商 ID");
       if (typeof key !== "string" || !key) throw new Error("无效的 API Key");
       const result = await this.settingsStore.saveApiKey(providerId, key.trim());
+      this.publishSettingsChange();
       await Promise.all([...this.shells.values()].map((shell) => shell.agent.updateSettings()));
       return result;
     });
     ipcMain.handle(IPC.SETTINGS_CLEAR_KEY, async (_e, providerId: unknown) => {
       if (typeof providerId !== "string" || !providerId || providerId.length > 64) throw new Error("无效的供应商 ID");
       await this.settingsStore.clearApiKey(providerId);
+      this.publishSettingsChange();
       await Promise.all([...this.shells.values()].map((shell) => shell.agent.updateSettings()));
     });
     ipcMain.handle(IPC.SETTINGS_MODEL_CATALOG, perWindow(async (s) => ({ providers: await s.agent.modelCatalog() })));
@@ -1554,6 +1574,12 @@ export class ShellApp {
         this.projectPickerActive = false;
       }
     }));
+  }
+
+  private publishSettingsChange(): void {
+    for (const { win } of this.shells.values()) {
+      if (!win.isDestroyed()) win.webContents.send(IPC.SETTINGS_CHANGED);
+    }
   }
 
   /** Rebuilds the application menu (C11). Re-run when settings that the menu reflects change. */
@@ -1638,6 +1664,7 @@ export class ShellApp {
         onFindNext: () => this.forEachShell((s) => s.win.webContents.send(IPC.SHELL_FIND_NEXT)),
         onFindPrevious: () => this.forEachShell((s) => s.win.webContents.send(IPC.SHELL_FIND_PREVIOUS)),
         onPrint: () => this.forEachShell((s) => s.tabs.print()),
+        onOpenSettings: () => this.forEachShell((s) => s.win.webContents.send(IPC.SHELL_OPEN_SETTINGS)),
         onOpenHistory: () => this.forEachShell((s) => s.win.webContents.send(IPC.SHELL_OPEN_HISTORY)),
         onOpenDownloads: () => this.forEachShell((s) => s.win.webContents.send(IPC.SHELL_OPEN_DOWNLOADS)),
         onToggleBookmark: () => this.forEachShell((s) => s.win.webContents.send(IPC.SHELL_TOGGLE_BOOKMARK)),
@@ -1660,7 +1687,7 @@ export class ShellApp {
     if (focused) fn(focused);
   }
 
-  /** Whether the settings page is covering the page area; keeps new windows consistent. */
+  /** Whether a window-level overlay is covering the page area. */
   setPageHidden(hidden: boolean): void {
     this.pageHidden = hidden;
   }

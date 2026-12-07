@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import type { AppSettingsUpdate, AppSettingsView, ThemePreference } from "../../shared/ipc";
 
@@ -28,6 +28,7 @@ const SHORTCUTS: Array<[string, string]> = [
   ["⌘1–⌘8 / ⌘9", "选择第 n 个标签 / 最后一个标签"],
   ["⌃⇥ / ⌃⇧⇥", "切换到下一个 / 上一个标签"],
   ["⌘L", "聚焦地址栏"],
+  ["⌘,", "打开设置"],
   ["⌘⇧L", "折叠标签栏（垂直布局）"],
   ["⌘\\", "显示 / 隐藏 Agent 面板"],
   ["⌘F / ⌘G", "页内查找 / 下一个匹配"],
@@ -123,15 +124,19 @@ function NoticeText({ notice, scope }: { notice: Notice | null; scope: Notice["s
   return <p className={`settings-notice ${notice.tone}`} role={notice.tone === "error" ? "alert" : "status"}>{notice.text}</p>;
 }
 
-// The settings page covers the native page area. Preferences apply immediately; text fields commit
-// on blur/Enter so half-written URLs, model IDs and domain lists never become active settings.
-export function SettingsPage({ railWidth, onClose, productPluginOptions, pluginsRequest = 0 }: {
-  railWidth: number;
-  onClose: () => void;
-  pluginsRequest?: number;
+// The settings tab is drawn by the shell. Preferences apply immediately; text fields commit on
+// blur/Enter or when the user leaves the tab.
+export function SettingsPage({ tabId, visible, productPluginOptions, pluginsRequest }: {
+  tabId: string;
+  visible: boolean;
+  pluginsRequest: number;
   productPluginOptions: readonly { id: string; label: string; description: string; enabled: boolean; toggle: () => void }[];
 }) {
-  const [section, setSection] = useState<Section>("ai");
+  const [navigation, setNavigation] = useState<{ section: Section; handledRequest: number }>(() => ({
+    section: pluginsRequest ? "plugins" : "ai", handledRequest: pluginsRequest,
+  }));
+  const section = navigation.handledRequest === pluginsRequest ? navigation.section : "plugins";
+  const setSection = (next: Section) => setNavigation({ section: next, handledRequest: pluginsRequest });
   const [view, setView] = useState<AppSettingsView | null>(null);
   const [draft, setDraft] = useState<ModelSettingsDraft | null>(null);
   const [loadAttempt, setLoadAttempt] = useState(0);
@@ -147,14 +152,11 @@ export function SettingsPage({ railWidth, onClose, productPluginOptions, plugins
   const [activeResult, setActiveResult] = useState(0);
   const [highlight, setHighlight] = useState("");
   const [confirmClear, setConfirmClear] = useState(false);
-  const [closePending, setClosePending] = useState(false);
-
   const draftRef = useRef<ModelSettingsDraft | null>(null);
-  const savedSnapshot = useRef("");
+  const savedDraft = useRef<ModelSettingsDraft | null>(null);
   const savePromise = useRef<Promise<boolean> | null>(null);
   const mounted = useRef(true);
   const actionPending = useRef(false);
-  const closePendingRef = useRef(false);
   const themeRequest = useRef(0);
   const bodyRef = useRef<HTMLElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -178,7 +180,7 @@ export function SettingsPage({ railWidth, onClose, productPluginOptions, plugins
       const next = editableSettings(value);
       setView({ ...value, theme: latestTheme ?? value.theme });
       draftRef.current = next;
-      savedSnapshot.current = JSON.stringify(next);
+      savedDraft.current = next;
       setDraft(next);
       setBlockedText(value.blockedSites.join("\n"));
       setSaveState("saved");
@@ -193,14 +195,34 @@ export function SettingsPage({ railWidth, onClose, productPluginOptions, plugins
   }, [loadAttempt]);
 
   useEffect(() => {
+    let request = 0;
+    const refresh = () => {
+      const previous = draftRef.current;
+      if (!previous || JSON.stringify(previous) !== JSON.stringify(savedDraft.current)) return;
+      const id = ++request;
+      void window.oab.settings.get().then((value) => {
+        // A newer edit or reload owns the form now. Don't reset it with an older snapshot.
+        if (id !== request || previous !== draftRef.current || previous !== savedDraft.current) return;
+        const next = editableSettings(value);
+        draftRef.current = next;
+        savedDraft.current = next;
+        setDraft(next);
+        setView((current) => current ? { ...value, theme: current.theme } : current);
+        if (JSON.stringify(previous.blockedSites) !== JSON.stringify(next.blockedSites)) setBlockedText(next.blockedSites.join("\n"));
+      }).catch(() => undefined);
+    };
+    const off = window.oab.settings.onChanged(refresh);
+    if (visible) refresh();
+    return () => { ++request; off(); };
+  }, [visible]);
+
+  useEffect(() => {
     bodyRef.current?.scrollTo({ top: 0 });
   }, [section]);
 
-  useEffect(() => {
-    if (pluginsRequest === 0) return;
-    const frame = requestAnimationFrame(() => setSection("plugins"));
-    return () => cancelAnimationFrame(frame);
-  }, [pluginsRequest]);
+  useLayoutEffect(() => {
+    if (visible && !document.querySelector(".permission-pop")) searchRef.current?.focus({ preventScroll: true });
+  }, [visible]);
 
   useEffect(() => {
     if (!highlight) return;
@@ -226,7 +248,7 @@ export function SettingsPage({ railWidth, onClose, productPluginOptions, plugins
       if (!saved) return false;
       if (savePromise.current === pending) savePromise.current = null;
       if (!draftRef.current) return false;
-      if (JSON.stringify(draftRef.current) === savedSnapshot.current) {
+      if (JSON.stringify(draftRef.current) === JSON.stringify(savedDraft.current)) {
         if (mounted.current) {
           setSaveState("saved");
           setSaveError("");
@@ -245,7 +267,7 @@ export function SettingsPage({ railWidth, onClose, productPluginOptions, plugins
           blockedSites: [...current.blockedSites],
         };
         const snapshot = JSON.stringify(next);
-        if (snapshot === savedSnapshot.current) {
+        if (snapshot === JSON.stringify(savedDraft.current)) {
           if (mounted.current) {
             setSaveState("saved");
             setSaveError("");
@@ -265,8 +287,12 @@ export function SettingsPage({ railWidth, onClose, productPluginOptions, plugins
           setSaveError("");
         }
         try {
-          await window.oab.settings.save(next);
-          savedSnapshot.current = snapshot;
+          // A background settings tab may hold older values; write only the fields the user changed.
+          const patch = Object.fromEntries(Object.entries(next).filter(([key, value]) =>
+            JSON.stringify(value) !== JSON.stringify(savedDraft.current?.[key as keyof ModelSettingsDraft]),
+          )) as Partial<AppSettingsUpdate>;
+          await window.oab.settings.save(patch);
+          savedDraft.current = next;
         } catch {
           if (mounted.current) {
             setSaveState("error");
@@ -299,24 +325,28 @@ export function SettingsPage({ railWidth, onClose, productPluginOptions, plugins
     if (event.key === "Enter" && !event.nativeEvent.isComposing) {
       event.preventDefault();
       event.currentTarget.blur();
-      void persist();
+      void persist(true);
     }
   };
 
-  const requestClose = useCallback(async () => {
-    if (closePendingRef.current) return;
-    if (!draftRef.current) {
-      onClose();
-      return;
-    }
-    closePendingRef.current = true;
-    setClosePending(true);
-    let saved = await persist(true);
-    while (saved && draftRef.current && JSON.stringify(draftRef.current) !== savedSnapshot.current) saved = await persist(true);
-    if (saved) onClose();
-    closePendingRef.current = false;
-    if (mounted.current) setClosePending(false);
-  }, [onClose, persist]);
+  useLayoutEffect(() => {
+    if (!visible) return;
+    return () => {
+      // Closing, navigating away or switching with the keyboard can remove focus without a blur event.
+      if (draftRef.current && JSON.stringify(draftRef.current) !== JSON.stringify(savedDraft.current)) void persist(true);
+    };
+  }, [visible, persist]);
+
+  useEffect(() => window.oab.settings.onReload((id) => {
+    if (id !== tabId) return;
+    void (async () => {
+      if (draftRef.current && !await persist(true)) return;
+      if (mounted.current) {
+        setLoadError("");
+        setLoadAttempt((attempt) => attempt + 1);
+      }
+    })();
+  }), [tabId, persist]);
 
   const runAction = async (scope: Notice["scope"], label: string, action: () => Promise<void>) => {
     if (actionPending.current) return;
@@ -392,8 +422,9 @@ export function SettingsPage({ railWidth, onClose, productPluginOptions, plugins
     setHighlight(item.target);
     requestAnimationFrame(() => requestAnimationFrame(() => {
       const target = document.getElementById(item.target);
-      target?.scrollIntoView({ block: "center" });
-      target?.focus({ preventScroll: true });
+      if (!target?.closest(".settings:not([hidden])")) return;
+      target.scrollIntoView({ block: "center" });
+      target.focus({ preventScroll: true });
     }));
   };
 
@@ -411,33 +442,27 @@ export function SettingsPage({ railWidth, onClose, productPluginOptions, plugins
   };
 
   const onSurfaceKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
+    if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (!confirmClear && !(query && (event.target as HTMLElement).closest(".settings-search"))) return;
     event.preventDefault();
     event.stopPropagation();
     if (confirmClear) {
       setConfirmClear(false);
       clearTriggerRef.current?.focus({ preventScroll: true });
-    } else if (query && (event.target as HTMLElement).closest(".settings-search")) {
+    } else {
       setQuery("");
       searchRef.current?.focus({ preventScroll: true });
-    } else {
-      void requestClose();
     }
   };
 
   const currentSection = SECTIONS.find((item) => item.id === section) ?? SECTIONS[0]!;
-  const saveText = closePending ? "正在保存并关闭…" : saveState === "saving" ? "正在保存…" : saveState === "dirty" ? "有未保存的更改" : saveState === "error" ? "设置未保存" : "所有更改已保存";
+  const saveText = saveState === "saving" ? "正在保存…" : saveState === "dirty" ? "有未保存的更改" : saveState === "error" ? "设置未保存" : "所有更改已保存";
 
   return (
-    <div className="settings" style={{ left: railWidth }} role="dialog" aria-labelledby="settings-title" tabIndex={-1} onKeyDown={onSurfaceKeyDown}>
+    <div className="settings" hidden={!visible} onKeyDown={onSurfaceKeyDown}>
       <header className="settings-head">
-        <h2 id="settings-title">设置</h2>
-        <div className="settings-head-actions">
-          <span className={`settings-save-state ${saveState}`} role="status" aria-live="polite">{saveText}</span>
-          <button className="nav settings-close" onClick={() => void requestClose()} aria-disabled={closePending} aria-label="Close settings" title="关闭设置（Esc）">
-            <SettingsIcon name="close" />
-          </button>
-        </div>
+        <h1 id="settings-title">设置</h1>
+        <span className={`settings-save-state ${saveState}`} role="status" aria-live="polite">{saveText}</span>
       </header>
       <div className="settings-layout">
         <aside className="settings-sidebar">
@@ -489,7 +514,7 @@ export function SettingsPage({ railWidth, onClose, productPluginOptions, plugins
             ))}
           </nav>
         </aside>
-        <main className="settings-body" ref={bodyRef} tabIndex={-1}>
+        <main className="settings-body" ref={bodyRef} aria-labelledby="settings-title" tabIndex={-1}>
           <div className="settings-content" key={section}>
             <header className="settings-page-heading">
               <h3>{currentSection.label}</h3>
@@ -530,7 +555,7 @@ export function SettingsPage({ railWidth, onClose, productPluginOptions, plugins
                   </SettingRow>
                   <SettingRow id="settings-workspace" title="交付目录" description="Agent 生成的文件保存在这里。任务发起时，此目录路径会作为工作目录信息提供给所选模型。" stacked>
                     <div className="settings-directory-editor">
-                      <input id="settings-workspace" aria-describedby="settings-workspace-description" value={draft.workspaceDir} spellCheck={false} onChange={(event) => updateDraft({ workspaceDir: event.target.value })} onBlur={() => void persist()} onKeyDown={commitOnEnter} />
+                      <input id="settings-workspace" aria-describedby="settings-workspace-description" value={draft.workspaceDir} spellCheck={false} onChange={(event) => updateDraft({ workspaceDir: event.target.value })} onBlur={() => void persist(true)} onKeyDown={commitOnEnter} />
                       <button className="settings-button" onClick={() => void pickDirectory()} disabled={!!busy}>{busy === "选择交付目录" ? "正在选择…" : "选择目录…"}</button>
                     </div>
                     <NoticeText notice={notice} scope="directory" />
@@ -604,7 +629,7 @@ export function SettingsPage({ railWidth, onClose, productPluginOptions, plugins
                       const text = event.target.value;
                       setBlockedText(text);
                       updateDraft({ blockedSites: text.split("\n").map((site) => site.trim()).filter(Boolean) });
-                    }} onBlur={() => void persist()} rows={5} placeholder={"bank.example.com\ninternal.example.com"} />
+                    }} onBlur={() => void persist(true)} rows={5} placeholder={"bank.example.com\ninternal.example.com"} />
                   </SettingRow>
                 </section>
                 <section className="settings-group" aria-labelledby="settings-data-group">
@@ -628,7 +653,7 @@ export function SettingsPage({ railWidth, onClose, productPluginOptions, plugins
 
             {section === "plugins" ? (
               <div className="settings-plugin-list" id="settings-plugins" tabIndex={-1}>
-                <ChromeExtensionSettings onOpenStore={() => void requestClose()} />
+                <ChromeExtensionSettings />
                 {productPluginOptions.length > 0 ? (
                   <section className="settings-group" aria-labelledby="settings-plugins-heading">
                     <div className="settings-group-heading"><h4 id="settings-plugins-heading">内置可选插件</h4><p>开关仅影响当前窗口，不改变标签和任务数据。</p></div>

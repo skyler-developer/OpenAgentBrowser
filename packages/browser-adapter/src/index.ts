@@ -5,6 +5,10 @@ import { chromium, type Browser, type CDPSession, type FrameLocator, type Locato
 // Re-exported so the agent core can type its tools without importing Playwright itself.
 export type { FrameLocator, Locator, Page };
 
+// Page context extraction (generic DOM -> markdown plus per-site recipes) for inlining into prompts.
+export { extractPageContext, siteRecipeFor, SITE_RECIPES, DEFAULT_MAX_CHARS, RECIPE_MAX_LINES } from "./page-context.js";
+export type { PageContext, SiteRecipe } from "./page-context.js";
+
 /** A tab as the shell sees it. `targetId` is the CDP target id of the tab's WebContents. */
 export interface TabInfo {
   id: string;

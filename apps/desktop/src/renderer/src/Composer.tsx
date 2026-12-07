@@ -1,9 +1,10 @@
-// The composer: a plain-text editor (Lexical) that also holds pasted images as inline chips, the way
-// Tabbit's input does. The chip is an atomic inline node: the caret steps over it, Backspace removes
-// it whole, copies as `@image.png`, and hovering it offers "Remove" and a 256px preview.
+// The composer: a plain-text editor (Lexical) that also holds pasted images, selection quotes and tab
+// references as inline chips, the way Tabbit's input does. A chip is an atomic inline node: the caret
+// steps over it, Backspace removes it whole, and it copies as its text form.
 //
 // The typed text and the images are read from the editor state and reported through `onChange`, so
-// the panel never keeps a second copy of the draft.
+// the panel never keeps a second copy of the draft. The structured form (`segmentsHtml`) is built
+// from the same state when the prompt is sent.
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type ReactElement, type ReactNode, type Ref } from "react";
 import {
   $getRoot, $getSelection, $isElementNode, $isLineBreakNode, $isRangeSelection, $isTextNode,
@@ -17,6 +18,7 @@ import { HistoryPlugin } from "@lexical/react/LexicalHistoryPlugin";
 import { ContentEditable } from "@lexical/react/LexicalContentEditable";
 import { useLexicalComposerContext } from "@lexical/react/LexicalComposerContext";
 import { ImageChip } from "./ImageChip";
+import { PanelIcon } from "./PanelIcon";
 
 /** Most images one prompt may carry; the main process refuses more, so extra ones are not added. */
 const MAX_PASTE_IMAGES = 9;
@@ -44,6 +46,17 @@ export interface ComposerQuote {
   /** The selected text, already trimmed by the shell. */
   text: string;
   live?: boolean;
+  /** The page's URL and shell tab, so the prompt can reference the page the text came from. */
+  url?: string;
+  tabId?: string;
+}
+
+/** A tab the user referenced with `@`: the agent reads the page itself before the prompt runs. */
+export interface ComposerReference {
+  id: number;
+  tabId: string;
+  title: string;
+  url: string;
 }
 
 /** The draft: typed text (chips excluded) and the images in document order. */
@@ -53,7 +66,7 @@ export interface ComposerValue {
 }
 
 /** One piece of the editor content in order, for snapshot and restore. */
-export type ComposerSegment = { type: "text"; text: string } | { type: "linebreak" } | { type: "image"; image: ComposerImage } | { type: "quote"; quote: ComposerQuote };
+export type ComposerSegment = { type: "text"; text: string } | { type: "linebreak" } | { type: "image"; image: ComposerImage } | { type: "quote"; quote: ComposerQuote } | { type: "reference"; reference: ComposerReference };
 
 /** What the panel may ask of the editor. */
 export interface ComposerHandle {
@@ -66,10 +79,12 @@ export interface ComposerHandle {
   snapshot(): ComposerSegment[];
   restore(segments: ComposerSegment[]): void;
   insertImages(images: ComposerImage[]): void;
+  /** Puts a tab reference chip at the caret, or at the end when the editor has no caret. */
+  insertReference(reference: ComposerReference): void;
   /** Mirrors the page's live selection as the composer's one live quote chip (F1): a different
    * selection replaces it, the same text keeps it, and `null` (selection cleared) removes it.
    * Returns false when the incoming text is unchanged and the chip stays where it was. */
-  updateLiveQuote(origin: string, text: string | null): boolean;
+  updateLiveQuote(origin: string, text: string | null, url?: string, tabId?: string): boolean;
 }
 
 /** Facts about the caret that key handling needs; read from the committed editor state. */
@@ -232,7 +247,66 @@ function $createQuoteChipNode(quote: ComposerQuote): QuoteChipNode {
   return new QuoteChipNode(quote);
 }
 
-/** Decorates a selection quote chip: origin label, excerpt, Remove control. */
+interface SerializedReferenceChipNode extends Spread<{ reference: ComposerReference }, SerializedLexicalNode> {
+  type: "composer-reference-chip";
+  version: 1;
+}
+
+/** An inline atomic chip for a tab the user referenced with `@`; its text form is `@title`. */
+class ReferenceChipNode extends DecoratorNode<ReactElement> {
+  __reference: ComposerReference;
+
+  constructor(reference: ComposerReference, key?: NodeKey) {
+    super(key);
+    this.__reference = reference;
+  }
+
+  static override getType(): string {
+    return "composer-reference-chip";
+  }
+
+  static override clone(node: ReferenceChipNode): ReferenceChipNode {
+    return new ReferenceChipNode(node.__reference, node.__key);
+  }
+
+  override createDOM(): HTMLElement {
+    const dom = document.createElement("span");
+    dom.className = "composer-chip-node";
+    return dom;
+  }
+
+  override updateDOM(): boolean {
+    return false;
+  }
+
+  override getTextContent(): string {
+    return `@${this.__reference.title || this.__reference.url}`;
+  }
+
+  override exportDOM(): { element: HTMLElement } {
+    const element = document.createElement("span");
+    element.textContent = this.getTextContent();
+    return { element };
+  }
+
+  override decorate(): ReactElement {
+    return <ReferenceChip node={this} />;
+  }
+
+  override exportJSON(): SerializedReferenceChipNode {
+    return { type: "composer-reference-chip", version: 1, reference: this.__reference };
+  }
+
+  static override importJSON(json: SerializedLexicalNode): ReferenceChipNode {
+    return new ReferenceChipNode((json as SerializedReferenceChipNode).reference);
+  }
+}
+
+function $createReferenceChipNode(reference: ComposerReference): ReferenceChipNode {
+  return new ReferenceChipNode(reference);
+}
+
+/** Decorates a quote chip: origin label, excerpt, Remove control. */
 function QuoteChip({ node }: { node: QuoteChipNode }) {
   const [editor] = useLexicalComposerContext();
   const quote = node.__quote;
@@ -249,6 +323,36 @@ function QuoteChip({ node }: { node: QuoteChipNode }) {
       <span className="quote-chip-origin">{quote.origin}</span>
       <span className="quote-chip-text">“{clipped}”</span>
       <button type="button" className="quote-chip-remove" aria-label={`移除来自 ${quote.origin} 的选文引用`} onClick={remove}>×</button>
+    </span>
+  );
+}
+
+/** Decorates a tab reference chip: page icon, title, Remove control. */
+function ReferenceChip({ node }: { node: ReferenceChipNode }) {
+  const [editor] = useLexicalComposerContext();
+  const reference = node.__reference;
+  const remove = () => {
+    editor.update(() => {
+      node.selectPrevious();
+      node.remove();
+    });
+    editor.focus();
+  };
+  const label = reference.title || reference.url;
+  return (
+    <span className="composer-chip composer-chip-reference" title={`${label}\n${reference.url}`}>
+      <PanelIcon name="page" />
+      <span className="composer-chip-label" role="img" aria-label={`引用页面 ${label}`}>{label}</span>
+      <button
+        type="button"
+        className="composer-chip-remove"
+        aria-label={`移除对 ${label} 的引用`}
+        title={`移除对 ${label} 的引用`}
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={remove}
+      >
+        <PanelIcon name="close" />
+      </button>
     </span>
   );
 }
@@ -271,7 +375,27 @@ function DraftChip({ node }: { node: ImageChipNode }) {
  * each selection quote as its excerpt in quotes. The shell keeps it with the task so a replay can
  * put the chips back among the words. */
 export function segmentsMarkup(segments: ComposerSegment[]): string {
-  return segments.map((segment) => (segment.type === "text" ? segment.text : segment.type === "linebreak" ? "\n" : segment.type === "image" ? `@${segment.image.name}` : `“${segment.quote.text}”（选自 ${segment.quote.origin}）`)).join("");
+  return segments.map((segment) => (segment.type === "text" ? segment.text : segment.type === "linebreak" ? "\n" : segment.type === "image" ? `@${segment.image.name}` : segment.type === "reference" ? `@${segment.reference.title || segment.reference.url}` : `“${segment.quote.text}”（选自 ${segment.quote.origin}）`)).join("");
+}
+
+const escapeHtml = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+/** The draft's structured form for the task record: typed text and line breaks as they are, each
+ * reference as an `<oab-reference>` element whose data-* attributes carry the tab and page it names,
+ * and each selection quote as one of type `selection`. A replay restores chips from these attributes. */
+export function segmentsHtml(segments: ComposerSegment[]): string {
+  const reference = (type: "webpage" | "selection", tabId: string | undefined, url: string | undefined, title: string, text: string) => {
+    const attributes = [`data-type="${type}"`, `data-tab-id="${escapeHtml(tabId ?? "")}"`, `data-url="${escapeHtml(url ?? "")}"`, `data-title="${escapeHtml(title)}"`].join(" ");
+    return `<oab-reference ${attributes}>${escapeHtml(text)}</oab-reference>`;
+  };
+  const body = segments.map((segment) => {
+    if (segment.type === "text") return escapeHtml(segment.text);
+    if (segment.type === "linebreak") return "\n";
+    if (segment.type === "image") return `<span data-chip-type="image" data-name="${escapeHtml(segment.image.name)}">@${escapeHtml(segment.image.name)}</span>`;
+    if (segment.type === "reference") return reference("webpage", segment.reference.tabId, segment.reference.url, segment.reference.title, `@${segment.reference.title || segment.reference.url}`);
+    return reference("selection", segment.quote.tabId, segment.quote.url, segment.quote.origin, segment.quote.text);
+  }).join("");
+  return `<p>${body}</p>`;
 }
 
 // ---------------------------------------------------------------- reading and writing content
@@ -279,7 +403,7 @@ export function segmentsMarkup(segments: ComposerSegment[]): string {
 function readValue(editorState: EditorState): ComposerValue {
   const segments = readSegments(editorState);
   return {
-    text: segments.flatMap((segment) => (segment.type === "text" ? [segment.text] : segment.type === "linebreak" ? ["\n"] : segment.type === "quote" ? [segment.quote.text] : [])).join(""),
+    text: segments.flatMap((segment) => (segment.type === "text" ? [segment.text] : segment.type === "linebreak" ? ["\n"] : segment.type === "quote" ? [segment.quote.text] : segment.type === "reference" ? [`@${segment.reference.title || segment.reference.url}`] : [])).join(""),
     images: segments.flatMap((segment) => (segment.type === "image" ? [segment.image] : [])),
   };
 }
@@ -296,6 +420,7 @@ function readSegments(editorState: EditorState): ComposerSegment[] {
         else if ($isLineBreakNode(child)) segments.push({ type: "linebreak" });
         else if (child instanceof ImageChipNode) segments.push({ type: "image", image: child.__image });
         else if (child instanceof QuoteChipNode) segments.push({ type: "quote", quote: child.__quote });
+        else if (child instanceof ReferenceChipNode) segments.push({ type: "reference", reference: child.__reference });
       }
       // A line break only separates content: a paragraph that holds nothing else (a new or cleared
       // editor) is empty text, not one new line per break node.
@@ -320,6 +445,7 @@ function $writeSegments(segments: ComposerSegment[]) {
     if (segment.type === "text") appendText(segment.text);
     else if (segment.type === "linebreak") paragraph.append(new LineBreakNode());
     else if (segment.type === "image") paragraph.append($createImageChipNode(segment.image));
+    else if (segment.type === "reference") paragraph.append($createReferenceChipNode(segment.reference));
     else paragraph.append($createQuoteChipNode(segment.quote));
   }
   // An empty paragraph keeps a line break node: the caret needs a place to sit.
@@ -396,6 +522,20 @@ function rootAppendQuote(quote: ComposerQuote): void {
   root.selectEnd();
 }
 
+/** Appends a tab reference chip at the end when the editor has no caret. */
+function rootAppendReference(reference: ComposerReference): void {
+  const root = $getRoot();
+  const last = root.getLastChild();
+  if ($isElementNode(last)) {
+    last.append($createReferenceChipNode(reference));
+  } else {
+    const paragraph = new ParagraphNode();
+    paragraph.append($createReferenceChipNode(reference));
+    root.append(paragraph);
+  }
+  root.selectEnd();
+}
+
 // ---------------------------------------------------------------- plugins
 
 /** All editor behaviour that is not Lexical's own: Enter submits, images paste as chips, Tab leaves
@@ -436,7 +576,15 @@ function Editor({ props, handleRef }: { props: ComposerProps; handleRef: Ref<Com
     insertImages: (images) => {
       insert(editor, images);
     },
-    updateLiveQuote: (origin, text) => {
+    insertReference: (reference) => {
+      editor.update(() => {
+        const selection = $getSelection();
+        if ($isRangeSelection(selection)) selection.insertNodes([$createReferenceChipNode(reference)]);
+        else rootAppendReference(reference);
+      });
+      editor.focus();
+    },
+    updateLiveQuote: (origin, text, url, tabId) => {
       let changed = false;
       editor.update(() => {
         const live = findLiveQuoteNode(editor);
@@ -449,7 +597,7 @@ function Editor({ props, handleRef }: { props: ComposerProps; handleRef: Ref<Com
         const clipped = text.length > MAX_QUOTE_CHARS ? `${text.slice(0, MAX_QUOTE_CHARS)}…` : text;
         if (live && live.__quote.text === clipped && live.__quote.origin === origin) return;
         if (live) removeChip(live);
-        const quote: ComposerQuote = { id: ++liveQuoteId, origin, text: clipped, live: true };
+        const quote: ComposerQuote = { id: ++liveQuoteId, origin, text: clipped, live: true, ...(url ? { url } : {}), ...(tabId ? { tabId } : {}) };
         const selection = $getSelection();
         if ($isRangeSelection(selection)) selection.insertNodes([$createQuoteChipNode(quote)]);
         else rootAppendQuote(quote);
@@ -583,7 +731,7 @@ function ComposerErrorBoundary({ children }: { onError: (error: Error) => void; 
 export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(props, ref) {
   return (
     <div className="composer">
-      <LexicalComposer initialConfig={{ namespace: "oab-composer", nodes: [ImageChipNode, QuoteChipNode], editable: true, onError: (error) => { throw error; } }}>
+      <LexicalComposer initialConfig={{ namespace: "oab-composer", nodes: [ImageChipNode, QuoteChipNode, ReferenceChipNode], editable: true, onError: (error) => { throw error; } }}>
         <Editor props={props} handleRef={ref} />
       </LexicalComposer>
     </div>

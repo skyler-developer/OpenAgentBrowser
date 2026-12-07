@@ -16,7 +16,12 @@ import { deflateSync } from "node:zlib";
 // agent-core's internal imports use .js specifiers (the tsc build maps them to .ts); plain Node
 // needs this hook, so the import of the session factory stays dynamic.
 register("./ts-resolve.mjs", import.meta.url);
-const { createBrowserAgentSession } = await import("../packages/agent-core/src/index.ts");
+const { createBrowserAgentSession, LOCAL_PROMPT } = await import("../packages/agent-core/src/index.ts");
+
+test("local prompt keeps the canvas guidance as text", () => {
+  assert.doesNotMatch(LOCAL_PROMPT, /(^|\n)NaN(\n|$)/);
+  assert.match(LOCAL_PROMPT, /- Terminals, editors and other canvas widgets:/);
+});
 
 /** Tool calls the echo extension executed, shared per session. */
 const echoCalls = [];

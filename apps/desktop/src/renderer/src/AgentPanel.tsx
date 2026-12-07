@@ -1,7 +1,7 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import type { AgentMode, AgentState, ConversationDetail, ModelSelectionUpdate, PromptImage, TabSummary } from "../../shared/ipc";
+import type { AgentMode, AgentState, ConversationDetail, ModelSelectionUpdate, PromptImage, PromptReference, TabSummary } from "../../shared/ipc";
 import { copyText, Markdown } from "./Markdown";
-import { Composer, segmentsMarkup, type ComposerHandle, type ComposerImage, type ComposerKeyContext, type ComposerValue } from "./Composer";
+import { Composer, segmentsHtml, segmentsMarkup, type ComposerHandle, type ComposerImage, type ComposerKeyContext, type ComposerValue } from "./Composer";
 import { conversations } from "./conversations";
 import { formatTokens, IMAGE_ONLY_TEXT, MODE_LABEL, OUTCOME_LABEL, toolDetail, type Entry } from "./agent-entries";
 import { modelAcceptsImages, resolveModelName, useModelCatalog } from "./ModelCatalogClient";
@@ -66,7 +66,7 @@ export interface AgentPanelHandle {
 // The sidebar follows the conversation tail only while the reader is at the bottom.
 export const AgentPanel = forwardRef<
   AgentPanelHandle,
-  { activeTab?: TabSummary; modelView: ModelSelectionView | null; onModelSave: (patch: ModelSelectionUpdate) => Promise<void>; onOpenSettings: (trigger: HTMLElement | null) => void; panelWidth: number; variant?: "sidebar" | "newTab"; onPanelWidthChange: (width: number) => void; historyOpen: boolean; onToggleHistory: (trigger: HTMLButtonElement) => void; onPromptSent: () => void; inert?: boolean }
+  { activeTab?: TabSummary; modelView: ModelSelectionView | null; onModelSave: (patch: ModelSelectionUpdate) => Promise<void>; onOpenSettings: () => void; panelWidth: number; variant?: "sidebar" | "newTab"; onPanelWidthChange: (width: number) => void; historyOpen: boolean; onToggleHistory: (trigger: HTMLButtonElement) => void; onPromptSent: () => void; inert?: boolean }
 >(function AgentPanel({ activeTab, modelView, onModelSave, onOpenSettings, panelWidth, variant = "sidebar", onPanelWidthChange, historyOpen, onToggleHistory, onPromptSent, inert = false }, ref) {
   // Entries and usage come from the conversation on screen; other conversations keep recording
   // in the store while the panel shows this one (ADR 0013).
@@ -91,6 +91,8 @@ export const AgentPanel = forwardRef<
   const [input, setInput] = useState("");
   // The draft lives in the composer; `input` and `attachments` mirror what it reports.
   const [attachments, setAttachments] = useState<ComposerImage[]>([]);
+  /** The tabs offered for `@`; null while the picker is closed. */
+  const [tabPicker, setTabPicker] = useState<TabSummary[] | null>(null);
   const [composerActionsDismissed, setComposerActionsDismissed] = useState(false);
   const [composerComposing, setComposerComposing] = useState(false);
   const [completions, setCompletions] = useState<{ tabId: string; draft: string; rows: string[] } | null>(null);
@@ -128,6 +130,7 @@ export const AgentPanel = forwardRef<
   const searchTriggerRef = useRef<HTMLButtonElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const modeSwitchRef = useRef<HTMLDivElement>(null);
+  const tabPickerRef = useRef<HTMLDivElement>(null);
   const modeTriggerRef = useRef<HTMLButtonElement>(null);
   const modeMenuRef = useRef<HTMLDivElement>(null);
   const modeExitTimer = useRef<number | null>(null);
@@ -269,7 +272,7 @@ export const AgentPanel = forwardRef<
     // new selection replaces it, a cleared selection removes it, nothing is ever sent by itself.
     const offSelection = window.oab.tabs.onSelection((tabId, text, url) => {
       if (inertRef.current || tabId !== activeTabIdRef.current) return;
-      composerRef.current?.updateLiveQuote(hostOf(url) || url, text || null);
+      composerRef.current?.updateLiveQuote(hostOf(url) || url, text || null, url, tabId);
     });
     return () => {
       cancelled = true;
@@ -536,6 +539,14 @@ export const AgentPanel = forwardRef<
     const sent = attachments;
     const snapshot = composerRef.current?.snapshot() ?? [];
     const markup = segmentsMarkup(snapshot);
+    // Chips become references the agent reads before the prompt runs: a tab chip names a page, a
+    // selection quote names its text and the page it came from.
+    const references: PromptReference[] = snapshot.flatMap((segment): PromptReference[] => {
+      if (segment.type === "reference") return [{ type: "webpage", tabId: segment.reference.tabId, title: segment.reference.title, url: segment.reference.url }];
+      if (segment.type === "quote" && segment.quote.tabId && segment.quote.url) return [{ type: "selection", tabId: segment.quote.tabId, title: segment.quote.origin, url: segment.quote.url, text: segment.quote.text }];
+      return [];
+    });
+    const htmlContent = references.length ? segmentsHtml(snapshot) : undefined;
     const images: PromptImage[] = sent.map((image) => ({ name: image.name, mimeType: image.mimeType, data: image.dataUrl.slice(image.dataUrl.indexOf(",") + 1) }));
     const conversationId = conversations.beginPrompt(text, sent.map((image) => ({ src: image.dataUrl, name: image.name })), markup, promptMode);
     // The draft goes back as it was — chips in their places — if the prompt is refused.
@@ -552,6 +563,7 @@ export const AgentPanel = forwardRef<
       projectId: project?.id ?? null,
       mode: promptMode,
       ...(images.length ? { images, markup } : {}),
+      ...(references.length ? { references, ...(htmlContent ? { htmlContent } : {}) } : {}),
     })
       .then((taskId) => { if (taskId === "queued") setStatus("已排队：将在当前任务结束后自动发送"); else conversations.attach(conversationId, taskId); })
       .catch((error) => {
@@ -611,6 +623,24 @@ export const AgentPanel = forwardRef<
       dismissComposerActions(event);
       return true;
     }
+    // `@` opens the tab picker instead of typing the character (Shift is part of the key on most layouts,
+    // so it must not be excluded); Escape closes it without inserting one.
+    if (tabPicker && event.key === "Escape") {
+      setTabPicker(null);
+      return true;
+    }
+    if (tabPicker && event.key === "ArrowDown") {
+      event.preventDefault();
+      tabPickerRef.current?.querySelector<HTMLButtonElement>("button")?.focus();
+      return true;
+    }
+    if (event.key === "@" && !event.ctrlKey && !event.metaKey && !event.altKey && !showComposerActions) {
+      event.preventDefault();
+      void window.oab.tabs.list()
+        .then((tabs) => setTabPicker(tabs.filter((tab) => /^https?:/.test(tab.url))))
+        .catch(() => setTabPicker([]));
+      return true;
+    }
     if (showComposerActions && event.key === "ArrowDown" && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey &&
         isAtEnd && !bingActionRef.current?.disabled) {
       event.preventDefault();
@@ -632,6 +662,31 @@ export const AgentPanel = forwardRef<
     const next = buttons[index + (event.key === "ArrowUp" ? -1 : 1)];
     if (next) next.focus();
     else if (event.key === "ArrowUp") composerRef.current?.focus({ preventScroll: true });
+  };
+
+  /** `@` picker: Escape or choosing a tab closes it; Up/Down move between the offered tabs. */
+  const tabPickerKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      setTabPicker(null);
+      composerRef.current?.focus({ preventScroll: true });
+      return;
+    }
+    if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+    event.preventDefault();
+    const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("button:enabled"));
+    const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
+    const next = buttons[index + (event.key === "ArrowDown" ? 1 : -1)];
+    if (next) next.focus();
+    else composerRef.current?.focus({ preventScroll: true });
+  };
+
+  /** Puts one tab reference chip into the draft for each picked tab. */
+  const pickTabs = (tabs: TabSummary[]) => {
+    const base = Date.now();
+    tabs.forEach((tab, index) => composerRef.current?.insertReference({ id: base + index, tabId: tab.id, title: tab.title || tab.url, url: tab.url }));
+    setTabPicker(null);
+    composerRef.current?.focus({ preventScroll: true });
   };
 
   const toggleExpanded = (entryKey: number) => {
@@ -667,8 +722,10 @@ export const AgentPanel = forwardRef<
 
   /** Keys of each turn's last reply message. A fork keeps whole turns, so the only fork points are
    * right after a turn's final reply; earlier messages of a multi-message turn cannot anchor one.
-   * Error replies never anchor: their footer (the button's home) is not rendered. */
-  const forkableReplyKeys = useMemo(() => {
+   * Error replies never anchor: their footer (the button's home) is not rendered.
+   * `latest` is the last reply of the newest turn, or null while that turn has no reply yet: the
+   * model line waits there until the turn is no longer running. */
+  const turnReplies = useMemo(() => {
     const keys = new Set<number>();
     let lastReply: Entry | null = null;
     for (const entry of entries) {
@@ -679,8 +736,15 @@ export const AgentPanel = forwardRef<
       }
     }
     if (lastReply) keys.add(lastReply.key);
-    return keys;
+    return { keys, latest: lastReply?.key ?? null };
   }, [entries]);
+  const forkableReplyKeys = turnReplies.keys;
+
+  /** True for a reply that closes its turn and whose turn is no longer running: the one place in the
+   * turn that carries the copy, fork and regenerate actions and the model line. A task interleaves
+   * text with tool calls as separate messages, and a footer under each of them read as repeated
+   * captions. */
+  const turnClosed = (entry: Entry) => forkableReplyKeys.has(entry.key) && !(active.running && entry.key === turnReplies.latest);
 
   /** Forks the conversation after the turn this reply closes; the fork opens as a new conversation. */
   const forkFromReply = (reply: Entry) => {
@@ -827,17 +891,17 @@ export const AgentPanel = forwardRef<
                   images={entry.images}
                 />
               : <Markdown text={entry.text} />}
-            {entry.kind === "agent" && !entry.error ? (
+            {entry.kind === "agent" && !entry.error && turnClosed(entry) ? (
               <div className="message-footer">
                 <button className="message-action" title={copiedKey === entry.key ? "已复制" : "复制回答"} aria-label={copiedKey === entry.key ? "已复制" : "复制回答"} onClick={() => void copyAnswer(entry)}>
                   <PanelIcon name={copiedKey === entry.key ? "check" : "copy"} />
                 </button>
-                {forkable && forkableReplyKeys.has(entry.key) ? (
+                {forkable ? (
                   <button className="message-action" title="从此回复后分叉新会话（保留这轮及之前的对话，之后独立继续）" aria-label={`从回复「${entry.text.slice(0, 30)}」后分叉新会话`} onClick={() => forkFromReply(entry)}>
                     <PanelIcon name="fork" />
                   </button>
                 ) : null}
-                {forkable && forkableReplyKeys.has(entry.key) ? (
+                {forkable ? (
                   <button className="message-action" title="重新生成这条回复（可换模型，在新分叉会话中生成，原会话保留）" aria-label={`重新生成回复「${entry.text.slice(0, 30)}」`} onClick={() => setRegenMenuKey(entry.key)}>
                     <PanelIcon name="refresh" />
                   </button>
@@ -847,11 +911,11 @@ export const AgentPanel = forwardRef<
                     <PanelIcon name="close" />
                   </button>
                 ) : null}
-                {/* Each reply retains its own model across later turns; only legacy rows without
+                {/* Each turn's reply retains its own model across later turns; only legacy rows without
                     metadata use the conversation/default placeholder. */}
-                <span className="message-model" title={(entry.model ?? active.model) ? `${(entry.model ?? active.model)!.providerName} · ${(entry.model ?? active.model)!.modelId}` : undefined}>
-                  由 {(entry.model ?? active.model)?.modelName ?? (defaultModelName || "未配置模型")} AI 生成
-                </span>
+                  <span className="message-model" title={(entry.model ?? active.model) ? `${(entry.model ?? active.model)!.providerName} · ${(entry.model ?? active.model)!.modelId}` : undefined}>
+                    由 {(entry.model ?? active.model)?.modelName ?? (defaultModelName || "未配置模型")} AI 生成
+                  </span>
               </div>
             ) : null}
             {entry.kind === "agent" && !entry.error && regenMenuKey === entry.key ? (
@@ -1096,6 +1160,22 @@ export const AgentPanel = forwardRef<
             }}
             onCompositionEnd={() => setComposerComposing(false)}
           />
+          {tabPicker && (
+            <div className="tab-picker" role="listbox" aria-label="引用已打开的标签页" ref={tabPickerRef} onKeyDown={tabPickerKeyDown}>
+              <button type="button" role="option" aria-selected={false} onClick={() => pickTabs(tabPicker)}>
+                <PanelIcon name="expand" />
+                <span className="tab-picker-title">所有已打开标签页 ({tabPicker.length})</span>
+              </button>
+              {tabPicker.map((tab) => (
+                <button key={tab.id} type="button" role="option" aria-selected={false} title={tab.url} onClick={() => pickTabs([tab])}>
+                  <PanelIcon name="page" />
+                  <span className="tab-picker-title">{tab.title || tab.url}</span>
+                  <span className="tab-picker-host">{hostOf(tab.url) || tab.url}</span>
+                </button>
+              ))}
+              {tabPicker.length === 0 ? <div className="tab-picker-empty">没有可引用的网页标签页</div> : null}
+            </div>
+          )}
           <div className="agent-bar">
             <div className={`mode-switch ${modeOpen && !busy ? "open" : ""}`} ref={modeSwitchRef} onKeyDown={modeKeyDown}>
               <button

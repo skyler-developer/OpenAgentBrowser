@@ -96,11 +96,7 @@ async function main() {
         models: [{ id: "e2e-text", name: "E2E Text" }, { id: "e2e-vision", name: "E2E Vision", input: ["text", "image"] }],
       }],
     });
-    // The shell re-reads the selection it shows when the settings overlay reopens.
-    await js(() => document.querySelector('button[title="设置"]').click());
-    await until("settings opens so the shell refreshes its model view", () => js(() => Boolean(document.querySelector('.settings[role="dialog"]'))));
-    await js(() => document.querySelector('button[aria-label="Close settings"]').click());
-    await until("settings closes", () => js(() => !document.querySelector(".settings")));
+    await until("the model switcher reflects the saved selection", () => js(() => document.querySelector("#agent-model-switcher")?.dataset.value === "custom-e2e\ne2e-vision"));
 
     const field = COMPOSER;
     const send = "button.send[aria-label='发送']";

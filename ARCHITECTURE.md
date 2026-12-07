@@ -160,8 +160,8 @@ not rendered as decorative buttons. The composer takes pasted images as inline c
 Consequences worth remembering:
 
 - A React element cannot sit above a page view. Anything that must cover the page either hides the
-  views (`shell.setPageHidden`, used by settings/history/downloads overlays) or replaces the page
-  (the new-tab composer hides the view of an `about:blank` tab).
+  views (`shell.setPageHidden`, used by the active settings tab and history/downloads overlays) or
+  replaces the page (the new-tab composer hides the view of an `about:blank` tab).
 - Handles that belong next to the page edge (the panel resizer) live inside the sidebar, not in the
   page rectangle, and the drag resizes the views live so nothing flashes.
 - Failed main-frame navigations keep the failed URL and Chromium's native Back/Forward history. The
@@ -225,6 +225,7 @@ Registered by `packages/agent-core/src/browser-tools.ts`; names follow Playwrigh
 | `page_scroll` | `element.scrollBy` / `scrollTo`, page or a scroll container |
 | `page_scroll_into_view` | `locator(selector).scrollIntoViewIfNeeded()` |
 | `page_read` | `locator(selector ?? "body").innerText()`, truncated |
+| `page_markdown` | `page.evaluate(domToMarkdown)`: the page as markdown (headings, lists, links, code, tables), truncated; starts with site-specific content on supported sites (bilibili video subtitles) |
 | `page_wait_for` | `locator(selector).waitFor({ state })` |
 | `page_screenshot` | `page.screenshot()` |
 | `page_evaluate` | `page.evaluate(expression)` (escape hatch) |
@@ -257,6 +258,8 @@ Complex pages: virtualised lists render only rows near the viewport, so the agen
 
 Every produced file is reported as a `file` event and shown as a card with "在 Finder 中显示"; the shell only reveals paths inside the deliverables directory or a registered project directory.
 
+`LOCAL_PROMPT` limits when files are produced: answering, explaining, summarising and diagnosing happen in the reply; a file is created only when the user asks for one (a named file type or a deliverable to keep), then under one sub-folder named after the task. Notes, logs and intermediate results stay in the conversation.
+
 ## Task outcome line
 
 Each prompt ends with one summary line in the panel: outcome (`完成` / `已停止` / `失败`), elapsed time, number of tool calls, number of files produced. A task the user stopped reports `cancelled`, not `done`. A failed model call (bad key, unknown model id, network) is reported as `失败` with the provider's message; the factory never substitutes another model for an unknown id.
@@ -265,7 +268,7 @@ Each prompt ends with one summary line in the panel: outcome (`完成` / `已停
 
 `packages/agent-core/src/protocol.ts`. The main process forks `@oab/agent-core/worker` (resolved by path, never imported), hands it a `MessagePort`, and then:
 
-- shell -> agent: `init` (debugging port, selected provider/model/key, agent directory, the window's network log directory), `settings` (on every change; releases idle conversations and retires stale running ones after completion), `tabs`, `prompt` (mode, optional conversation file, main-validated `projectPath`, optional `images` as base64 of the pasted originals), `reset`, `cancel`, and request-ID-based `modelCatalog.list` / `modelCatalog.discover`
+- shell -> agent: `init` (debugging port, selected provider/model/key, agent directory, the window's network log directory), `settings` (on every change; releases idle conversations and retires stale running ones after completion), `tabs`, `prompt` (mode, optional conversation file, main-validated `projectPath`, optional `images` as base64 of the pasted originals, optional page `references` and structured `htmlContent`), `reset`, `cancel`, and request-ID-based `modelCatalog.list` / `modelCatalog.discover`
 - agent -> shell: `ready`, `tabs.request`, catalog/discovery responses, `event` (`model` (the prompt's provider/model snapshot), `tool`, assistant `message`, `usage`, `handoff`, `blocked`, `file`, `session`, `done`, `cancelled`, `error`). Tool events include the raw name, arguments and a scrubbed result summary; the model event is task metadata, not a chat message.
 
 Stop is two-step: `cancel` asks the session to abort; if it has not finished within 2 s the shell kills the process — a last resort for a stuck worker that also ends every other conversation running in it (ADR 0013's parallel sessions die with it, each recorded as failed). The next prompt starts a fresh one. Verified with the process frozen: the panel reports `失败 · agent process stopped` about 4 s after Stop and the next prompt works.
@@ -282,6 +285,14 @@ The composer (`Composer.tsx`, a Lexical plain-text editor; ADR 0017) accepts cli
 - A model without `image` input gets a placeholder instead of the picture (pi-ai does this silently), so the composer refuses the send with an error when `modelAcceptsImages` is false and keeps the draft; an unknown selection is not blocked.
 - A prompt with images and no typed text is sent as `IMAGE_ONLY_TEXT` (`（只发送了图片）`), so the task record and the history list keep a non-empty title; the user bubble renders it as images only.
 - The history list itself shows titles only (Tabbit does too); the chips appear in the replayed conversation, read back from the task directory with their names (`attachments[].name`) and layout (`markup`).
+
+### References
+
+A prompt can reference pages the way Tabbit's composer does: `@` opens a picker of the open tabs (all of them, or one), and the page's current selection is quoted as a chip (F1). A chip is sent as a `PromptReference` (`webpage` names a tab, `selection` adds the selected text); the agent reads each referenced tab once through the browser adapter before the prompt runs (`packages/agent-core/src/references.ts`) and appends the content to the user's message as a numbered block that marks it as page content, not instructions. Nothing is fetched outside the browser, so a page is read with the user's own login state, and the conversation file keeps the inlined text (model-visible ⟺ logged). A closed tab, a blocklisted site or an extension page resolves to an `unavailable` note instead of failing the prompt. The current page URL is checked again after reading because the tab may have navigated since the chip was created. Each page read has a 15-second ceiling, and cancelling during reference resolution skips the model call.
+
+Page content is two layers (`packages/browser-adapter/src/page-context.ts`): a generic DOM → markdown pass (root `article` → `main` → `body`; headings, paragraphs, lists, links, code blocks, tables, quotes; `nav`/`aside`/`footer`/forms skipped; `DEFAULT_MAX_CHARS` 20 000 with a truncation marker) preceded, on sites with a registered recipe, by that recipe's section. A `SiteRecipe` matches by URL and runs in the page through Playwright; the first built-in one is `bilibili` for `/video/` pages: it reads the state the player already loaded (`window.__INITIAL_STATE__.videoData`, `window.__playinfo__.data.subtitle.subtitles`), asks the site's own player API only when that state carries no subtitle URLs, fetches each subtitle document inside the page and renders `# 📹 视频字幕` with the title, uploader, video id and one timestamped block per language (`RECIPE_MAX_LINES` 2 000). Add a recipe by appending to `SITE_RECIPES`.
+
+The draft is also sent in its structured form (`htmlContent`, `segmentsHtml` in `Composer.tsx`): text and line breaks as they stand, each reference chip as an `<oab-reference data-type data-tab-id data-url data-title>` element. `TaskStore.begin` keeps it on `TaskMeta.htmlContent` as the source for restoring reference chips in a later replay implementation; the current replay still uses the text form.
 
 ## User data and settings
 
@@ -301,7 +312,7 @@ Everything lives under Electron's `userData` (`~/Library/Application Support/@oa
 | `zoom.json` | per-site zoom levels | 重置缩放 |
 | `network/<window>/<tabId>/` | per-tab network log (below) | tab close; wiped on every launch |
 
-- The settings page is a renderer view (`SettingsPage`, left section nav) that covers the page area; the shell hides the `WebContentsView`s meanwhile (`shell.setPageHidden`). `ModelSettings` searches pi's offline single-key provider/catalog DTO and manages a separate key per provider; `CustomProviderDialog` manages multiple OpenAI Completions / Anthropic Messages endpoints and manual or discovered model lists. The composer's `ModelSwitcher` lists only configured models and changes the default for later prompts, never a running prompt.
+- Settings opens as an ordinary tab at `oab://settings`; opening it again activates that tab instead of creating a duplicate. Its native view loads only a CSP-locked, script-free stub so Chromium has a history entry, while the renderer draws `SettingsPage` (left section nav) over the hidden native views. Page-initiated navigation, redirects and `window.open` to this URL are intercepted, and the agent-facing tab list excludes it. `ModelSettings` searches pi's offline single-key provider/catalog DTO and manages a separate key per provider; `CustomProviderDialog` manages multiple OpenAI Completions / Anthropic Messages endpoints and manual or discovered model lists. The composer's `ModelSwitcher` lists only configured models and changes the default for later prompts, never a running prompt.
 - History drawer: list → detail → 「继续对话」, which sends the next prompt with the conversation file and its recorded project; the agent is told that page state may have changed and should call `list_tabs` first. Task turns and individual answers retain their actual provider/model metadata.
 - If `safeStorage` is unavailable the key is not stored and the page says so; `DEEPSEEK_API_KEY` from the environment (or the repo's `.env` in development) is the DeepSeek-only fallback. Custom keyless local endpoints use pi's placeholder-credential convention; built-in providers still require their key.
 - The app takes Electron's single-instance lock: a second launch on the same profile quits immediately (two instances would fight over the profile's databases).

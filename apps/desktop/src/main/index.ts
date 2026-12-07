@@ -10,7 +10,9 @@ import type { ProductMenuItem, ProductMenuRequest } from "@oab/plugin-sdk";
 import {
   IPC,
   LAYOUT,
+  clampPanelWidth,
   isSettingsUrl,
+  maxPanelWidth,
   type AgentState,
   type AppSettingsView,
   type ConversationDetail,
@@ -37,6 +39,7 @@ import { safeStorageKeyEncryption } from "./keychain";
 import { SettingsStore, isThemePreference, legacyProviderView, loadDevEnv, resolveAgentProvider, type AppSettings } from "./settings";
 import { clampHistoryColumnWidth } from "../shared/history-column";
 import { HOME_URL, TabManager, type PageContextMenu } from "./tabs";
+import { StatusBubble } from "./status-bubble";
 import { TaskStore } from "./task-store";
 import { buildAppMenu } from "./menu";
 import { NetworkLog } from "./network-log";
@@ -111,6 +114,8 @@ interface Shell {
   railCollapsed: boolean;
   /** Agent sidebar visibility (A6); toggled by Cmd-\ or the View menu. */
   panelVisible: boolean;
+  /** Native fullscreen is published only once the title and traffic-light state have been updated. */
+  fullScreen: boolean;
   temporary: boolean;
   /** Session partition of the window's tabs; a window opened from it keeps the same login state. */
   partition: string;
@@ -119,6 +124,8 @@ interface Shell {
    * `request` numbers the latest show or hide so a load finishing late cannot show rows the shell closed;
    * `attached` says whether the view is in the window's content view (it is attached only once loaded). */
   omniboxPopup?: { view: WebContentsView; state: OmniboxPopupState | null; request: number; attached: boolean };
+  /** The link-under-pointer bubble (main/status-bubble.ts), one per window, shown above the page views. */
+  statusBubble?: StatusBubble;
 }
 
 export class ShellApp {
@@ -410,9 +417,8 @@ export class ShellApp {
   /** Content bounds: right of the tab rail, left of the sidebar, below the top bar. */
   private contentBounds(shell: Shell): Electron.Rectangle {
     const { width, height } = shell.win.getContentBounds();
-    const vertical = this.settings.tabLayout === "vertical";
-    const rail = vertical ? (shell.railCollapsed ? LAYOUT.railCollapsedWidth : LAYOUT.railWidth) : 0;
-    const sidebar = shell.panelVisible ? this.settings.panelWidth : 0;
+    const rail = this.railWidth(shell);
+    const sidebar = shell.panelVisible ? clampPanelWidth(this.settings.panelWidth, maxPanelWidth(width, rail)) : 0;
     const header = this.headerHeight();
     return {
       x: rail,
@@ -427,16 +433,27 @@ export class ShellApp {
     return this.settings.tabLayout === "vertical" ? LAYOUT.stripHeight : LAYOUT.tabStripHeight + LAYOUT.stripHeight;
   }
 
+  private railWidth(shell: Shell): number {
+    if (this.settings.tabLayout !== "vertical") return 0;
+    return shell.railCollapsed ? LAYOUT.railCollapsedWidth : LAYOUT.railWidth;
+  }
+
+  private panelMaxWidth(shell: Shell): number {
+    return maxPanelWidth(shell.win.getContentBounds().width, this.railWidth(shell));
+  }
+
   private layoutState(shell: Shell): LayoutState {
+    const panelMaxWidth = this.panelMaxWidth(shell);
     return {
       tabLayout: this.settings.tabLayout,
       railCollapsed: shell.railCollapsed,
       showFullUrls: this.settings.alwaysShowFullUrls,
       showBookmarksBar: this.settings.showBookmarksBar,
       panelVisible: shell.panelVisible,
-      panelWidth: this.settings.panelWidth,
+      panelWidth: clampPanelWidth(this.settings.panelWidth, panelMaxWidth),
+      panelMaxWidth,
       chromeExtensionsAvailable: !shell.temporary,
-      fullScreen: IS_MAC && shell.win.isFullScreen(),
+      fullScreen: shell.fullScreen,
       historyColumnWidth: this.settings.historyColumnWidth,
     };
   }
@@ -473,13 +490,33 @@ export class ShellApp {
     });
     const windowTitle = () => (temporary ? `${APP_NAME} — 临时窗口` : APP_NAME);
     win.setTitle(windowTitle());
-    const shellRecord: Shell = { win, tabs: null as unknown as TabManager, agent: null as unknown as AgentProcess, railCollapsed: false, panelVisible: true, temporary, partition: options.partition };
+    const shellRecord: Shell = { win, tabs: null as unknown as TabManager, agent: null as unknown as AgentProcess, railCollapsed: false, panelVisible: true, fullScreen: false, temporary, partition: options.partition };
     const networkLog = new NetworkLog(join(this.userData, "network", `w-${++this.windowSeq}`));
     let closing = false;
+    shellRecord.statusBubble = new StatusBubble({
+      win,
+      contentView: win.contentView,
+      preload: join(import.meta.dirname, "../preload/index.js"),
+      contentBounds: () => this.contentBounds(shellRecord),
+      load: (contents) => {
+        // The query names the view; the harness finds it by this marker.
+        const query = { view: "status-bubble" };
+        const rendererUrl = process.env.ELECTRON_RENDERER_URL;
+        if (rendererUrl) {
+          const target = new URL(rendererUrl);
+          for (const [key, value] of Object.entries(query)) target.searchParams.set(key, value);
+          return contents.loadURL(target.href);
+        }
+        return contents.loadFile(join(import.meta.dirname, "../renderer/index.html"), { query });
+      },
+    });
+    shellRecord.statusBubble.load();
+    let previousActiveId: string | undefined;
     const tabs = new TabManager({
       contentView: win.contentView,
       partition: options.partition,
       bounds: () => this.contentBounds(shellRecord),
+      onLayout: () => shellRecord.statusBubble?.layout(),
       engine: () => this.settings.searchEngine,
       onVisit: (url, title) => this.history.record(url, title),
       onContextMenu: (tabId, payload) => this.showPageContextMenu(shellRecord, tabId, payload),
@@ -498,7 +535,11 @@ export class ShellApp {
       openExternal: (url, ask) => this.openExternal(url, ask),
       requestAuth: (webContentsId, server, realm, answer) => this.requestAuth(webContentsId, server, realm, answer),
       cancelAuth: (webContentsId) => this.cancelAuth(webContentsId),
-      onTargetUrl: (url) => sendToShell(IPC.SHELL_TARGET_URL, url),
+      onTargetUrl: (url) => shellRecord.statusBubble?.setUrl(url),
+      onPagePointer: (event) => {
+        if (event.type === "move") shellRecord.statusBubble?.pointerMoved(event.x, event.y);
+        else shellRecord.statusBubble?.pointerLeft();
+      },
       onSelection: (tabId, text, url) => sendToShell(IPC.TABS_SELECTION, tabId, text, url),
       onTitle: (title) => {
         // Chrome titles a window after its page; native fullscreen leaves the bar to the system.
@@ -509,17 +550,29 @@ export class ShellApp {
     shellRecord.tabs = tabs;
     // macOS hides the native traffic lights in native fullscreen. The renderer draws stand-ins in
     // the strip's clearance, and a blank title keeps the revealed title bar free of the app name.
-    const syncFullScreen = () => win.webContents.send(IPC.SHELL_LAYOUT_CHANGED, this.layoutState(shellRecord));
-    win.on("enter-full-screen", () => { win.setTitle(""); syncFullScreen(); });
-    win.on("leave-full-screen", () => { win.setTitle(tabs.activeTitle() ?? windowTitle()); syncFullScreen(); });
+    const syncLayout = () => win.webContents.send(IPC.SHELL_LAYOUT_CHANGED, this.layoutState(shellRecord));
+    win.on("enter-full-screen", () => {
+      win.setTitle("");
+      shellRecord.fullScreen = IS_MAC;
+      syncLayout();
+    });
+    win.on("leave-full-screen", () => {
+      win.setTitle(tabs.activeTitle() ?? windowTitle());
+      shellRecord.fullScreen = false;
+      syncLayout();
+    });
     win.on("resize", () => {
       shellRecord.siteInfo?.close();
       tabs.layout();
+      syncLayout();
     });
     // Two-finger swipe goes back and forward between pages, as in Chrome. macOS reports it only when
     // Trackpad Settings is set to "Swipe with two or three fingers".
     win.on("swipe", (_event, direction) => tabs.swipe(direction));
-    win.on("blur", () => shellRecord.siteInfo?.close());
+    win.on("blur", () => {
+      shellRecord.siteInfo?.close();
+      shellRecord.statusBubble?.hide();
+    });
     win.on("close", () => {
       closing = true;
       shellRecord.siteInfo?.close();
@@ -558,6 +611,7 @@ export class ShellApp {
     win.on("focus", () => this.rebuildMenu());
     win.on("closed", () => {
       shellRecord.siteInfo?.close();
+      shellRecord.statusBubble?.destroy();
       this.destroyOmniboxPopup(shellRecord);
       agent.kill();
       this.shells.delete(windowId);
@@ -571,6 +625,9 @@ export class ShellApp {
       if (win.isDestroyed()) return;
       const list = tabs.list() satisfies TabSummary[];
       const active = list.find((tab) => tab.active);
+      // Chrome drops the bubble at once on a tab switch: the link belonged to the page that was in front.
+      if (active?.id !== previousActiveId) shellRecord.statusBubble?.hide();
+      previousActiveId = active?.id;
       if (shellRecord.siteInfo && (active?.navigationError || shellRecord.siteInfo.context !== `${active?.id}:${active?.url}`)) shellRecord.siteInfo.close();
       const settingsId = active && isSettingsUrl(active.url) ? active.id : undefined;
       if (settingsId && settingsId !== focusedSettingsId) {
@@ -590,7 +647,10 @@ export class ShellApp {
     for (let index = 0; index < initialUrls.length; index++) {
       await tabs.create(initialUrls[index] ?? HOME_URL, { activate: index === initialUrls.length - 1 });
     }
-    if (this.pageHidden) tabs.setHidden(true);
+    if (this.pageHidden) {
+      tabs.setHidden(true);
+      shellRecord.statusBubble?.setOverlayHidden(true);
+    }
     return shellRecord;
   }
 
@@ -1402,6 +1462,7 @@ export class ShellApp {
         this.hideOmniboxPopup(s);
       }
       s.tabs.setHidden(Boolean(hidden));
+      s.statusBubble?.setOverlayHidden(Boolean(hidden));
     }));
 
     ipcMain.handle(IPC.SHELL_POPUP_TAB_MENU, perWindow((s, id, items) => this.popupTabMenu(s, String(id), items)));
@@ -1413,12 +1474,20 @@ export class ShellApp {
       s.win.webContents.send(IPC.SHELL_LAYOUT_CHANGED, this.layoutState(s));
     }));
     ipcMain.handle(IPC.SHELL_SET_PANEL_WIDTH, perWindow((s, width) => {
-      const clamped = Math.max(280, Math.min(560, Math.round(Number(width))));
+      if (typeof width !== "number" || !Number.isFinite(width)) return;
+      const clamped = clampPanelWidth(width, this.panelMaxWidth(s));
+      if (clamped === this.settings.panelWidth) {
+        s.win.webContents.send(IPC.SHELL_LAYOUT_CHANGED, this.layoutState(s));
+        return;
+      }
       this.settings.panelWidth = clamped;
       if (this.panelWidthSaveTimer) clearTimeout(this.panelWidthSaveTimer);
       this.panelWidthSaveTimer = setTimeout(() => this.settingsStore.save(this.settings), 300);
-      s.tabs.layout();
-      s.win.webContents.send(IPC.SHELL_LAYOUT_CHANGED, this.layoutState(s));
+      // The preference is shared, but each window clamps it to its own bounds.
+      for (const shell of this.shells.values()) {
+        shell.tabs.layout();
+        shell.win.webContents.send(IPC.SHELL_LAYOUT_CHANGED, this.layoutState(shell));
+      }
     }));
     ipcMain.handle(IPC.SHELL_TOGGLE_PANEL, perWindow((s) => {
       s.panelVisible = !s.panelVisible;

@@ -657,22 +657,65 @@ body.omnibox-editing .top-tabs-slot {
   gap: 8px;
 }
 
+/* ---- status bubble: the link under the pointer, in its own native view over the page ---- */
+body.status-bubble-view,
+html:has(body.status-bubble-view),
+body.status-bubble-view #root {
+  background: transparent;
+}
+
+/* Chrome's status bubble: docked at the bottom-left of the page, a 1px ring, rounded on the right.
+   The view extends one pixel left of and below the page; the window edge clips the ring there. */
+.status-bubble,
+.status-bubble-ruler {
+  font: 13px / 16px -apple-system, system-ui, sans-serif;
+  white-space: pre;
+}
+
+.status-bubble-ruler {
+  position: absolute;
+  visibility: hidden;
+}
+
 .status-bubble {
   position: absolute;
-  right: 8px;
-  z-index: 55;
-  max-width: 46vw;
-  padding: 0 10px;
-  border-radius: 12px;
-  background: var(--panel);
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.16);
-  color: var(--text, inherit);
-  font-size: 12px;
-  line-height: 32px;
+  top: 0;
+  right: 0;
+  bottom: 1px;
+  left: 1px;
+  display: block;
+  padding: 2px 5px;
+  border: solid light-dark(#0000001e, #0000003d);
+  border-width: 1px 1px 0 0;
+  border-radius: 0 4px 4px 0;
+  background: var(--bg);
+  color: var(--fg);
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  pointer-events: none;
+  user-select: none;
+  opacity: 0;
+}
+
+/* Slid down out of the page with the pointer near: every side gets its ring and corners. */
+.status-bubble[data-style="floating"] {
+  left: 0;
+  border-width: 1px 1px 0 1px;
+  border-radius: 4px;
+}
+
+.status-bubble[data-phase="shown"],
+.status-bubble[data-phase="leaving"] {
+  opacity: 1;
+  transition: opacity var(--motion-fast) var(--ease-enter);
+}
+
+.status-bubble[data-phase="fading"] {
+  transition: opacity 200ms var(--ease-exit);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .status-bubble {
+    transition: none;
+  }
 }
 
 .permission-pop p {
@@ -758,8 +801,10 @@ body.omnibox-editing .top-tabs-slot {
 }
 .panel-resizer::before { inset-block: 0; width: 2px; }
 .panel-resizer::after { top: calc(50% - 20px); width: 3px; height: 40px; border-radius: 2px; }
-.panel-resizer:is(:hover, :active, .dragging, :focus-visible)::before { opacity: .65; }
-.panel-resizer:is(:hover, :active, .dragging, :focus-visible)::after { opacity: .9; }
+/* The full-height edge means a drag is in progress; hover and focus only light the grip. */
+.panel-resizer.dragging::before { opacity: .65; }
+.panel-resizer:is(:hover, .dragging)::after { opacity: .9; }
+.panel-resizer:focus-visible::after { background: var(--accent-ink); opacity: 1; }
 body.panel-dragging { cursor: col-resize; user-select: none; }
 
 /* Shared shell states. Window geometry is deliberately not animated. */

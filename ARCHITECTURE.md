@@ -129,6 +129,17 @@ dropdown also closes when a page is pressed or takes focus (`TabManagerOptions.o
 `shell.onOmniboxPopupDismiss`) or the shell window loses focus, and the title-bar drag regions take
 clicks while it is open (`body.omnibox-editing`) so a click on empty chrome closes it.
 
+The link under the pointer is drawn as Chrome's status bubble, in a third view of the same kind
+(`--oab-status-bubble`, `apps/desktop/src/main/status-bubble.ts`; renderer `StatusBubble.tsx`). The main
+process creates the view with the window, keeps it attached and hidden, and docks it at the bottom-left
+corner of the page area whenever it has text, re-attaching it above tab views created meanwhile. The view's
+renderer runs Chrome's timing (80 ms show delay and a 120 ms fade-in, 250 ms linger and a 200 ms fade-out,
+expansion after 1.6 s of hover), elides long URLs in the middle and reports the size the view needs, so the
+view covers only what the bubble paints. The main process slides the bubble down out of the page when the
+pointer comes within 20 px of it (`TabManagerOptions.onPagePointer` reports the active page's mouse moves),
+which also keeps the view from intercepting clicks meant for the page. The bubble takes no keyboard input
+and hides at once on a tab switch, a window blur or a shell page covering the page area.
+
 The Agent panel follows Tabbit 1.23.15's measured interaction and visual structure (ADR 0012): four
 header actions, a local conversation stream with lightweight execution-step disclosure, page context,
 a rounded composer and an upward mode menu. Assistant text streams: the agent forwards `text_delta`

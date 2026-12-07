@@ -6,12 +6,17 @@ const { readFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { promisify } = require("node:util");
-const { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, screen, session } = require("electron");
+const { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, screen, session, webContents: allWebContents } = require("electron");
 const { removeProfile } = require("./cleanup-profile.cjs");
 const { COMPOSER, composerInstall, composerSet } = require("./composer.cjs");
 
 /** Optional, set once the shell window exists: extra state printed with a timeout. */
 let diagState = async () => "";
+
+/** The window's page views: every native view that is neither the shell nor one of the shell's own attached
+ * views (the status bubble, named by its URL query; the omnibox suggestions, which show the shell's document). */
+const isPageView = (window) => (view) => Boolean(view.webContents) && view.webContents !== window.webContents &&
+  view.webContents.getURL() !== window.webContents.getURL() && !view.webContents.getURL().includes("view=status-bubble");
 
 async function until(label, predicate) {
   const end = Date.now() + 5000;
@@ -728,7 +733,7 @@ async function verifyNewTabComposerActions(window, js) {
     setTimeout(() => window.webContents.send("agent:event", taskId, { kind: "done", id: promptSeq, text: "ok", sessionFile: "" }), 0);
     return taskId;
   });
-  const protocol = window.contentView.children.find((view) => view.webContents !== window.webContents && view.webContents).webContents.session.protocol;
+  const protocol = window.contentView.children.find(isPageView(window)).webContents.session.protocol;
   const searches = [];
   protocol.handle("https", (request) => {
     searches.push(request.url);
@@ -780,7 +785,7 @@ async function verifyNewTabSuggestions(window, js) {
   };
   const rows = () => js(() => [...document.querySelectorAll(".composer-suggestion .composer-action-query")].map((row) => row.textContent));
   const requests = [];
-  const https = window.contentView.children.find((view) => view.webContents !== window.webContents && view.webContents).webContents.session.protocol;
+  const https = window.contentView.children.find(isPageView(window)).webContents.session.protocol;
   const fetch = globalThis.fetch;
   let resolveOlder;
   let requestUserAgent;
@@ -909,7 +914,7 @@ async function verifyPagePopups(window, js) {
       { headers: { "Content-Type": "text/html" } });
   });
   const tabs = () => js(() => window.oab.tabs.list());
-  const views = () => window.contentView.children.filter((view) => view.webContents && view.webContents !== window.webContents);
+  const views = () => window.contentView.children.filter(isPageView(window));
   const activeView = async () => {
     const active = (await tabs()).find((tab) => tab.active);
     return views().find((view) => view.webContents.id === active.webContentsId);
@@ -965,7 +970,7 @@ async function verifyPagePopups(window, js) {
     protocol.unhandle("https");
     const remaining = await tabs();
     await js((id) => window.oab.tabs.closeOthers(id), remaining[0].id);
-    const views = window.contentView.children.filter((view) => view.webContents && view.webContents !== window.webContents);
+    const views = window.contentView.children.filter(isPageView(window));
     await Promise.all(views.map((view) => view.webContents.loadFile(join(__dirname, "pages", "tab-a.html"))));
   }
 }
@@ -1088,9 +1093,8 @@ async function verifyServerAsks(window, js) {
     protocol.unhandle("https");
     const remaining = await js(() => window.oab.tabs.list());
     await js((id) => window.oab.tabs.closeOthers(id), remaining[0].id);
-    // The omnibox suggestions view stays attached and shows the shell's own document; only tab views are reloaded.
-    await Promise.all(window.contentView.children.filter((child) => child.webContents && child.webContents !== window.webContents &&
-      child.webContents.getURL() !== window.webContents.getURL())
+    // The shell's own attached views (omnibox suggestions, status bubble) stay and keep their document; only tab views are reloaded.
+    await Promise.all(window.contentView.children.filter(isPageView(window))
       .map((child) => child.webContents.loadFile(join(__dirname, "pages", "tab-a.html"))));
   }
 }
@@ -1218,12 +1222,36 @@ async function verifyTabInteractions(window, js) {
     await js((id) => window.oab.tabs.close(id), first.id);
     assert.equal((await active()).id, neighbour.id, "closing a tab selects the one to its right");
 
-    // The link under the pointer is shown in the shell.
+    // The link under the pointer is shown in a native bubble view docked at the page's bottom-left, as in Chrome.
     const hovered = await active();
+    const bubbleContents = allWebContents.getAllWebContents().find((contents) => contents.getURL().includes("view=status-bubble"));
+    assert.ok(bubbleContents, "the window owns a status bubble view");
+    const bubbleView = () => window.contentView.children.find((child) => child.webContents === bubbleContents);
+    const bubbleJs = (fn, ...args) => bubbleContents.executeJavaScript(`(${fn})(...${JSON.stringify(args)})`);
+    assert.equal(bubbleView()?.getVisible(), false, "with no link hovered the bubble view stays hidden");
     viewOf(hovered).webContents.emit("update-target-url", null, "https://tabs.example/hovered");
-    await until("the hovered link is shown", () => js(() => document.querySelector(".status-bubble")?.textContent === "https://tabs.example/hovered"));
+    // The page area is narrow at this point, so the URL may be elided in the middle; it always starts with its origin.
+    await until("the hovered link is shown", () => bubbleJs(() => {
+      const shown = document.querySelector(".status-bubble")?.textContent ?? "";
+      return shown.startsWith("https://tabs.") && shown.length <= "https://tabs.example/hovered".length && document.querySelector(".status-bubble")?.dataset.phase === "shown";
+    }));
+    const bubble = bubbleView();
+    assert.ok(bubble?.getVisible(), "the bubble view is attached and visible while a link is hovered");
+    const page = viewOf(hovered).getBounds();
+    const docked = bubble.getBounds();
+    assert.equal(docked.x, page.x - 1, "the bubble hugs the page's left edge, its ring overlapping by a pixel");
+    assert.equal(docked.y + docked.height, page.y + page.height + 1, "the bubble hugs the page's bottom edge");
+    assert.ok(docked.width <= page.width / 3 + 13, "the bubble is no wider than a third of the page");
+    assert.ok(await js(() => !document.querySelector(".status-bubble")), "the shell no longer draws the link itself");
+    // The pointer within 20px of the bubble slides it down out of the page; moving away docks it again.
+    viewOf(hovered).webContents.emit("before-mouse-event", {}, { type: "mouseMove", x: 10, y: page.height - 10 });
+    await until("the bubble slides away from the pointer", () => !bubble.getVisible());
+    viewOf(hovered).webContents.emit("before-mouse-event", {}, { type: "mouseMove", x: 10, y: page.height - 200 });
+    await until("the bubble docks again", () => bubble.getVisible());
+    assert.deepEqual(bubble.getBounds(), docked, "the bubble returns to its docked position");
     viewOf(hovered).webContents.emit("update-target-url", null, "");
-    await until("leaving the link clears the bubble", () => js(() => !document.querySelector(".status-bubble")));
+    await until("leaving the link hides the bubble", () => !bubble.getVisible());
+    assert.equal(await bubbleJs(() => document.querySelector(".status-bubble")?.textContent), "", "the hidden bubble keeps no text");
 
     // A tab dragged off every window gets a window of its own there, reopened at its address.
     await until("the page to drag has an address", async () => (await active()).url === "https://tabs.example/neighbour");
@@ -1262,9 +1290,8 @@ async function verifyTabInteractions(window, js) {
     for (const win of openWindows()) if (win !== window) win.close();
     const remaining = await js(() => window.oab.tabs.list());
     await js((id) => window.oab.tabs.closeOthers(id), remaining[0].id);
-    // The omnibox suggestions view stays attached and shows the shell's own document; only tab views are reloaded.
-    await Promise.all(window.contentView.children.filter((child) => child.webContents && child.webContents !== window.webContents &&
-      child.webContents.getURL() !== window.webContents.getURL())
+    // The shell's own attached views (omnibox suggestions, status bubble) stay and keep their document; only tab views are reloaded.
+    await Promise.all(window.contentView.children.filter(isPageView(window))
       .map((child) => child.webContents.loadFile(join(__dirname, "pages", "tab-a.html"))));
   }
 }
@@ -1544,7 +1571,7 @@ async function verifyShellUi(window, js) {
   await until("keyboard tab switch", () => js(async (id) => (await window.oab.tabs.list()).find((tab) => tab.active).id !== id, active));
   assert(await focused(".omnibox input"), "tab switching preserves address focus");
 
-  const views = window.contentView.children.filter((child) => child.webContents && child.webContents !== window.webContents);
+  const views = window.contentView.children.filter(isPageView(window));
   await Promise.all(views.map((view) => view.webContents.loadFile(join(__dirname, "pages", "tab-a.html"))));
   await until("active native view", () => views.some((view) => view.getVisible()));
   const page = views.find((view) => view.getVisible());
@@ -1660,8 +1687,8 @@ async function verifyShellUi(window, js) {
       for (const theme of ["light", "dark"]) {
         nativeTheme.themeSource = theme;
         await until(`${theme} color scheme`, () => js((theme) => matchMedia(`(prefers-color-scheme: ${theme})`).matches, theme));
-        for (const width of [280, 360, 560]) {
-          window.setContentSize(width === 560 ? 930 : 1180, 690);
+        for (const width of [280, 360, 560, 708]) {
+          window.setContentSize(width === 560 ? 940 : 1180, 690);
           await js((width) => window.oab.shell.setPanelWidth(width), width);
           await until(`${layout}, bookmarks ${bookmarks}, ${theme}: sidebar ${width} and native alignment`, async () => {
             const shell = await js(() => {
@@ -1700,13 +1727,14 @@ async function verifyShellUi(window, js) {
     const { nodeId } = await window.webContents.debugger.sendCommand("DOM.querySelector", { nodeId: root.nodeId, selector: ".panel-resizer" });
     await window.webContents.debugger.sendCommand("CSS.enable");
     await window.webContents.debugger.sendCommand("CSS.forcePseudoState", { nodeId, forcedPseudoClasses: ["focus-visible"] });
-    await until("keyboard panel focus shows the edge and grip without a rectangular outline", () => js(() => {
+    await until("keyboard focus highlights the grip without showing a drag edge", () => js(() => {
       const grip = document.querySelector(".panel-resizer");
       return grip.matches(":focus-visible") && getComputedStyle(grip).outlineStyle === "none" &&
-        Number(getComputedStyle(grip, "::before").opacity) > 0 && Number(getComputedStyle(grip, "::after").opacity) > 0;
+        Number(getComputedStyle(grip, "::before").opacity) === 0 && Number(getComputedStyle(grip, "::after").opacity) === 1;
     }));
     await window.webContents.debugger.sendCommand("CSS.forcePseudoState", { nodeId, forcedPseudoClasses: [] });
   } finally { window.webContents.debugger.detach(); }
+  await js(() => document.querySelector(".panel-resizer").blur());
   const panelGrip = await js(() => {
     const grip = document.querySelector(".panel-resizer").getBoundingClientRect();
     const sidebar = document.querySelector(".sidebar").getBoundingClientRect();
@@ -1716,17 +1744,66 @@ async function verifyShellUi(window, js) {
   window.webContents.debugger.attach("1.3");
   try {
     await window.webContents.debugger.sendCommand("Input.dispatchMouseEvent", { type: "mousePressed", x: panelGrip.x, y: panelGrip.y, button: "left", buttons: 1, clickCount: 1 });
-    await until("panel drag state appears on press", () => js(() => document.querySelector(".panel-resizer").classList.contains("dragging") &&
-      document.body.classList.contains("panel-dragging")));
+    await until("panel drag state and blue edge appear on press", () => js(() => {
+      const grip = document.querySelector(".panel-resizer");
+      return grip.classList.contains("dragging") && document.body.classList.contains("panel-dragging") &&
+        Number(getComputedStyle(grip, "::before").opacity) > 0;
+    }));
     assert(await js(() => getComputedStyle(document.querySelector(".panel-resizer")).outlineStyle === "none"),
       "pointer dragging never outlines the full-height panel grip");
     await window.webContents.debugger.sendCommand("Input.dispatchMouseEvent", { type: "mouseMoved", x: panelGrip.x - 64, y: panelGrip.y, button: "left", buttons: 1 });
     await until("panel and native page follow the same drag frame", async () => await js(() => document.querySelector(".panel-resizer").getAttribute("aria-valuenow") === "344") &&
       page.getBounds().x + page.getBounds().width === Math.round(panelGrip.x - 6 - 64));
-    await window.webContents.debugger.sendCommand("Input.dispatchMouseEvent", { type: "mouseReleased", x: panelGrip.x - 64, y: panelGrip.y, button: "left", buttons: 0, clickCount: 1 });
+    const firstRelease = { x: panelGrip.x - 64, y: panelGrip.y };
+    await window.webContents.debugger.sendCommand("Input.dispatchMouseEvent", { type: "mouseReleased", ...firstRelease, button: "left", buttons: 0, clickCount: 1 });
+    await until("first pointer release clears the drag state", () => js(() => !document.querySelector(".panel-resizer").classList.contains("dragging") &&
+      !document.body.classList.contains("panel-dragging")));
+    assert(await js(() => document.activeElement !== document.querySelector(".panel-resizer")),
+      "the first pointer drag must not leave keyboard focus on the grip");
+    const { root } = await window.webContents.debugger.sendCommand("DOM.getDocument");
+    const { nodeId } = await window.webContents.debugger.sendCommand("DOM.querySelector", { nodeId: root.nodeId, selector: ".panel-resizer" });
+    await window.webContents.debugger.sendCommand("CSS.enable");
+    // A native child view may take hover during synthetic input; keep it explicitly on the grip to
+    // check the case where a trackpad pointer is still on the divider after release.
+    await window.webContents.debugger.sendCommand("CSS.forcePseudoState", { nodeId, forcedPseudoClasses: ["hover"] });
+    await until("the blue edge clears even when hovering over the released grip", () => js(() => {
+      const grip = document.querySelector(".panel-resizer");
+      return Number(getComputedStyle(grip, "::before").opacity) === 0 && Number(getComputedStyle(grip, "::after").opacity) > 0;
+    }));
+    await window.webContents.debugger.sendCommand("CSS.forcePseudoState", { nodeId, forcedPseudoClasses: [] });
+    // Start a second drag without clicking anywhere else first.
+    await window.webContents.debugger.sendCommand("Input.dispatchMouseEvent", { type: "mousePressed", ...firstRelease, button: "left", buttons: 1, clickCount: 1 });
+    const maxWidth = Math.floor(window.getContentBounds().width * 0.6);
+    await window.webContents.debugger.sendCommand("Input.dispatchMouseEvent", { type: "mouseMoved", x: 10, y: panelGrip.y, button: "left", buttons: 1 });
+    await until("dragging farther left caps the panel at 60% of the whole window", async () =>
+      page.getBounds().x + page.getBounds().width === window.getContentBounds().width - maxWidth &&
+      await js((max) => {
+        const grip = document.querySelector(".panel-resizer");
+        return Number(grip.getAttribute("aria-valuenow")) === max && Number(grip.getAttribute("aria-valuemax")) === max;
+      }, maxWidth));
+    await window.webContents.debugger.sendCommand("Input.dispatchMouseEvent", { type: "mouseReleased", x: 10, y: panelGrip.y, button: "left", buttons: 0, clickCount: 1 });
     await until("panel drag state clears on release", () => js(() => !document.querySelector(".panel-resizer").classList.contains("dragging") &&
       !document.body.classList.contains("panel-dragging")));
   } finally { window.webContents.debugger.detach(); }
+  const panelAligned = (width, max) => js((width, max, pageRight) => {
+    const sidebar = document.querySelector(".sidebar").getBoundingClientRect();
+    const grip = document.querySelector(".panel-resizer");
+    return sidebar.width === width && sidebar.left === pageRight && Number(grip.getAttribute("aria-valuemax")) === max;
+  }, width, max, page.getBounds().x + page.getBounds().width);
+  await js(() => window.oab.shell.setPanelWidth(344));
+  await until("sidebar restores its normal width", () => panelAligned(344, 708));
+  await focus(".panel-resizer");
+  window.webContents.sendInputEvent({ type: "keyDown", keyCode: "End" });
+  window.webContents.sendInputEvent({ type: "keyUp", keyCode: "End" });
+  await until("End also reaches the current 60% limit", () => panelAligned(708, 708));
+  await js(() => window.oab.shell.setPanelWidth(2000));
+  assert(await panelAligned(708, 708), "the main process clamps a width above 60%");
+  window.setContentSize(801, 690);
+  await until("narrower windows clamp the sidebar and native view together", () => panelAligned(480, 480));
+  window.setContentSize(1180, 690);
+  await until("growing the window restores the preferred width", () => panelAligned(708, 708));
+  await js(() => window.oab.shell.setPanelWidth(344));
+  await until("sidebar returns to its working width", () => panelAligned(344, 708));
   await click(".downloads-indicator");
   await until("download surface", async () => !page.getVisible() && await focused('button[aria-label="Close downloads"]'));
   await key("Escape");
@@ -1746,7 +1823,7 @@ async function verifyShellUi(window, js) {
     await until("reduced motion tokens", () => js(() => ["--motion-fast", "--motion-pop", "--motion-panel"].every((token) => getComputedStyle(document.documentElement).getPropertyValue(token).trim() === "0ms")));
     await verifyAgentScrolling(window, js);
   } finally { window.webContents.debugger.detach(); }
-  console.log("PASS: omnibox site button and native popup stacking, shell focus, keyboard tab switch and resize, light/dark, both tab layouts, bookmarks bar, sidebar 280/360/560, native view alignment and visibility, downloads, Find IME guard, reduced motion and Agent Markdown/tool detail scrolling");
+  console.log("PASS: omnibox site button and native popup stacking, shell focus, keyboard tab switch and resize, light/dark, both tab layouts, bookmarks bar, sidebar drag and 60% window clamp, native view alignment and visibility, downloads, Find IME guard, reduced motion and Agent Markdown/tool detail scrolling");
   await verifyFullScreenLights(window, js);
   await verifyParallelConversations(window, js, until);
 }

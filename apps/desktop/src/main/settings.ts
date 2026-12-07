@@ -8,7 +8,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { AgentMode, CustomProviderConfig, ModelProviderSettings, SearchEngine, TabLayout, ThemePreference } from "../shared/ipc";
+import { LAYOUT, type AgentMode, type CustomProviderConfig, type ModelProviderSettings, type SearchEngine, type TabLayout, type ThemePreference } from "../shared/ipc";
 import { HISTORY_COLUMN_WIDTH, clampHistoryColumnWidth } from "../shared/history-column";
 
 /** Encrypts/decrypts provider keys; the safeStorage-backed adapter lives in ./keychain.ts. */
@@ -42,7 +42,7 @@ export interface AppSettings {
   /** Tab strip placement: horizontal (Chrome-like, default) or the left vertical rail. */
   tabLayout: TabLayout;
   theme: ThemePreference;
-  /** Agent sidebar width in CSS pixels (matrix A1); the page area is laid out beside it. */
+  /** Preferred sidebar width in CSS pixels; each window applies its own size limit. */
   panelWidth: number;
   /** New-tab history column width in CSS pixels; user-resizable by dragging its edge. */
   historyColumnWidth: number;
@@ -63,7 +63,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   showBookmarksBar: true,
   tabLayout: "horizontal",
   theme: "system",
-  panelWidth: 360,
+  panelWidth: LAYOUT.sidebarWidth,
   historyColumnWidth: HISTORY_COLUMN_WIDTH.default,
 };
 

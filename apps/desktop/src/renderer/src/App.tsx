@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { isSettingsUrl, LAYOUT } from "../../shared/ipc";
+import { clampPanelWidth, isSettingsUrl, LAYOUT, maxPanelWidth } from "../../shared/ipc";
 import { useSyncExternalStore, type CSSProperties } from "react";
 import { conversations } from "./conversations";
 import type { BookmarkEntry, LayoutState, ModelSelectionUpdate, TabLayout, TabSummary } from "../../shared/ipc";
@@ -10,7 +10,6 @@ import { BookmarksBar } from "./BookmarksBar";
 import { TrafficLights } from "./TrafficLights";
 import { ChromeExtensionActions } from "./ChromeExtensions";
 import { AuthPrompt } from "./AuthPrompt";
-import { StatusBubble } from "./StatusBubble";
 import { DownloadsIndicator, DownloadsPage } from "./Downloads";
 import { FindBar } from "./FindBar";
 import { HistoryDrawer } from "./HistoryDrawer";
@@ -28,7 +27,6 @@ type Overlay = "none" | "taskHistory" | "browserHistory" | "downloads";
 const PAGE_OVERLAYS: Overlay[] = ["browserHistory", "downloads"];
 const PANEL_RESIZER_WIDTH = 12;
 const HISTORY_EXIT_MS = 160;
-const clampPanelWidth = (width: number) => Math.max(280, Math.min(560, Math.round(width)));
 function ToolbarIcon({ kind }: { kind: "window" | "settings" | "chat" | "close" | "puzzle" }) {
   return (
     <svg className="toolbar-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
@@ -66,7 +64,10 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
   const [showFullUrls, setShowFullUrls] = useState(false);
   const [showBookmarksBar, setShowBookmarksBar] = useState(false);
   const [fullScreen, setFullScreen] = useState(false);
-  const [panelWidth, setPanelWidth] = useState(360);
+  const [requestedPanelWidth, setPanelWidth] = useState<number>(LAYOUT.sidebarWidth);
+  const [panelMaxWidth, setPanelMaxWidth] = useState(() => maxPanelWidth(window.innerWidth, 0));
+  const panelWidth = clampPanelWidth(requestedPanelWidth, panelMaxWidth);
+  const panelMinWidth = Math.min(LAYOUT.sidebarMinWidth, panelMaxWidth);
   const [historyColumnWidth, setHistoryColumnWidth] = useState(300);
   const liveConversations = useSyncExternalStore(conversations.subscribe, conversations.running);
   const [panelVisible, setPanelVisible] = useState(true);
@@ -226,25 +227,15 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
   }, []);
 
   useEffect(() => {
-    void window.oab.shell.layout().then((state: LayoutState) => {
-      setTabLayout(state.tabLayout);
-      setRailCollapsed(state.railCollapsed);
-      setShowFullUrls(state.showFullUrls);
-      setShowBookmarksBar(state.showBookmarksBar);
-      setFullScreen(state.fullScreen);
-      setPanelWidth(state.panelWidth);
-      setHistoryColumnWidth(state.historyColumnWidth);
-      setChromeExtensionsAvailable(state.chromeExtensionsAvailable);
-      panelVisibleRef.current = state.panelVisible;
-      setPanelVisible(state.panelVisible);
-    });
-    return window.oab.shell.onLayoutChanged((state) => {
+    let useInitial = true;
+    const sync = (state: LayoutState) => {
       setTabLayout(state.tabLayout);
       setRailCollapsed(state.railCollapsed);
       setShowFullUrls(state.showFullUrls);
       setShowBookmarksBar(state.showBookmarksBar);
       setFullScreen(state.fullScreen);
       setHistoryColumnWidth(state.historyColumnWidth);
+      setPanelMaxWidth(state.panelMaxWidth);
       if (!drag.current) setPanelWidth(state.panelWidth);
       setChromeExtensionsAvailable(state.chromeExtensionsAvailable);
       if (!state.panelVisible && panelVisibleRef.current) {
@@ -253,7 +244,10 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
       }
       panelVisibleRef.current = state.panelVisible;
       setPanelVisible(state.panelVisible);
-    });
+    };
+    const off = window.oab.shell.onLayoutChanged((state) => { useInitial = false; sync(state); });
+    void window.oab.shell.layout().then((state) => { if (useInitial) sync(state); });
+    return () => { useInitial = false; off(); };
   }, [closeOverlay]);
 
   // Every overlay and the top bar end where the sidebar begins; one CSS variable keeps them in sync
@@ -406,10 +400,8 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
   const finishPanelDrag = (width?: number) => {
     const current = drag.current;
     if (!current) return;
-    if (width !== undefined) {
-      current.width = width;
-      setPanelWidth(width);
-    }
+    current.width = clampPanelWidth(width ?? current.width, panelMaxWidth);
+    setPanelWidth(current.width);
     if (current.frame !== null) cancelAnimationFrame(current.frame);
     drag.current = null;
     setPanelDragging(false);
@@ -475,8 +467,8 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
             aria-label="调整 AI 助手宽度"
             aria-orientation="vertical"
             aria-controls="agent-sidebar"
-            aria-valuemin={280}
-            aria-valuemax={560}
+            aria-valuemin={panelMinWidth}
+            aria-valuemax={panelMaxWidth}
             aria-valuenow={panelWidth}
             aria-valuetext={`${panelWidth} 像素`}
             title="调整 AI 助手宽度：左右方向键，Home 最窄，End 最宽"
@@ -484,9 +476,9 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
             onKeyDown={(event) => {
               if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return;
               const step = event.shiftKey ? 40 : 10;
-              const width = event.key === "Home" ? 280 : event.key === "End" ? 560
-                : event.key === "ArrowLeft" ? clampPanelWidth(panelWidth + step)
-                : event.key === "ArrowRight" ? clampPanelWidth(panelWidth - step) : null;
+              const width = event.key === "Home" ? panelMinWidth : event.key === "End" ? panelMaxWidth
+                : event.key === "ArrowLeft" ? clampPanelWidth(panelWidth + step, panelMaxWidth)
+                : event.key === "ArrowRight" ? clampPanelWidth(panelWidth - step, panelMaxWidth) : null;
               if (width === null) return;
               event.preventDefault();
               setPanelWidth(width);
@@ -494,8 +486,9 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
             }}
             onPointerDown={(event) => {
               if (event.button !== 0 || !event.isPrimary) return;
+              // Pointer capture doesn't require focus. Leave focus where it was so a drag cannot
+              // leave the keyboard highlight on the divider (or take focus from the composer).
               event.preventDefault();
-              event.currentTarget.focus({ preventScroll: true });
               event.currentTarget.setPointerCapture(event.pointerId);
               // Capture keeps the drag in the shell even across the native page boundary.
               drag.current = { startX: event.clientX, startWidth: panelWidth, width: panelWidth, frame: null };
@@ -504,7 +497,7 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
             onPointerMove={(event) => {
               const current = drag.current;
               if (!current || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
-              current.width = clampPanelWidth(current.startWidth + current.startX - event.clientX);
+              current.width = clampPanelWidth(current.startWidth + current.startX - event.clientX, panelMaxWidth);
               setPanelWidth(current.width);
               // Match the native page to the same render cadence as the shell instead of a 25fps timer.
               if (current.frame === null) {
@@ -517,7 +510,7 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
             onPointerUp={(event) => {
               const current = drag.current;
               if (!current || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
-              finishPanelDrag(clampPanelWidth(current.startWidth + current.startX - event.clientX));
+              finishPanelDrag(current.startWidth + current.startX - event.clientX);
               event.currentTarget.releasePointerCapture(event.pointerId);
             }}
             onPointerCancel={() => finishPanelDrag()}
@@ -526,7 +519,7 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
       ) : null}
       {/* Keep the task subscription alive even when the user collapses the panel. */}
       <aside id="agent-sidebar" className={`sidebar ${newTabSurface ? "new-tab-surface" : ""}`} hidden={!sidebarVisible && !newTabSurface} aria-label="AI 助手" style={newTabSurface ? { "--history-column-width": `${historyColumnWidth}px` } as CSSProperties : { width: panelWidth }}>
-        <AgentPanel ref={panel} variant={newTabSurface ? "newTab" : "sidebar"} inert={(!sidebarVisible && !newTabSurface) || (overlay === "taskHistory" && !newTabSurface)} modelView={modelView} onModelSave={saveModelSelection} onOpenSettings={() => openSettings()} activeTab={settingsActive ? undefined : active} panelWidth={panelWidth} onPanelWidthChange={(width) => { setPanelWidth(width); void window.oab.shell.setPanelWidth(width); }} historyOpen={overlay === "taskHistory"} onToggleHistory={(trigger) => { if (overlayRef.current === "taskHistory") closeOverlay(); else openOverlay("taskHistory", trigger); }} onPromptSent={() => { if (overlayRef.current === "taskHistory" && !newTabSurface) closeOverlay(false); }} />
+        <AgentPanel ref={panel} variant={newTabSurface ? "newTab" : "sidebar"} inert={(!sidebarVisible && !newTabSurface) || (overlay === "taskHistory" && !newTabSurface)} modelView={modelView} onModelSave={saveModelSelection} onOpenSettings={() => openSettings()} activeTab={settingsActive ? undefined : active} panelWidth={panelWidth} panelMaxWidth={panelMaxWidth} onPanelWidthChange={(width) => { const next = clampPanelWidth(width, panelMaxWidth); setPanelWidth(next); void window.oab.shell.setPanelWidth(next); }} historyOpen={overlay === "taskHistory"} onToggleHistory={(trigger) => { if (overlayRef.current === "taskHistory") closeOverlay(); else openOverlay("taskHistory", trigger); }} onPromptSent={() => { if (overlayRef.current === "taskHistory" && !newTabSurface) closeOverlay(false); }} />
         {(sidebarVisible || newTabSurface) && (overlay === "taskHistory" || historyLeaving) ? (
           <HistoryDrawer
             variant={newTabSurface ? "column" : "overlay"}
@@ -581,7 +574,6 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
       {overlay === "downloads" ? <DownloadsPage railWidth={railWidth} onClose={() => closeOverlay()} /> : null}
       <PermissionPrompt railWidth={railWidth} top={stripTop} />
       <AuthPrompt railWidth={railWidth} top={stripTop} />
-      <StatusBubble top={stripTop} />
     </>
   );
 }

@@ -174,6 +174,32 @@ export interface OmniboxPopupApi {
   remove(version: number, index: number): void;
 }
 
+/** How the status bubble sits against the window edge: docked, slid down with every corner rounded,
+ * or slid fully below the page area (shown as nothing). */
+export type StatusBubbleStyle = "standard" | "floating" | "bottom";
+
+/** The widths (CSS px) the status bubble may take: unexpanded and after the hover expansion. */
+export interface StatusBubbleLimits {
+  standard: number;
+  max: number;
+}
+
+/** The status bubble view's bridge: the main process sends the link under the pointer and where the
+ * bubble sits; the view measures its text and reports the size to give the view, and when it has faded
+ * out. The view receives no keyboard input and keeps no focus. */
+export interface StatusBubbleApi {
+  /** Asks for the link under the pointer once subscribed, since it may have arrived before that. */
+  ready(): void;
+  onUrl(listener: (url: string, limits: StatusBubbleLimits) => void): () => void;
+  onStyle(listener: (style: StatusBubbleStyle) => void): () => void;
+  onHide(listener: () => void): () => void;
+  /** Sets the view to this size (CSS px); `expand` animates the width from the current size. */
+  resize(width: number, height: number, expand: boolean): void;
+  hidden(): void;
+  /** The pointer entered the view itself at this position (view coordinates): the bubble slides away. */
+  pointer(x: number, y: number): void;
+}
+
 /** A browser-history row (H2 history page). */
 export interface HistoryVisit {
   id: number;
@@ -536,9 +562,21 @@ export const LAYOUT = {
   railWidth: 220,
   /** Width of the collapsed rail (favicon icons only). */
   railCollapsedWidth: 44,
-  /** Width of the agent sidebar; page views end left of it. */
+  /** Default width of the agent sidebar; page views end left of it. */
   sidebarWidth: 360,
+  sidebarMinWidth: 280,
+  sidebarMaxRatio: 0.6,
 } as const;
+
+export function maxPanelWidth(windowWidth: number, railWidth: number): number {
+  // The cap uses the whole content width; at extreme sizes, also leave room for the tab rail.
+  return Math.max(0, Math.min(Math.floor(windowWidth * LAYOUT.sidebarMaxRatio), windowWidth - railWidth));
+}
+
+export function clampPanelWidth(width: number, maxWidth: number): number {
+  const requested = Number.isFinite(width) ? Math.round(width) : LAYOUT.sidebarWidth;
+  return Math.min(maxWidth, Math.max(LAYOUT.sidebarMinWidth, requested));
+}
 
 /** Per-window shell layout state the renderer must mirror (main process is the source of truth). */
 export interface LayoutState {
@@ -556,8 +594,10 @@ export interface LayoutState {
   historyColumnWidth: number;
   /** The agent sidebar (A1/A6) is visible; hidden means the page area widens. */
   panelVisible: boolean;
-  /** Agent sidebar width in CSS pixels; mirrors the main process's contentBounds. */
+  /** Effective Agent sidebar width for this window, in CSS pixels; mirrors contentBounds. */
   panelWidth: number;
+  /** Current drag limit, derived from this window's content width. */
+  panelMaxWidth: number;
   /** Main windows expose extension actions; temporary windows do not. */
   chromeExtensionsAvailable: boolean;
 }
@@ -582,8 +622,6 @@ export interface ShellApi {
   onLayoutChanged(listener: (state: LayoutState) => void): () => void;
   /** Cmd-L from the menu: focuses the address bar in the focused window's renderer. */
   onFocusAddressBar(listener: () => void): () => void;
-  /** The link under the pointer in the active page, "" when none (the status bubble). */
-  onTargetUrl(listener: (url: string) => void): () => void;
   /** Opens the clipboard's address or search in the active tab (Shift-Cmd-V). */
   pasteAndGo(): Promise<void>;
   /** The omnibox context menu (D5): Paste and Go / Paste and Search, handled in the main process. */
@@ -720,6 +758,13 @@ export const IPC = {
   OMNIBOX_POPUP_HOVER: "omnibox-popup:hover",
   OMNIBOX_POPUP_CHOOSE: "omnibox-popup:choose",
   OMNIBOX_POPUP_REMOVE: "omnibox-popup:remove",
+  STATUS_BUBBLE_READY: "status-bubble:ready",
+  STATUS_BUBBLE_URL: "status-bubble:url",
+  STATUS_BUBBLE_STYLE: "status-bubble:style",
+  STATUS_BUBBLE_HIDE: "status-bubble:hide",
+  STATUS_BUBBLE_RESIZE: "status-bubble:resize",
+  STATUS_BUBBLE_HIDDEN: "status-bubble:hidden",
+  STATUS_BUBBLE_POINTER: "status-bubble:pointer",
   OMNIBOX_SUGGEST: "omnibox:suggest",
   OMNIBOX_SEARCH_SUGGEST: "omnibox:search-suggest",
   OMNIBOX_REMOVE_HISTORY: "omnibox:remove-history",
@@ -741,7 +786,6 @@ export const IPC = {
   AUTH_REQUEST: "auth:request",
   AUTH_RESPOND: "auth:respond",
   AUTH_CANCEL: "auth:cancel",
-  SHELL_TARGET_URL: "shell:target-url",
   SHELL_PASTE_AND_GO: "shell:paste-and-go",
   TABS_DRAG_END: "tabs:drag-end",
   SHELL_OPEN_HISTORY: "shell:open-history",

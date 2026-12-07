@@ -1,5 +1,5 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import type { AgentMode, AgentState, ConversationDetail, ModelSelectionUpdate, PromptImage, PromptReference, TabSummary } from "../../shared/ipc";
+import { LAYOUT, type AgentMode, type AgentState, type ConversationDetail, type ModelSelectionUpdate, type PromptImage, type PromptReference, type TabSummary } from "../../shared/ipc";
 import { copyText, Markdown } from "./Markdown";
 import { Composer, segmentsHtml, segmentsMarkup, type ComposerHandle, type ComposerImage, type ComposerKeyContext, type ComposerValue } from "./Composer";
 import { conversations } from "./conversations";
@@ -66,8 +66,8 @@ export interface AgentPanelHandle {
 // The sidebar follows the conversation tail only while the reader is at the bottom.
 export const AgentPanel = forwardRef<
   AgentPanelHandle,
-  { activeTab?: TabSummary; modelView: ModelSelectionView | null; onModelSave: (patch: ModelSelectionUpdate) => Promise<void>; onOpenSettings: () => void; panelWidth: number; variant?: "sidebar" | "newTab"; onPanelWidthChange: (width: number) => void; historyOpen: boolean; onToggleHistory: (trigger: HTMLButtonElement) => void; onPromptSent: () => void; inert?: boolean }
->(function AgentPanel({ activeTab, modelView, onModelSave, onOpenSettings, panelWidth, variant = "sidebar", onPanelWidthChange, historyOpen, onToggleHistory, onPromptSent, inert = false }, ref) {
+  { activeTab?: TabSummary; modelView: ModelSelectionView | null; onModelSave: (patch: ModelSelectionUpdate) => Promise<void>; onOpenSettings: () => void; panelWidth: number; panelMaxWidth: number; variant?: "sidebar" | "newTab"; onPanelWidthChange: (width: number) => void; historyOpen: boolean; onToggleHistory: (trigger: HTMLButtonElement) => void; onPromptSent: () => void; inert?: boolean }
+>(function AgentPanel({ activeTab, modelView, onModelSave, onOpenSettings, panelWidth, panelMaxWidth, variant = "sidebar", onPanelWidthChange, historyOpen, onToggleHistory, onPromptSent, inert = false }, ref) {
   // Entries and usage come from the conversation on screen; other conversations keep recording
   // in the store while the panel shows this one (ADR 0013).
   const active = useSyncExternalStore(conversations.subscribe, conversations.active);
@@ -985,6 +985,10 @@ export const AgentPanel = forwardRef<
     }
   };
 
+  const wideWidth = Math.min(560, panelMaxWidth);
+  const wide = panelWidth >= Math.min(520, wideWidth);
+  const wideAction = wide ? "收起宽视图" : "展开为宽视图";
+
   return (
     <div className={`agent-panel ${mode === "local" ? "local" : ""} ${variant === "newTab" ? "new-tab" : ""} ${newTabEmpty ? "empty" : ""} ${variant === "newTab" && historyOpen ? "history-column-open" : ""}`} inert={inert}>
       <div className="agent-head">
@@ -1013,8 +1017,8 @@ export const AgentPanel = forwardRef<
           }}>
             <PanelIcon name="search" />
           </button> : null}
-          {variant === "sidebar" ? <button className={`nav ${panelWidth >= 520 ? "on" : ""}`} title={panelWidth >= 520 ? "收起宽视图" : "展开为宽视图"} aria-label={panelWidth >= 520 ? "收起宽视图" : "展开为宽视图"} aria-pressed={panelWidth >= 520} onClick={() => onPanelWidthChange(panelWidth >= 520 ? 360 : 560)}>
-            <PanelIcon name={panelWidth >= 520 ? "collapse" : "expand"} />
+          {variant === "sidebar" && wideWidth > LAYOUT.sidebarWidth ? <button className={`nav ${wide ? "on" : ""}`} title={wideAction} aria-label={wideAction} aria-pressed={wide} onClick={() => onPanelWidthChange(wide ? LAYOUT.sidebarWidth : wideWidth)}>
+            <PanelIcon name={wide ? "collapse" : "expand"} />
           </button> : null}
         </span>
         {variant === "newTab" && !newTabEmpty ? <h1 className="new-tab-title" title={conversationTitle}>{conversationTitle}</h1> : null}

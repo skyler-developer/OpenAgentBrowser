@@ -2,7 +2,7 @@
 
 import { contextBridge, ipcRenderer } from "electron";
 import { injectBrowserAction } from "electron-chrome-extensions/browser-action";
-import { IPC, type AgentApi, type AgentEvent, type AgentMode, type AgentState, type BookmarksApi, type BrowserHistoryApi, type ChromeExtensionsApi, type DownloadsApi, type HistoryApi, type OmniboxApi, type OmniboxPopupApi, type AuthApi, type PermissionsApi, type ProjectsApi, type SettingsApi, type ShellApi, type TabsApi } from "../shared/ipc";
+import { IPC, type AgentApi, type AgentEvent, type AgentMode, type AgentState, type BookmarksApi, type BrowserHistoryApi, type ChromeExtensionsApi, type DownloadsApi, type HistoryApi, type OmniboxApi, type OmniboxPopupApi, type AuthApi, type PermissionsApi, type ProjectsApi, type SettingsApi, type ShellApi, type StatusBubbleApi, type TabsApi } from "../shared/ipc";
 
 import type { PluginsApi } from "../shared/plugins";
 
@@ -143,7 +143,6 @@ const shell: ShellApi = {
   setRailCollapsed: (collapsed) => ipcRenderer.invoke(IPC.SHELL_SET_RAIL_COLLAPSED, collapsed),
   onLayoutChanged: (listener) => on(IPC.SHELL_LAYOUT_CHANGED, listener),
   onFocusAddressBar: (listener) => on(IPC.SHELL_FOCUS_ADDRESS_BAR, listener),
-  onTargetUrl: (listener) => on(IPC.SHELL_TARGET_URL, listener),
   pasteAndGo: () => ipcRenderer.invoke(IPC.SHELL_PASTE_AND_GO),
   popupOmniboxMenu: () => ipcRenderer.invoke(IPC.SHELL_POPUP_OMNIBOX_MENU),
   newTabSearchSuggest: (tabId, draft) => ipcRenderer.invoke(IPC.SHELL_NEW_TAB_SEARCH_SUGGEST, tabId, draft),
@@ -208,6 +207,18 @@ if (process.argv.includes("--oab-site-info")) {
     remove: (version, index) => ipcRenderer.send(IPC.OMNIBOX_POPUP_REMOVE, version, index),
   };
   contextBridge.exposeInMainWorld("oabOmniboxPopup", omniboxPopup);
+} else if (process.argv.includes("--oab-status-bubble")) {
+  // The status bubble view only receives the link under the pointer and reports its own size.
+  const statusBubble: StatusBubbleApi = {
+    ready: () => ipcRenderer.send(IPC.STATUS_BUBBLE_READY),
+    onUrl: (listener) => onArgs(IPC.STATUS_BUBBLE_URL, listener),
+    onStyle: (listener) => on(IPC.STATUS_BUBBLE_STYLE, listener),
+    onHide: (listener) => on(IPC.STATUS_BUBBLE_HIDE, listener),
+    resize: (width, height, expand) => ipcRenderer.send(IPC.STATUS_BUBBLE_RESIZE, width, height, expand),
+    hidden: () => ipcRenderer.send(IPC.STATUS_BUBBLE_HIDDEN),
+    pointer: (x, y) => ipcRenderer.send(IPC.STATUS_BUBBLE_POINTER, x, y),
+  };
+  contextBridge.exposeInMainWorld("oabStatusBubble", statusBubble);
 } else {
   if (process.argv.includes("--oab-extension-actions")) injectBrowserAction();
   contextBridge.exposeInMainWorld("oab", { tabs, omnibox, agent, history, browserHistory, bookmarks, downloads, permissions, auth, settings, projects, shell, plugins, chromeExtensions });

@@ -76,8 +76,13 @@ export interface TabManagerOptions {
   requestAuth: (webContentsId: number, server: string, realm: string, answer: (credentials: string[] | null) => void) => void;
   /** The page that asked is gone: its request is cancelled and its form closed. */
   cancelAuth: (webContentsId: number) => void;
-  /** The link under the pointer in the active page ("" when none), for the shell's status bubble. */
+  /** The link under the pointer in the active page ("" when none), for the status bubble. */
   onTargetUrl: (url: string) => void;
+  /** The pointer moved over or left the active page, in page coordinates, for the status bubble's
+   * avoidance of the pointer. */
+  onPagePointer?: (event: { type: "move" | "leave"; x: number; y: number }) => void;
+  /** The page area changed position or size (every tab was re-laid out). */
+  onLayout?: () => void;
   /** Text selected in the active page (F1): empty selection clears the pending quote chip. */
   onSelection: (tabId: string, text: string, url: string) => void;
   /** The window title for the active tab, or null when the window has no tab. */
@@ -182,6 +187,9 @@ export class TabManager {
     view.webContents.on("focus", () => this.options.onPageInteract());
     view.webContents.on("before-mouse-event", (_event, input: Electron.MouseInputEvent) => {
       if (input.type === "mouseDown" || input.type === "contextMenu") this.options.onPageInteract();
+      if (this.activeId === id && (input.type === "mouseMove" || input.type === "mouseLeave")) {
+        this.options.onPagePointer?.({ type: input.type === "mouseMove" ? "move" : "leave", x: input.x, y: input.y });
+      }
       // A finished drag in the page may have selected text: read it once, throttled per tab (F1).
       if (input.type === "mouseUp" && this.activeId === id) {
         void this.readSelection(tab);
@@ -718,6 +726,7 @@ export class TabManager {
   layout(): void {
     const bounds = this.options.bounds();
     for (const tab of this.tabs.values()) tab.view.setBounds(bounds);
+    this.options.onLayout?.();
   }
 
   /** Shows or hides the page area for window-level overlays. */

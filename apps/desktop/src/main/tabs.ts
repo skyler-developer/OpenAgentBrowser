@@ -850,11 +850,17 @@ export class TabManager {
   }
 
   /** Internal pages and the new-tab page are drawn by the shell; their native views stay hidden.
-   * A page-opened popup on about:blank is content the opener wrote, not the new-tab page. */
+   * A page-opened popup on about:blank is content the opener wrote, not the new-tab page.
+   * When the shell owns the whole page area (new tab, internal page, navigation error or a window
+   * overlay) no page view may paint there: child views always sit above the shell renderer, so a
+   * task-controlled view left visible would cover the surface the shell draws. */
   private applyVisibility(): void {
+    const active = this.activeId ? this.tabs.get(this.activeId) : undefined;
+    const activeUrl = active?.view.webContents.getURL() ?? "";
+    const shellDrawn = this.hidden || !active || Boolean(active.navigationError) || Boolean(internalPageForUrl(activeUrl)) || (!active.fromPage && isNewTabPage(activeUrl));
     for (const [tabId, tab] of this.tabs) {
       const url = tab.view.webContents.getURL();
-      const visible = !this.hidden && tabId === this.activeId && !tab.navigationError && !internalPageForUrl(url) && (tab.fromPage || !isNewTabPage(url));
+      const visible = !shellDrawn && tabId === this.activeId && !tab.navigationError && !internalPageForUrl(url) && (tab.fromPage || !isNewTabPage(url));
       // Background task views need an in-window viewport for CDP actionability, but must be
       // below the shell renderer and ordinary pages so they cannot cover them or intercept input.
       const taskControlled = Boolean(tab.releaseTask || tab.borrowedForTask);
@@ -864,7 +870,9 @@ export class TabManager {
         const index = visible ? children.length - 1 : 0;
         if (current !== index) this.options.contentView.addChildView(tab.view, index);
       }
-      tab.view.setVisible(visible || taskControlled);
+      // A task view only stays painted while a page view owns the page area. Hidden, it keeps its
+      // bounds and keeps running, so a task in flight can still drive it while the user is elsewhere.
+      tab.view.setVisible(visible || (taskControlled && !shellDrawn));
     }
   }
 

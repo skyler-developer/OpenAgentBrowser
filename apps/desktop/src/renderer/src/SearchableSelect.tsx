@@ -236,6 +236,7 @@ export function SearchableSelect({ id, value, options, onChange, describedBy, di
         aria-expanded={open}
         aria-controls={open ? `${id}-menu` : undefined}
         aria-describedby={describedBy}
+        title={selected ? selected.label : (selectedLabel ?? value)}
         disabled={disabled}
         onClick={() => (open ? close(true) : openMenu())}
         onKeyDown={onTriggerKeyDown}

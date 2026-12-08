@@ -59,6 +59,9 @@ const MAIN_PARTITION = "persist:oab-main";
 /** Display name for the Dock, app menu and window titles; package ids and on-disk paths stay @oab/*. */
 const APP_NAME = "PI 浏览器";
 const IS_MAC = process.platform === "darwin";
+/** Sidebar show/hide transition: one eased width sweep, re-laid out at roughly display rate. */
+const PANEL_TOGGLE_MS = 220;
+const PANEL_TOGGLE_FRAME_MS = 16;
 // Must run before whenReady: Electron derives the userData path from this name.
 app.setName(APP_NAME);
 function shellBackgroundColor(): string {
@@ -116,6 +119,8 @@ interface Shell {
   railCollapsed: boolean;
   /** Agent sidebar visibility (A6); toggled by Cmd-\ or the View menu. */
   panelVisible: boolean;
+  /** In-flight show/hide transition of the sidebar: the width currently applied and its timer. */
+  panelAnim?: { from: number; to: number; current: number; start: number; timer: NodeJS.Timeout } | null;
   /** Native fullscreen is published only once the title and traffic-light state have been updated. */
   fullScreen: boolean;
   temporary: boolean;
@@ -440,11 +445,20 @@ export class ShellApp {
     });
   }
 
+  /** Sidebar width applied right now: the animated width while a show/hide transition runs, so the
+   * page area and the renderer sidebar move together instead of the page snapping. */
+  private panelSidebarWidth(shell: Shell): number {
+    if (shell.panelAnim) return Math.round(shell.panelAnim.current);
+    if (!shell.panelVisible) return 0;
+    const { width } = shell.win.getContentBounds();
+    return clampPanelWidth(this.settings.panelWidth, maxPanelWidth(width, this.railWidth(shell)));
+  }
+
   /** Content bounds: right of the tab rail, left of the sidebar, below the top bar. */
   private contentBounds(shell: Shell): Electron.Rectangle {
     const { width, height } = shell.win.getContentBounds();
     const rail = this.railWidth(shell);
-    const sidebar = shell.panelVisible ? clampPanelWidth(this.settings.panelWidth, maxPanelWidth(width, rail)) : 0;
+    const sidebar = this.panelSidebarWidth(shell);
     const header = this.headerHeight();
     return {
       x: rail,
@@ -452,6 +466,43 @@ export class ShellApp {
       width: Math.max(0, width - rail - sidebar),
       height: Math.max(0, height - header - this.bookmarksBand()),
     };
+  }
+
+  /** Shows or hides the sidebar with a width transition (A6): the page area and the renderer sidebar
+   * move together, so the panel never snaps in or out. */
+  private togglePanel(shell: Shell, animate = true): void {
+    // Read the current width before flipping visibility: the resting width depends on that flag.
+    // Keeping the in-flight value also makes a quick reversal continue from the visible frame.
+    const from = this.panelSidebarWidth(shell);
+    if (shell.panelAnim) clearInterval(shell.panelAnim.timer);
+    shell.panelAnim = null;
+    shell.panelVisible = !shell.panelVisible;
+    const { width } = shell.win.getContentBounds();
+    const target = shell.panelVisible ? clampPanelWidth(this.settings.panelWidth, maxPanelWidth(width, this.railWidth(shell))) : 0;
+    const publish = () => {
+      if (shell.win.isDestroyed()) return;
+      shell.tabs.layout();
+      shell.win.webContents.send(IPC.SHELL_LAYOUT_CHANGED, this.layoutState(shell));
+    };
+    // Visibility flips at once (the toggle's icon follows the click); the width eases after it.
+    if (from === target || !animate) {
+      publish();
+      return;
+    }
+    const anim = { from, to: target, current: from, start: Date.now(), timer: setInterval(() => {
+      const progress = Math.min(1, (Date.now() - anim.start) / PANEL_TOGGLE_MS);
+      // Ease-out cubic: the panel leaves fast and settles, so the motion reads as one gesture.
+      anim.current = anim.from + (anim.to - anim.from) * (1 - Math.pow(1 - progress, 3));
+      if (progress >= 1) {
+        clearInterval(anim.timer);
+        if (shell.panelAnim === anim) shell.panelAnim = null;
+      }
+      publish();
+    }, PANEL_TOGGLE_FRAME_MS) };
+    // Install the animation before the first publish so that frame keeps `from`, not the new
+    // visibility flag's resting width. Otherwise the first paint snaps to `target`, then jumps back.
+    shell.panelAnim = anim;
+    publish();
   }
 
   /** Height of the rows above the page area: the omnibox row, plus the horizontal tab strip. */
@@ -477,6 +528,7 @@ export class ShellApp {
       showBookmarksBar: this.settings.showBookmarksBar,
       panelVisible: shell.panelVisible,
       panelWidth: clampPanelWidth(this.settings.panelWidth, panelMaxWidth),
+      panelSidebarWidth: this.panelSidebarWidth(shell),
       panelMaxWidth,
       chromeExtensionsAvailable: !shell.temporary,
       fullScreen: shell.fullScreen,
@@ -1536,6 +1588,11 @@ export class ShellApp {
     }));
     ipcMain.handle(IPC.SHELL_SET_PANEL_WIDTH, perWindow((s, width) => {
       if (typeof width !== "number" || !Number.isFinite(width)) return;
+      // A drag during a show/hide transition wins: drop the transition so it cannot fight the drag.
+      if (s.panelAnim) {
+        clearInterval(s.panelAnim.timer);
+        s.panelAnim = null;
+      }
       const clamped = clampPanelWidth(width, this.panelMaxWidth(s));
       if (clamped === this.settings.panelWidth) {
         s.win.webContents.send(IPC.SHELL_LAYOUT_CHANGED, this.layoutState(s));
@@ -1550,11 +1607,7 @@ export class ShellApp {
         shell.win.webContents.send(IPC.SHELL_LAYOUT_CHANGED, this.layoutState(shell));
       }
     }));
-    ipcMain.handle(IPC.SHELL_TOGGLE_PANEL, perWindow((s) => {
-      s.panelVisible = !s.panelVisible;
-      s.tabs.layout();
-      s.win.webContents.send(IPC.SHELL_LAYOUT_CHANGED, this.layoutState(s));
-    }));
+    ipcMain.handle(IPC.SHELL_TOGGLE_PANEL, perWindow((s, animate) => this.togglePanel(s, animate !== false)));
     ipcMain.handle(IPC.SHELL_SET_HISTORY_COLUMN_WIDTH, perWindow((_s, width) => {
       this.settings.historyColumnWidth = clampHistoryColumnWidth(width);
       if (this.historyColumnWidthSaveTimer) clearTimeout(this.historyColumnWidthSaveTimer);
@@ -1786,12 +1839,7 @@ export class ShellApp {
             shell.win.webContents.send(IPC.SHELL_LAYOUT_CHANGED, this.layoutState(shell));
           }
         },
-        onTogglePanel: () =>
-          this.forEachShell((s) => {
-            s.panelVisible = !s.panelVisible;
-            s.tabs.layout();
-            s.win.webContents.send(IPC.SHELL_LAYOUT_CHANGED, this.layoutState(s));
-          }),
+        onTogglePanel: () => this.forEachShell((s) => this.togglePanel(s)),
         onFind: () => this.forEachShell((s) => s.win.webContents.send(IPC.SHELL_OPEN_FIND)),
         onFindNext: () => this.forEachShell((s) => s.win.webContents.send(IPC.SHELL_FIND_NEXT)),
         onFindPrevious: () => this.forEachShell((s) => s.win.webContents.send(IPC.SHELL_FIND_PREVIOUS)),

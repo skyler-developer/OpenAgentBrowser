@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { clampPanelWidth, LAYOUT, maxPanelWidth } from "../../shared/ipc";
 import { useSyncExternalStore, type CSSProperties } from "react";
 import { conversations } from "./conversations";
+import productLogo from "./assets/product-logo.png";
 import type { BookmarkEntry, LayoutState, ModelSelectionUpdate, TabLayout, TabSummary } from "../../shared/ipc";
 import { AddressBar } from "./AddressBar";
 import { AgentPanel, type AgentPanelHandle } from "./AgentPanel";
@@ -70,6 +71,8 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
   const [historyColumnWidth, setHistoryColumnWidth] = useState(300);
   const liveConversations = useSyncExternalStore(conversations.subscribe, conversations.running);
   const [panelVisible, setPanelVisible] = useState(true);
+  /** Sidebar width the main process currently applies (0 while hidden); animated on show/hide. */
+  const [panelSidebarWidth, setPanelSidebarWidth] = useState<number>(LAYOUT.sidebarWidth);
   const [panelDragging, setPanelDragging] = useState(false);
   const [historyLeaving, setHistoryLeaving] = useState(false);
   const [chromeExtensionsAvailable, setChromeExtensionsAvailable] = useState(false);
@@ -159,6 +162,9 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
   const settingsVisible = settingsActive && !pageHidden;
   const downloadsVisible = downloadsActive && !pageHidden;
   const sidebarVisible = panelVisible && !internalActive;
+  // The width actually drawn: the main process animates it between 0 and the panel width, so the
+  // sidebar and the page area move together instead of the panel popping in or out.
+  const sidebarWidth = internalActive ? 0 : panelSidebarWidth;
   // Horizontal Chrome-like strip by default; the vertical rail stays available from the View menu.
   const vertical = tabLayout === "vertical";
   const railWidth = vertical ? (railCollapsed ? LAYOUT.railCollapsedWidth : LAYOUT.railWidth) : 0;
@@ -247,6 +253,7 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
       setHistoryColumnWidth(state.historyColumnWidth);
       setPanelMaxWidth(state.panelMaxWidth);
       if (!drag.current) setPanelWidth(state.panelWidth);
+      setPanelSidebarWidth(state.panelSidebarWidth);
       setChromeExtensionsAvailable(state.chromeExtensionsAvailable);
       if (!state.panelVisible && panelVisibleRef.current) {
         if (overlayRef.current === "taskHistory") closeOverlay(false);
@@ -274,7 +281,7 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
 
   useEffect(() => {
     const style = document.documentElement.style;
-    style.setProperty("--panel-w", `${sidebarVisible ? panelWidth : 0}px`);
+    style.setProperty("--panel-w", `${sidebarWidth}px`);
     style.setProperty("--rail-w", `${railWidth}px`);
     style.setProperty("--strip-top", `${stripTop}px`);
     // The header is the tab strip plus the omnibox row; the page area (and the panel beside it)
@@ -286,8 +293,8 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
     style.setProperty("--panel-top", `${vertical ? pageTop : pageTop + band}px`);
     // The toolbar is always above the sidebar. Only the bookmark band shares the sidebar's
     // horizontal space in the vertical layout.
-    style.setProperty("--topbar-right", vertical ? `${sidebarVisible ? panelWidth : 0}px` : "0px");
-  }, [sidebarVisible, panelWidth, railWidth, stripTop, pageTop, band, vertical]);
+    style.setProperty("--topbar-right", vertical ? `${sidebarWidth}px` : "0px");
+  }, [sidebarWidth, railWidth, stripTop, pageTop, band, vertical]);
 
   useEffect(() => {
     // Switching shell pages must not send an intermediate show/hide.
@@ -381,7 +388,7 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
       if (event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && event.key === "\\") {
         // Cmd-\ also arrives through the View menu; this is the fallback when the shell has focus.
         event.preventDefault();
-        void window.oab.shell.togglePanel();
+        void window.oab.shell.togglePanel(!window.matchMedia("(prefers-reduced-motion: reduce)").matches);
         return;
       }
       if (event.ctrlKey && !event.metaKey && !event.altKey && event.key === "Tab") {
@@ -456,17 +463,23 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
             type="button"
             className={`chat-toggle ${panelVisible ? "on" : ""}`}
             title="显示 / 隐藏 AI 助手（⌘\\）"
-            aria-label="Chat：显示或隐藏 AI 助手"
+            aria-label="对话：显示或隐藏 AI 助手"
             aria-controls="agent-sidebar"
             aria-pressed={panelVisible}
-            onClick={() => void window.oab.shell.togglePanel()}
+            onClick={() => void window.oab.shell.togglePanel(!window.matchMedia("(prefers-reduced-motion: reduce)").matches)}
           >
-            <ToolbarIcon kind="chat" /><span>Chat</span>
+            {/* Tabbit's states: the product mark while the panel is closed, the collapse glyph once
+                it is open. Both stay mounted so the swap cross-fades with the panel's slide. */}
+            <span className="chat-toggle-icon" aria-hidden="true">
+              <img className="chat-toggle-logo" src={productLogo} alt="" width="16" height="16" />
+              <ToolbarIcon kind="chat" />
+            </span>
+            <span>对话</span>
           </button> : null}
         </span>
       </div>
       {bookmarksBarVisible ? <BookmarksBar bookmarks={bookmarks} railWidth={railWidth} top={stripTop + LAYOUT.stripHeight} /> : null}
-      {sidebarVisible && !newTabSurface ? (
+      {sidebarWidth > 0 && !newTabSurface ? (
           <div
             className={`panel-resizer ${panelDragging ? "dragging" : ""}`}
             role="separator"
@@ -479,7 +492,7 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
             aria-valuenow={panelWidth}
             aria-valuetext={`${panelWidth} 像素`}
             title="调整 AI 助手宽度：左右方向键，Home 最窄，End 最宽"
-            style={{ right: panelWidth - PANEL_RESIZER_WIDTH, touchAction: "none" }}
+            style={{ right: sidebarWidth - PANEL_RESIZER_WIDTH, touchAction: "none" }}
             onKeyDown={(event) => {
               if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return;
               const step = event.shiftKey ? 40 : 10;
@@ -525,8 +538,8 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
           />
       ) : null}
       {/* Keep the task subscription alive even when the user collapses the panel. */}
-      <aside id="agent-sidebar" className={`sidebar ${newTabSurface ? "new-tab-surface" : ""}`} hidden={!sidebarVisible && !newTabSurface} aria-label="AI 助手" style={newTabSurface ? { "--history-column-width": `${historyColumnWidth}px` } as CSSProperties : { width: panelWidth }}>
-        <AgentPanel ref={panel} variant={newTabSurface ? "newTab" : "sidebar"} inert={(!sidebarVisible && !newTabSurface) || (overlay === "taskHistory" && !newTabSurface)} modelView={modelView} onModelSave={saveModelSelection} onOpenSettings={() => openSettings()} activeTab={internalActive ? undefined : active} panelWidth={panelWidth} panelMaxWidth={panelMaxWidth} onPanelWidthChange={(width) => { const next = clampPanelWidth(width, panelMaxWidth); setPanelWidth(next); void window.oab.shell.setPanelWidth(next); }} historyOpen={overlay === "taskHistory"} onToggleHistory={(trigger) => { if (overlayRef.current === "taskHistory") closeOverlay(); else openOverlay("taskHistory", trigger); }} onPromptSent={() => { if (overlayRef.current === "taskHistory" && !newTabSurface) closeOverlay(false); }} />
+      <aside id="agent-sidebar" className={`sidebar ${newTabSurface ? "new-tab-surface" : ""}`} hidden={sidebarWidth <= 0 && !newTabSurface} aria-label="AI 助手" style={newTabSurface ? { "--history-column-width": `${historyColumnWidth}px` } as CSSProperties : { width: sidebarWidth }}>
+        <AgentPanel ref={panel} variant={newTabSurface ? "newTab" : "sidebar"} inert={(!sidebarVisible && !newTabSurface) || (overlay === "taskHistory" && !newTabSurface)} modelView={modelView} onModelSave={saveModelSelection} onOpenSettings={() => openSettings()} activeTab={internalActive ? undefined : active} panelWidth={sidebarWidth || panelWidth} panelMaxWidth={panelMaxWidth} onPanelWidthChange={(width) => { const next = clampPanelWidth(width, panelMaxWidth); setPanelWidth(next); void window.oab.shell.setPanelWidth(next); }} historyOpen={overlay === "taskHistory"} onToggleHistory={(trigger) => { if (overlayRef.current === "taskHistory") closeOverlay(); else openOverlay("taskHistory", trigger); }} onPromptSent={() => { if (overlayRef.current === "taskHistory" && !newTabSurface) closeOverlay(false); }} />
         {(sidebarVisible || newTabSurface) && (overlay === "taskHistory" || historyLeaving) ? (
           <HistoryDrawer
             variant={newTabSurface ? "column" : "overlay"}

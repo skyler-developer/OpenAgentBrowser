@@ -87,9 +87,13 @@ async function main() {
     await writeFile(settingsFile, JSON.stringify({ workspaceDir }));
     const { window, js } = await launchShell(profile);
     const only = process.env.OAB_VERIFY_ONLY;
-    if (only && only !== "model" && only !== "downloads") throw new Error(`Unknown OAB_VERIFY_ONLY: ${only}`);
+    if (only && only !== "model" && only !== "downloads" && only !== "shell") throw new Error(`Unknown OAB_VERIFY_ONLY: ${only}`);
     if (only === "model") await verifyModelSwitcher(window, js, settingsFile);
     else if (only === "downloads") await verifyDownloadsTab(window, js, profile);
+    else if (only === "shell") {
+      await verifyModelSwitcher(window, js, settingsFile);
+      await verifyShellUi(window, js);
+    }
     else {
       await verifyBundledTopTabs(js);
       await verifyBundledVerticalTabs(js);
@@ -714,29 +718,61 @@ async function verifyModelSwitcher(window, js, settingsFile) {
       log.textContent.includes("保留 1 个标签") && log.textContent.includes("涉及 1 个标签页") &&
       result?.textContent.includes("需要接管") && !log.textContent.includes("[object Object]");
   }));
-  for (const width of [280, 360, 560]) {
-    await js(async (width) => {
-      document.querySelector(".sidebar").style.width = `${width}px`;
-      document.querySelector(".agent-panel").style.width = "100%";
-      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-    }, width);
-    const layout = await js(() => {
-      const panel = document.querySelector(".agent-panel");
-      const bounds = panel.getBoundingClientRect();
-      const overflow = [...panel.querySelectorAll("*")].flatMap((element) => {
-        const rect = element.getBoundingClientRect();
-        return rect.width && (rect.right > bounds.right + 1 || rect.left < bounds.left - 1)
-          ? [{ className: String(element.className), left: Math.round(rect.left), right: Math.round(rect.right), width: Math.round(rect.width) }]
-          : [];
-      });
-      return { fits: panel.scrollWidth <= panel.clientWidth + 1, panel: { width: panel.clientWidth, scrollWidth: panel.scrollWidth, left: bounds.left, right: bounds.right }, overflow: overflow.slice(0, 12) };
+  assert(await js(() => {
+    const groups = [...document.querySelectorAll(".tool-group")];
+    const receipts = groups.at(-1);
+    return receipts?.querySelectorAll(".browser-step").length === 2 &&
+      receipts.querySelector(".tool-group-title")?.textContent.includes("结果未确认") &&
+      receipts.querySelector(".tool-group-head")?.getAttribute("aria-expanded") === "false" &&
+      !document.querySelector(".agent-log > .entry.browser");
+  }), "browser receipts join the same quiet, collapsed step group instead of separate cards");
+  const receiptTheme = nativeTheme.themeSource;
+  try {
+    for (const theme of ["light", "dark"]) {
+      nativeTheme.themeSource = theme;
+      await until(`browser receipts use ${theme} theme`, () => js((theme) => matchMedia(`(prefers-color-scheme: ${theme})`).matches, theme));
+      for (const width of [280, 360, 560]) {
+        await js(async (width) => {
+          document.querySelector(".sidebar").style.width = `${width}px`;
+          document.querySelector(".agent-panel").style.width = "100%";
+          await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        }, width);
+        const layout = await js(() => {
+          const panel = document.querySelector(".agent-panel");
+          const bounds = panel.getBoundingClientRect();
+          const overflow = [...panel.querySelectorAll("*")].flatMap((element) => {
+            const rect = element.getBoundingClientRect();
+            return rect.width && (rect.right > bounds.right + 1 || rect.left < bounds.left - 1)
+              ? [{ className: String(element.className), left: Math.round(rect.left), right: Math.round(rect.right), width: Math.round(rect.width) }]
+              : [];
+          });
+          return { fits: panel.scrollWidth <= panel.clientWidth + 1, panel: { width: panel.clientWidth, scrollWidth: panel.scrollWidth, left: bounds.left, right: bounds.right }, overflow: overflow.slice(0, 12) };
+        });
+        assert(layout.fits, `browser receipts fit the ${width}px panel: ${JSON.stringify(layout)}`);
+        if (process.env.OAB_AI_SCREENSHOT_DIR) {
+          await mkdir(process.env.OAB_AI_SCREENSHOT_DIR, { recursive: true });
+          await writeWindowCapture(join(process.env.OAB_AI_SCREENSHOT_DIR, `receipts-${theme}-${width}.png`), window);
+          if (width === 360) {
+            await js(() => [...document.querySelectorAll(".tool-group-head")].at(-1).click());
+            await until("receipt detail group expands", () => js(() =>
+              [...document.querySelectorAll(".tool-group-head")].at(-1)?.getAttribute("aria-expanded") === "true" &&
+              [...document.querySelectorAll(".browser-step")].every((step) => step.getBoundingClientRect().height > 0)));
+            await until("receipt detail fade settles before capture", () => js(() =>
+              [...document.querySelectorAll(".tool-group-body")].at(-1).getAnimations({ subtree: true })
+                .every((animation) => animation.playState === "finished")));
+            await writeWindowCapture(join(process.env.OAB_AI_SCREENSHOT_DIR, `receipts-${theme}-360-expanded.png`), window);
+            await js(() => [...document.querySelectorAll(".tool-group-head")].at(-1).click());
+          }
+        }
+      }
+    }
+  } finally {
+    nativeTheme.themeSource = receiptTheme;
+    await js(() => {
+      document.querySelector(".sidebar").style.width = "";
+      document.querySelector(".agent-panel").style.width = "";
     });
-    assert(layout.fits, `browser receipts fit the ${width}px panel: ${JSON.stringify(layout)}`);
   }
-  await js(() => {
-    document.querySelector(".sidebar").style.width = "";
-    document.querySelector(".agent-panel").style.width = "";
-  });
   console.log("PASS: browser receipts preserve queued/running across tabs and render evidence, recovery and handoff at 280/360/560px");
 
   ipcMain.removeHandler("agent:prompt");
@@ -2015,6 +2051,35 @@ async function verifyShellUi(window, js) {
   await until("growing the window restores the preferred width", () => panelAligned(708, 708));
   await js(() => window.oab.shell.setPanelWidth(344));
   await until("sidebar returns to its working width", () => panelAligned(344, 708));
+  // The shell toggle animates native page bounds and the React sidebar together. Check a frame in
+  // flight, a quick reversal from that frame, and reduced motion's immediate final geometry.
+  await js(() => window.oab.shell.togglePanel(true));
+  const firstHideWidth = await js(() => document.querySelector(".sidebar").getBoundingClientRect().width);
+  assert(firstHideWidth > 280 && firstHideWidth <= 344,
+    `the first hide frame stays near the visible width instead of flashing closed (got ${firstHideWidth})`);
+  await until("sidebar hide begins from the visible width instead of snapping", () => js((pageRight) => {
+    const width = document.querySelector(".sidebar").getBoundingClientRect().width;
+    return width > 0 && width < 344 && document.querySelector(".sidebar").getBoundingClientRect().left === pageRight &&
+      document.querySelector(".sidebar").inert === false && document.querySelector(".agent-panel").inert;
+  }, page.getBounds().x + page.getBounds().width));
+  await js(() => window.oab.shell.togglePanel(true));
+  await until("quick sidebar reversal continues from the in-flight width", () => js(() => {
+    const sidebar = document.querySelector(".sidebar");
+    return sidebar.getBoundingClientRect().width > 0 && !document.querySelector(".agent-panel").inert;
+  }));
+  await until("quick sidebar reversal settles fully open", () => panelAligned(344, 708));
+  await js(() => window.oab.shell.togglePanel(false));
+  assert(await js((pageRight, contentWidth) =>
+    document.querySelector("#agent-sidebar").hidden && document.querySelector(".chat-toggle").getAttribute("aria-pressed") === "false" &&
+    pageRight === contentWidth,
+  page.getBounds().x + page.getBounds().width, window.getContentBounds().width),
+  "reduced-motion sidebar hide is immediate and aligns the native page");
+  await until("closed toggle restores the product mark", () => js(() =>
+    Number(getComputedStyle(document.querySelector(".chat-toggle-logo")).opacity) === 1));
+  await js(() => window.oab.shell.togglePanel(false));
+  await until("reduced-motion sidebar show is immediate and aligned", () => panelAligned(344, 708));
+  await until("the open sidebar toggle shows its collapse glyph", () => js(() =>
+    Number(getComputedStyle(document.querySelector(".chat-toggle .toolbar-icon")).opacity) === 1));
   await focus(".downloads-indicator");
 
   appItems("Edit").find((item) => item.label === "Find").submenu.items.find((item) => item.label === "Find…").click();

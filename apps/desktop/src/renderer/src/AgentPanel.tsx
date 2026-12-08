@@ -17,8 +17,9 @@ const MODE_MENU_EXIT_MS = 120;
 
 type Block = { kind: "single"; entry: Entry } | { kind: "tools"; key: number; entries: Entry[] };
 
-/** Consecutive tool rows collapse into one 执行步骤 block, so long tasks read as a few summaries
- * instead of a wall of rows (Tabbit's aggregation; finished groups close themselves). */
+/** Consecutive step rows collapse into one 执行步骤 block, so long tasks read as a few summaries
+ * instead of a wall of rows (Tabbit's aggregation; finished groups close themselves). Tool calls and
+ * browser receipts are both steps of the same task: a receipt never gets a card of its own. */
 function groupEntries(entries: Entry[]): Block[] {
   const blocks: Block[] = [];
   let tools: Entry[] = [];
@@ -27,7 +28,7 @@ function groupEntries(entries: Entry[]): Block[] {
     tools = [];
   };
   for (const entry of entries) {
-    if (entry.kind === "tool") tools.push(entry);
+    if (entry.kind === "tool" || entry.kind === "browser") tools.push(entry);
     else {
       flush();
       blocks.push({ kind: "single", entry });
@@ -35,6 +36,11 @@ function groupEntries(entries: Entry[]): Block[] {
   }
   flush();
   return blocks;
+}
+
+/** A step whose outcome is not confirmed: a tool row flagged incomplete, or an uncertain receipt. */
+function stepUncertain(entry: Entry): boolean {
+  return Boolean(entry.incomplete) || entry.receiptStatus === "uncertain";
 }
 
 /** 11px file badge: the extension (or a generic glyph) instead of an emoji icon. */
@@ -1117,12 +1123,30 @@ export const AgentPanel = forwardRef<
                   title="展开/收起执行步骤"
                 >
                   <span className={`dot ${groupRunning ? "spin" : "done"}`} aria-hidden />
-                  <span className="tool-group-title">执行步骤{groupRunning ? " · 执行中" : block.entries.some((entry) => entry.error) ? " · 有失败" : block.entries.some((entry) => entry.incomplete) ? " · 结果未确认" : ""}</span>
+                  <span className="tool-group-title">执行步骤{groupRunning ? " · 执行中" : block.entries.some((entry) => entry.error) ? " · 有失败" : block.entries.some(stepUncertain) ? " · 结果未确认" : ""}</span>
                   <span className="tool-group-meta">{block.entries.length} 步{meta ? ` · ${meta}` : ""}</span>
                   <span className="caret" aria-hidden><PanelIcon name="down" /></span>
                 </button>
                 <div className="tool-group-body">
-                  {block.entries.map((entry) => (
+                  {block.entries.map((entry) => entry.kind === "browser" ? (
+                    // A browser receipt is a step of the task: the same quiet row, with its issue
+                    // lines and outcome notes kept underneath so a failure stays readable in place.
+                    <div key={entry.key} className={`entry tool browser-step ${entry.error ? "error" : ""} ${entry.running ? "running" : ""}`} data-receipt-status={entry.receiptStatus}>
+                      <div className="tool-block browser-step-head">
+                        <span className={`dot ${entry.running ? "spin" : entry.error ? "fail" : entry.receiptStatus === "uncertain" ? "review" : "ok"}`} aria-hidden />
+                        <span className="tool-text">{`浏览器任务 · ${entry.text}`}</span>
+                      </div>
+                      {entry.issues?.length ? (
+                        <ul className="browser-issues" aria-label="浏览器问题摘要">
+                          {entry.issues.map((issue, index) => (
+                            <li key={index} data-severity={issue.severity} title={browserIssueDetail(issue)}>{browserIssueLine(issue)}</li>
+                          ))}
+                        </ul>
+                      ) : null}
+                      {entry.receiptOutcome ? <p className="browser-note">{entry.receiptOutcome}</p> : null}
+                      {entry.recovery ? <p className="browser-note">{entry.recovery}</p> : null}
+                    </div>
+                  ) : (
                     <div key={entry.key} className={`entry tool ${entry.error ? "error" : ""} ${entry.running ? "running" : ""} ${expanded.has(entry.key) ? "expanded" : ""}`}>
                       <button className="tool-block" onClick={() => toggleExpanded(entry.key)} aria-expanded={expanded.has(entry.key)} title="展开/收起参数与结果">
                         <span className={`dot ${entry.running ? "spin" : entry.error ? "fail" : entry.incomplete ? "unknown" : "done"}`} aria-hidden />

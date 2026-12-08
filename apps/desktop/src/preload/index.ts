@@ -175,7 +175,7 @@ const shell: ShellApi = {
   },
   setPanelWidth: (width) => ipcRenderer.invoke(IPC.SHELL_SET_PANEL_WIDTH, width),
   setHistoryColumnWidth: (width) => ipcRenderer.invoke(IPC.SHELL_SET_HISTORY_COLUMN_WIDTH, width),
-  togglePanel: () => ipcRenderer.invoke(IPC.SHELL_TOGGLE_PANEL),
+  togglePanel: (animate) => ipcRenderer.invoke(IPC.SHELL_TOGGLE_PANEL, animate),
 };
 
 const plugins: PluginsApi = {

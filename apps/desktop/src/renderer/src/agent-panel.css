@@ -201,7 +201,7 @@
 .regen-option.cancel { color: var(--muted); }
 
 /* Sticky-mode indicator (F5): shows the conversation's fixed mode while it runs or is locked. */
-.mode-locked { display: inline-flex; align-items: center; min-height: 24px; padding: 0 8px; border-radius: 6px; background: var(--agent-accent-soft); color: var(--agent-accent); font-size: 11px; line-height: 16px; white-space: nowrap; }
+.mode-locked { flex: none; display: inline-flex; align-items: center; min-height: 24px; padding: 0 8px; border-radius: 6px; background: var(--agent-accent-soft); color: var(--agent-accent); font-size: 11px; line-height: 16px; white-space: nowrap; }
 
 /* Selection quote chip (F1): an inline excerpt with its origin, at most one line of it shown. */
 .quote-chip { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; padding: 2px 4px 2px 8px; border-radius: 7px; background: var(--agent-hover); vertical-align: middle; }
@@ -300,6 +300,14 @@
 .tool-chip { flex: none; max-width: 48%; overflow: hidden; text-overflow: ellipsis; padding: 3px 8px; border-radius: 12px; background: var(--agent-tool); color: var(--agent-tool-ink); font-family: ui-monospace, monospace; font-size: 11px; line-height: 16px; }
 .tool-detail { display: none; margin: 4px 0 8px 16px; padding: 10px 12px; border-radius: 10px; background: var(--agent-code); color: var(--fg); font-family: ui-monospace, monospace; font-size: 11px; line-height: 18px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 240px; overflow: auto; overscroll-behavior: contain auto; }
 .entry.tool.expanded .tool-detail { display: block; }
+/* A browser receipt inside the step list: the same quiet row rhythm as a tool step, with its issue
+   lines and outcome notes indented under the row instead of a card of its own. */
+.entry.tool.browser-step { display: flex; flex-direction: column; gap: 2px; padding-bottom: 4px; }
+.tool-block.browser-step-head { cursor: default; }
+.tool-block.browser-step-head:hover { color: var(--muted); }
+.browser-step .browser-issues, .browser-step .browser-note { padding-left: 16px; }
+.entry.tool.browser-step[data-receipt-status="error"] .tool-text { color: var(--danger); }
+.entry.tool.browser-step[data-receipt-status="uncertain"] .tool-text { color: var(--warning); }
 
 /* Context and composer share the reference panel's large, quiet rounded surfaces. */
 .agent-composer { position: relative; flex: none; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 8px var(--panel-gutter) 14px; }
@@ -386,7 +394,10 @@
 open upward (forceUp) like the mode menu and share the panel's surface tokens. */
 .model-switcher, .project-switcher { width: auto; flex: 0 1 auto; align-self: center; min-width: 0; max-width: 100%; }
 .project-switcher { max-width: 150px; }
-.model-switcher .settings-select-trigger, .project-switcher .settings-select-trigger { width: auto; min-height: 24px; padding: 3px 4px; border: 0; border-radius: 7px; background: none; color: var(--muted); font-size: 11px; line-height: 16px; gap: 3px; }
+/* The trigger stays content-sized while the bar has room, but must follow the switcher's shrunken
+   width instead of overflowing it: a button's `width: auto` is shrink-to-fit, so without `width:
+   100%` a long model name spills over the token counter next to it. */
+.model-switcher .settings-select-trigger, .project-switcher .settings-select-trigger { width: 100%; max-width: 100%; min-width: 0; min-height: 24px; padding: 3px 4px; border: 0; border-radius: 7px; background: none; color: var(--muted); font-size: 11px; line-height: 16px; gap: 3px; }
 .model-switcher .settings-select-trigger:not(:disabled):hover, .model-switcher.open .settings-select-trigger, .project-switcher .settings-select-trigger:not(:disabled):hover, .project-switcher.open .settings-select-trigger { background: var(--agent-hover); color: var(--fg); }
 .model-switcher.open .settings-select-trigger, .project-switcher.open .settings-select-trigger { border-color: transparent; }
 .model-switcher .settings-select-caret, .project-switcher .settings-select-caret { width: 14px; height: 14px; }

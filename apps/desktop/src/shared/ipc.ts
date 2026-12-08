@@ -618,6 +618,9 @@ export interface LayoutState {
   panelVisible: boolean;
   /** Effective Agent sidebar width for this window, in CSS pixels; mirrors contentBounds. */
   panelWidth: number;
+  /** Sidebar width applied right now: equals `panelWidth` when shown and 0 when hidden, and moves
+   * between the two while a show/hide transition runs. */
+  panelSidebarWidth: number;
   /** Current drag limit, derived from this window's content width. */
   panelMaxWidth: number;
   /** Main windows expose extension actions; temporary windows do not. */
@@ -683,8 +686,8 @@ export interface ShellApi {
   setPanelWidth(width: number): Promise<void>;
   /** Resizes the new-tab history column; the main process clamps and persists it. */
   setHistoryColumnWidth(width: number): Promise<void>;
-  /** Cmd-\ or the View menu: show/hide the agent sidebar (A6). */
-  togglePanel(): Promise<void>;
+  /** Cmd-\ or the View menu: show/hide the agent sidebar (A6). `animate: false` snaps (reduced motion). */
+  togglePanel(animate?: boolean): Promise<void>;
 }
 
 export const IPC = {

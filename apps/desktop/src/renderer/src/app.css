@@ -402,6 +402,15 @@ body.omnibox-editing .top-tabs-slot {
   font-size: 12px;
 }
 
+/* Closed: the product mark. Open: the collapse glyph. Both stay in the same grid cell so the swap
+   cross-fades while the panel itself slides. */
+.chat-toggle-icon { position: relative; display: grid; place-items: center; flex: none; width: 16px; height: 16px; }
+.chat-toggle-icon > * { grid-area: 1 / 1; transition: opacity var(--motion-fast) ease-out, transform var(--motion-fast) ease-out; }
+.chat-toggle-logo { display: block; width: 16px; height: 16px; object-fit: contain; }
+.chat-toggle .toolbar-icon { opacity: 0; transform: scale(.8); }
+.chat-toggle.on .chat-toggle-logo { opacity: 0; transform: scale(.8); }
+.chat-toggle.on .toolbar-icon { opacity: 1; transform: none; }
+
 .chat-toggle:hover {
   color: var(--fg);
 }

@@ -717,8 +717,6 @@ body.omnibox-editing .top-tabs-slot {
   padding: 0 4px;
   border-radius: 4px;
   color: var(--accent-ink);
-  text-decoration: underline;
-  text-underline-offset: 2px;
 }
 .downloads-folder svg { color: var(--muted); }
 .downloads-group + .downloads-group { margin-top: 24px; }

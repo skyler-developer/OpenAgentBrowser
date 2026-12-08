@@ -3,10 +3,10 @@ import { LAYOUT, type AgentMode, type AgentState, type ConversationDetail, type 
 import { copyText, Markdown } from "./Markdown";
 import { Composer, segmentsHtml, segmentsMarkup, type ComposerHandle, type ComposerImage, type ComposerKeyContext, type ComposerValue } from "./Composer";
 import { conversations } from "./conversations";
-import { browserIssueDetail, browserIssueLine, browserPhaseLabel, formatTokens, IMAGE_ONLY_TEXT, MODE_LABEL, OUTCOME_LABEL, toolDetail, type Entry } from "./agent-entries";
+import { browserIssueDetail, browserIssueLine, browserPhaseLabel, formatClock, formatDuration, formatTokens, IMAGE_ONLY_TEXT, MODE_LABEL, OUTCOME_LABEL, recentOutput, runLabel, runsOf, STAGE_LABEL, stageStatusLabel, stepKind, toolCommand, toolStatusLabel, type Entry, type StepKind } from "./agent-entries";
 import { modelAcceptsImages, resolveModelName, useModelCatalog } from "./ModelCatalogClient";
 import { ModelSwitcher, type ModelSelectionView } from "./ModelSwitcher";
-import { PanelIcon } from "./PanelIcon";
+import { PanelIcon, type PanelIconName } from "./PanelIcon";
 import { ProjectPicker } from "./ProjectPicker";
 import { UserImages } from "./UserImages";
 import productLogo from "./assets/product-logo.png";
@@ -58,6 +58,45 @@ function hostOf(url: string): string {
   }
 }
 
+/** The glyph a node's toggle leads with, by what the call does; anything unknown reads as a page. */
+const TOOL_ICON: Record<string, PanelIconName> = {
+  bash: "terminal",
+  read: "file",
+  write: "file",
+  edit: "file",
+  browser_js: "globe",
+  list_tabs: "globe",
+  page_goto: "globe",
+  page_click: "globe",
+  page_click_link: "globe",
+  page_fill: "globe",
+  page_type: "globe",
+  page_press: "globe",
+  page_select_option: "globe",
+  page_hover: "globe",
+  page_scroll: "globe",
+  page_scroll_into_view: "globe",
+  page_keyboard_type: "globe",
+  page_key_press: "globe",
+  page_inner_text: "globe",
+  page_read: "globe",
+  page_markdown: "globe",
+  page_wait_for: "globe",
+  page_screenshot: "globe",
+  page_evaluate: "globe",
+  web_search: "search",
+};
+
+/** The glyph a stage row leads with, by what its steps did. */
+const STAGE_ICON: Record<StepKind, PanelIconName> = {
+  browse: "globe",
+  command: "terminal",
+  read: "file",
+  write: "file",
+  search: "search",
+  other: "page",
+};
+
 export interface AgentPanelHandle {
   /** Enter a stored conversation and resume its session on the next prompt. */
   continueConversation(conversation: ConversationDetail): void;
@@ -67,6 +106,10 @@ export interface AgentPanelHandle {
   dropSession(sessionFile: string): void;
   /** Focus after the parent has dismissed any overlay. */
   focusComposer(): void;
+  /** Starts a fresh draft; the session surface keeps this action inside its sidebar. */
+  newConversation(): void;
+  /** Opens the in-conversation search; the session surface keeps this action inside its sidebar. */
+  openSearch(): void;
 }
 
 // The sidebar follows the conversation tail only while the reader is at the bottom.
@@ -106,7 +149,14 @@ export const AgentPanel = forwardRef<
   const catalog = useModelCatalog();
   // Footer placeholder before a task announces its actual model: the current default selection.
   const defaultModelName = modelView ? resolveModelName(catalog.providers, modelView.customProviders, modelView.selectedModel) : "";
-  const [expanded, setExpanded] = useState<ReadonlySet<number>>(new Set());
+  /** Per-node disclosure overrides; a node without one follows its own state: open while it runs,
+   * closed once it has finished, so a finished task collapses back to a scannable list. */
+  const [nodeOverrides, setNodeOverrides] = useState<ReadonlyMap<number, boolean>>(new Map());
+  /** Nodes showing a return in full instead of its recent tail; empty means every node shows the tail. */
+  const [fullOutputs, setFullOutputs] = useState<ReadonlySet<number>>(new Set());
+  /** Per-stage and per-run disclosure overrides; without one, each follows its own steps. */
+  const [stageOverrides, setStageOverrides] = useState<ReadonlyMap<number, boolean>>(new Map());
+  const [runOverrides, setRunOverrides] = useState<ReadonlyMap<number, boolean>>(new Map());
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [now, setNow] = useState(() => Date.now());
@@ -180,7 +230,10 @@ export const AgentPanel = forwardRef<
     setActionError("");
     setStopPending(false);
     stopLock.current = false;
-    setExpanded(new Set());
+    setNodeOverrides(new Map());
+    setFullOutputs(new Set());
+    setStageOverrides(new Map());
+    setRunOverrides(new Map());
     setGroupOverrides(new Map());
     setCopiedKey(null);
     setSearchOpen(false);
@@ -225,6 +278,8 @@ export const AgentPanel = forwardRef<
       shownId.current = conversations.activeId();
       resetViewState("会话已删除");
     },
+    newConversation() { newConversation(); },
+    openSearch() { openSearch(); },
   }));
 
   useEffect(() => {
@@ -353,7 +408,14 @@ export const AgentPanel = forwardRef<
     setSearchOpen(false);
     atBottomRef.current = searchPosition.current.atBottom;
     setAtBottom(searchPosition.current.atBottom);
-    searchTriggerRef.current?.focus();
+    // The session surface keeps its search trigger in the sidebar, so focus returns to the composer.
+    if (searchTriggerRef.current) searchTriggerRef.current.focus();
+    else composerRef.current?.focus({ preventScroll: true });
+  };
+
+  const openSearch = () => {
+    searchPosition.current = { top: listRef.current?.scrollTop ?? 0, atBottom: atBottomRef.current };
+    setSearchOpen(true);
   };
 
   useEffect(() => {
@@ -646,9 +708,7 @@ export const AgentPanel = forwardRef<
     }
     if (event.key === "@" && !event.ctrlKey && !event.metaKey && !event.altKey && !showComposerActions) {
       event.preventDefault();
-      void window.oab.tabs.list()
-        .then((tabs) => setTabPicker(tabs.filter((tab) => /^https?:/.test(tab.url))))
-        .catch(() => setTabPicker([]));
+      openTabPicker();
       return true;
     }
     if (showComposerActions && event.key === "ArrowDown" && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey &&
@@ -658,6 +718,13 @@ export const AgentPanel = forwardRef<
       return true;
     }
     return false;
+  };
+
+  /** Offers the open tabs to reference; the toolbar's `@` and the `@` key both land here. */
+  const openTabPicker = () => {
+    void window.oab.tabs.list()
+      .then((tabs) => setTabPicker(tabs.filter((tab) => /^https?:/.test(tab.url))))
+      .catch(() => setTabPicker([]));
   };
 
   const composerActionsKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -699,13 +766,26 @@ export const AgentPanel = forwardRef<
     composerRef.current?.focus({ preventScroll: true });
   };
 
-  const toggleExpanded = (entryKey: number) => {
-    setExpanded((current) => {
+  const toggleNode = (entryKey: number, open: boolean) => {
+    setNodeOverrides((current) => {
+      const next = new Map(current);
+      next.set(entryKey, !open);
+      return next;
+    });
+  };
+
+  const toggleFullOutput = (entryKey: number) => {
+    setFullOutputs((current) => {
       const next = new Set(current);
       if (next.has(entryKey)) next.delete(entryKey);
       else next.add(entryKey);
       return next;
     });
+  };
+
+  /** Every level of the step tree flips the same way: remember the reader's choice for that row. */
+  const flip = (setter: (updater: (current: ReadonlyMap<number, boolean>) => ReadonlyMap<number, boolean>) => void, key: number, open: boolean) => {
+    setter((current) => new Map(current).set(key, !open));
   };
 
   const page = activeTab?.url && activeTab.url !== "about:blank" ? activeTab : undefined;
@@ -889,47 +969,67 @@ export const AgentPanel = forwardRef<
   const renderEntry = (entry: Entry) => {
     switch (entry.kind) {
       case "user":
-      case "agent":
+        // The user row is a right-aligned column: the bubble, then its meta line (time + actions).
         return (
-          <div key={entry.key} className={`entry ${entry.kind} ${entry.error ? "error" : ""} ${entry.streaming ? "streaming" : ""}`} aria-busy={entry.streaming || undefined}>
-            {entry.kind === "user" && entry.images?.length
-              ? <UserImages
-                  // A record from before the layout was kept has no markup; its image-only placeholder is not text.
-                  text={entry.markup || entry.text !== IMAGE_ONLY_TEXT ? entry.text : ""}
-                  markup={entry.markup}
-                  names={entry.imageNames ?? []}
-                  images={entry.images}
-                />
-              : <Markdown text={entry.text} />}
+          <div key={entry.key} className="entry-row">
+            <div className={`entry user ${entry.error ? "error" : ""}`}>
+              <div className="user-bubble">
+                {entry.images?.length
+                  ? <UserImages
+                      // A record from before the layout was kept has no markup; its image-only placeholder is not text.
+                      text={entry.markup || entry.text !== IMAGE_ONLY_TEXT ? entry.text : ""}
+                      markup={entry.markup}
+                      names={entry.imageNames ?? []}
+                      images={entry.images}
+                    />
+                  : <Markdown text={entry.text} />}
+              </div>
+              <div className="user-meta">
+                {entry.at ? <time className="message-time" dateTime={new Date(entry.at).toISOString()}>{formatClock(entry.at)}</time> : null}
+                <button className="message-action" title={copiedKey === entry.key ? "已复制" : "复制这条消息"} aria-label={copiedKey === entry.key ? "已复制" : "复制这条消息"} onClick={() => void copyAnswer(entry)}>
+                  <PanelIcon name={copiedKey === entry.key ? "check" : "copy"} />
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      case "agent": {
+        const model = (entry.model ?? active.model)?.modelName ?? (defaultModelName || "未配置模型");
+        return (
+          <div key={entry.key} className={`entry agent ${entry.error ? "error" : ""} ${entry.streaming ? "streaming" : ""}`} aria-busy={entry.streaming || undefined}>
+            <Markdown text={entry.text} />
             {entry.kind === "agent" && !entry.error && turnClosed(entry) ? (
               <div className="message-footer">
                 <button className="message-action" title={copiedKey === entry.key ? "已复制" : "复制回答"} aria-label={copiedKey === entry.key ? "已复制" : "复制回答"} onClick={() => void copyAnswer(entry)}>
                   <PanelIcon name={copiedKey === entry.key ? "check" : "copy"} />
+                </button>
+                {/* The model lives in this control: its name is the tooltip, and the menu behind it
+                    regenerates with the current model or another one. A conversation that cannot be
+                    forked yet still names its model, so the control stays and stays focusable; it only
+                    says it cannot regenerate. */}
+                <button
+                  className={`message-action model-trigger ${regenMenuKey === entry.key ? "on" : ""}`}
+                  aria-haspopup={forkable ? "menu" : undefined}
+                  aria-expanded={forkable ? regenMenuKey === entry.key : undefined}
+                  aria-disabled={!forkable}
+                  title={forkable ? `由 ${model} AI 生成 · 重新生成或换模型` : `由 ${model} AI 生成 · 会话保存后才能重新生成`}
+                  aria-label={forkable ? `重新生成或更换模型（当前模型：${model}）` : `当前模型：${model}（会话保存后才能重新生成）`}
+                  onClick={() => { if (forkable) setRegenMenuKey(regenMenuKey === entry.key ? null : entry.key); }}
+                >
+                  <PanelIcon name="refresh" />
+                  <PanelIcon name="down" />
                 </button>
                 {forkable ? (
                   <button className="message-action" title="从此回复后分叉新会话（保留这轮及之前的对话，之后独立继续）" aria-label={`从回复「${entry.text.slice(0, 30)}」后分叉新会话`} onClick={() => forkFromReply(entry)}>
                     <PanelIcon name="fork" />
                   </button>
                 ) : null}
-                {forkable ? (
-                  <button className="message-action" title="重新生成这条回复（可换模型，在新分叉会话中生成，原会话保留）" aria-label={`重新生成回复「${entry.text.slice(0, 30)}」`} onClick={() => setRegenMenuKey(entry.key)}>
-                    <PanelIcon name="refresh" />
-                  </button>
-                ) : null}
-                {regenMenuKey === entry.key ? (
-                  <button className="message-action" aria-label="收起模型选择" onClick={() => setRegenMenuKey(null)}>
-                    <PanelIcon name="close" />
-                  </button>
-                ) : null}
-                {/* Each turn's reply retains its own model across later turns; only legacy rows without
-                    metadata use the conversation/default placeholder. */}
-                  <span className="message-model" title={(entry.model ?? active.model) ? `${(entry.model ?? active.model)!.providerName} · ${(entry.model ?? active.model)!.modelId}` : undefined}>
-                    由 {(entry.model ?? active.model)?.modelName ?? (defaultModelName || "未配置模型")} AI 生成
-                  </span>
+                {entry.at ? <time className="message-time" dateTime={new Date(entry.at).toISOString()}>{formatClock(entry.at)}</time> : null}
               </div>
             ) : null}
             {entry.kind === "agent" && !entry.error && regenMenuKey === entry.key ? (
               <div className="regen-menu" role="menu" aria-label="选择重新生成的模型">
+                <span className="regen-model">当前模型：{model}</span>
                 <button type="button" role="menuitem" className="regen-option" onClick={() => { setRegenMenuKey(null); void regenerateFromReply(entry); }}>
                   用当前模型重新生成
                 </button>
@@ -951,6 +1051,7 @@ export const AgentPanel = forwardRef<
             ) : null}
           </div>
         );
+      }
       case "file":
         return (
           <div key={entry.key} className="entry file">
@@ -988,8 +1089,8 @@ export const AgentPanel = forwardRef<
         return (
           <div key={entry.key} className={`entry browser ${entry.error ? "error" : ""}`} data-receipt-status={entry.receiptStatus}>
             <span className="browser-head">
-              <span className={`dot ${entry.running ? "spin" : entry.error ? "fail" : entry.receiptStatus === "ok" ? "ok" : entry.receiptStatus === "uncertain" ? "review" : ""}`} aria-hidden />
-              <span className="browser-text">{`浏览器任务 · ${entry.text}`}</span>
+              <span className={`dot ${entry.running ? "spin" : entry.error ? "fail" : entry.receiptStatus === "ok" && !entry.incomplete ? "ok" : entry.receiptStatus === "uncertain" || entry.incomplete ? "review" : ""}`} aria-hidden />
+              <span className="browser-text">{`浏览器任务 · ${entry.incomplete ? "已结束" : entry.text}`}</span>
             </span>
             {entry.issues?.length ? (
               <ul className="browser-issues" aria-label="浏览器问题摘要">
@@ -998,6 +1099,7 @@ export const AgentPanel = forwardRef<
                 ))}
               </ul>
             ) : null}
+            {entry.incomplete ? <p className="browser-note">未收到完成结果</p> : null}
             {entry.receiptOutcome ? <p className="browser-note">{entry.receiptOutcome}</p> : null}
             {entry.recovery ? <p className="browser-note">{entry.recovery}</p> : null}
           </div>
@@ -1013,44 +1115,111 @@ export const AgentPanel = forwardRef<
     }
   };
 
+  /** One step of the task: a browser receipt row, or an execution node with its three blocks. */
+  const renderStep = (entry: Entry) => {
+    if (entry.kind === "browser") {
+      // A browser receipt is a step of the task: the same quiet row, with its issue lines and
+      // outcome notes kept underneath so a failure stays readable in place.
+      return (
+        <div key={entry.key} className={`entry tool browser-step ${entry.error ? "error" : ""} ${entry.running ? "running" : ""}`} data-receipt-status={entry.receiptStatus}>
+          <div className="tool-block browser-step-head">
+            <span className={`dot ${entry.running ? "spin" : entry.error ? "fail" : entry.receiptStatus === "uncertain" || entry.incomplete ? "review" : "ok"}`} aria-hidden />
+            <span className="tool-text">{`浏览器任务 · ${entry.incomplete ? "已结束" : entry.text}`}</span>
+          </div>
+          {entry.issues?.length ? (
+            <ul className="browser-issues" aria-label="浏览器问题摘要">
+              {entry.issues.map((issue, index) => (
+                <li key={index} data-severity={issue.severity} title={browserIssueDetail(issue)}>{browserIssueLine(issue)}</li>
+              ))}
+            </ul>
+          ) : null}
+          {entry.incomplete ? <p className="browser-note">未收到完成结果</p> : null}
+          {entry.receiptOutcome ? <p className="browser-note">{entry.receiptOutcome}</p> : null}
+          {entry.recovery ? <p className="browser-note">{entry.recovery}</p> : null}
+        </div>
+      );
+    }
+    // An execution node: a pill toggle (what ran, its state, how long), then one inset block with
+    // the command, its return and the exit code. It opens while it runs and closes itself when the
+    // call finishes.
+    const open = nodeOverrides.get(entry.key) ?? Boolean(entry.running);
+    const command = toolCommand(entry.input);
+    const returned = entry.running ? "等待命令返回…" : entry.output || (entry.incomplete ? "（未收到返回）" : "（无返回）");
+    const elapsed = entry.running ? now - (entry.startedAt ?? now) : entry.durationMs ?? 0;
+    const recent = recentOutput(returned);
+    const trimmed = recent !== returned;
+    const showFull = !trimmed || fullOutputs.has(entry.key);
+    return (
+      <div key={entry.key} className={`entry tool node ${entry.error ? "error" : ""} ${entry.running ? "running" : ""}`} data-tool={entry.tool}>
+        <button type="button" className="tool-toggle" onClick={() => toggleNode(entry.key, open)} aria-expanded={open} title={`${entry.tool} · 展开/收起命令内容、返回与退出码`}>
+          <span className="tool-toggle-main">
+            <PanelIcon name={TOOL_ICON[entry.tool ?? ""] ?? "page"} />
+            <span className="tool-title">{entry.text}</span>
+            <span className="tool-state">{toolStatusLabel(entry)}</span>
+            <span className="tool-time" aria-live="off">{formatDuration(elapsed)}</span>
+          </span>
+          <PanelIcon name="down" />
+        </button>
+        {open ? (
+          <div className="tool-node">
+            <pre className="tool-command" aria-label="命令内容" tabIndex={0}>{command || "（无参数）"}</pre>
+            <pre className="tool-output" aria-label="命令返回" tabIndex={0}>{showFull ? returned : recent}</pre>
+            {trimmed ? (
+              <button type="button" className="tool-more" aria-expanded={showFull} onClick={() => toggleFullOutput(entry.key)}>
+                {showFull ? "仅显示最近输出" : "展开更多输出"}
+              </button>
+            ) : null}
+            {entry.exitCode === undefined ? null : <p className="tool-exit">{`退出码 ${entry.exitCode}`}</p>}
+          </div>
+        ) : null}
+      </div>
+    );
+  };
+
   const wideWidth = Math.min(560, panelMaxWidth);
   const wide = panelWidth >= Math.min(520, wideWidth);
   const wideAction = wide ? "收起宽视图" : "展开为宽视图";
 
   return (
     <div className={`agent-panel ${mode === "local" ? "local" : ""} ${variant === "newTab" ? "new-tab" : ""} ${newTabEmpty ? "empty" : ""} ${variant === "newTab" && historyOpen ? "history-column-open" : ""}`} inert={inert}>
-      <div className="agent-head">
-        {variant === "sidebar" && mode === "local" ? <span className="badge-local">本机</span> : null}
-        {/* The new-tab surface keeps its actions in the top-left corner in every state, so they come
-            before the conversation title rather than being pushed to the right. */}
-        <span className="head-actions">
-          {variant === "newTab" ? (
-            // Tabbit-shaped: the new-tab surface keeps history in a left column behind one toggle.
-            <button className={`nav ${historyOpen ? "on" : ""}`} title={historyOpen ? "收起历史会话" : "展开历史会话"} aria-label={historyOpen ? "收起历史会话" : "展开历史会话"} aria-expanded={historyOpen} aria-pressed={historyOpen} onClick={(event) => onToggleHistory(event.currentTarget)}>
-              <PanelIcon name="panelLeft" />
+      {variant === "newTab" && !newTabEmpty && !historyOpen ? (
+        // The session surface has no page header: one control in the corner reveals the sidebar,
+        // and the conversation's own actions live inside it.
+        <button className="sidebar-toggle" title="展开侧边栏" aria-label="展开侧边栏" aria-expanded={historyOpen} onClick={(event) => onToggleHistory(event.currentTarget)}>
+          <PanelIcon name="panelLeft" />
+        </button>
+      ) : null}
+      {variant === "sidebar" || newTabEmpty ? (
+        <div className="agent-head">
+          {variant === "sidebar" && mode === "local" ? <span className="badge-local">本机</span> : null}
+          {/* The new-tab surface keeps its actions in the top-left corner in every state, so they come
+              before the conversation title rather than being pushed to the right. */}
+          <span className="head-actions">
+            {variant === "newTab" ? (
+              // Tabbit-shaped: the new-tab surface keeps history in a left column behind one toggle.
+              <button className={`nav ${historyOpen ? "on" : ""}`} title={historyOpen ? "收起历史会话" : "展开历史会话"} aria-label={historyOpen ? "收起历史会话" : "展开历史会话"} aria-expanded={historyOpen} aria-pressed={historyOpen} onClick={(event) => onToggleHistory(event.currentTarget)}>
+                <PanelIcon name="panelLeft" />
+              </button>
+            ) : null}
+            <button className="nav" title="新对话" aria-label="新对话" onClick={() => newConversation()} disabled={!active.running && !active.entries.length && !input && !attachments.length && !active.sessionFile}>
+              <PanelIcon name="new" />
             </button>
-          ) : null}
-          <button className="nav" title="新对话" aria-label="新对话" onClick={() => newConversation()} disabled={!active.running && !active.entries.length && !input && !attachments.length && !active.sessionFile}>
-            <PanelIcon name="new" />
-          </button>
-          {variant === "sidebar" ? <button className="nav" title="历史会话" aria-label="历史会话" onClick={(event) => onToggleHistory(event.currentTarget)}>
-            <PanelIcon name="history" />
-          </button> : null}
-          {!newTabEmpty ? <button ref={searchTriggerRef} className={`nav ${searchOpen ? "on" : ""}`} title="搜索对话" aria-label="搜索对话" aria-expanded={searchOpen} onClick={() => {
-            if (searchOpen) closeSearch();
-            else {
-              searchPosition.current = { top: listRef.current?.scrollTop ?? 0, atBottom: atBottomRef.current };
-              setSearchOpen(true);
-            }
-          }}>
-            <PanelIcon name="search" />
-          </button> : null}
-          {variant === "sidebar" && wideWidth > LAYOUT.sidebarWidth ? <button className={`nav ${wide ? "on" : ""}`} title={wideAction} aria-label={wideAction} aria-pressed={wide} onClick={() => onPanelWidthChange(wide ? LAYOUT.sidebarWidth : wideWidth)}>
-            <PanelIcon name={wide ? "collapse" : "expand"} />
-          </button> : null}
-        </span>
-        {variant === "newTab" && !newTabEmpty ? <h1 className="new-tab-title" title={conversationTitle}>{conversationTitle}</h1> : null}
-      </div>
+            {variant === "sidebar" ? <button className="nav" title="历史会话" aria-label="历史会话" onClick={(event) => onToggleHistory(event.currentTarget)}>
+              <PanelIcon name="history" />
+            </button> : null}
+            {!newTabEmpty ? <button ref={searchTriggerRef} className={`nav ${searchOpen ? "on" : ""}`} title="搜索对话" aria-label="搜索对话" aria-expanded={searchOpen} onClick={() => {
+              if (searchOpen) closeSearch();
+              else openSearch();
+            }}>
+              <PanelIcon name="search" />
+            </button> : null}
+            {variant === "sidebar" && wideWidth > LAYOUT.sidebarWidth ? <button className={`nav ${wide ? "on" : ""}`} title={wideAction} aria-label={wideAction} aria-pressed={wide} onClick={() => onPanelWidthChange(wide ? LAYOUT.sidebarWidth : wideWidth)}>
+              <PanelIcon name={wide ? "collapse" : "expand"} />
+            </button> : null}
+          </span>
+          {variant === "newTab" && !newTabEmpty ? <h1 className="new-tab-title" title={conversationTitle}>{conversationTitle}</h1> : null}
+        </div>
+      ) : null}
       {searchOpen ? (
         <div className="agent-search" onKeyDown={(event) => {
           if (event.key === "Escape" && !event.nativeEvent.isComposing && event.keyCode !== 229) {
@@ -1107,59 +1276,59 @@ export const AgentPanel = forwardRef<
             const open = groupOverrides.get(block.key) ?? groupRunning;
             const startedAt = Math.min(...block.entries.map((entry) => entry.startedAt ?? now));
             const totalMs = block.entries.reduce((sum, entry) => sum + (entry.durationMs ?? 0), 0);
-            const meta = groupRunning ? `${((now - startedAt) / 1000).toFixed(1)}s` : totalMs > 0 ? `${(totalMs / 1000).toFixed(1)}s` : "";
+            const elapsed = groupRunning ? now - startedAt : totalMs;
+            const state = groupRunning ? "执行中" : block.entries.some((entry) => entry.error) ? "有失败" : block.entries.some(stepUncertain) ? "结果未确认" : "";
+            const stages = runsOf(block.entries, stepKind);
             return (
-              <div key={`group-${block.key}`} className={`tool-group ${open ? "" : "collapsed"}`} aria-live="off">
-                <button
-                  className="tool-group-head"
-                  onClick={() =>
-                    setGroupOverrides((previous) => {
-                      const next = new Map(previous);
-                      next.set(block.key, !open);
-                      return next;
-                    })
-                  }
-                  aria-expanded={open}
-                  title="展开/收起执行步骤"
-                >
-                  <span className={`dot ${groupRunning ? "spin" : "done"}`} aria-hidden />
-                  <span className="tool-group-title">执行步骤{groupRunning ? " · 执行中" : block.entries.some((entry) => entry.error) ? " · 有失败" : block.entries.some(stepUncertain) ? " · 结果未确认" : ""}</span>
-                  <span className="tool-group-meta">{block.entries.length} 步{meta ? ` · ${meta}` : ""}</span>
-                  <span className="caret" aria-hidden><PanelIcon name="down" /></span>
+              <div key={`group-${block.key}`} className="tool-group" aria-live="off">
+                <button type="button" className="tool-toggle tool-group-head" onClick={() => flip(setGroupOverrides, block.key, open)} aria-expanded={open} title="展开/收起执行步骤">
+                  <span className="tool-group-title">执行步骤</span>
+                  {state ? <span className="tool-state">{state}</span> : null}
+                  <PanelIcon name="down" />
+                  <span className="tool-group-duration" aria-live="off">{`用时 ${formatDuration(elapsed)}`}</span>
                 </button>
-                <div className="tool-group-body">
-                  {block.entries.map((entry) => entry.kind === "browser" ? (
-                    // A browser receipt is a step of the task: the same quiet row, with its issue
-                    // lines and outcome notes kept underneath so a failure stays readable in place.
-                    <div key={entry.key} className={`entry tool browser-step ${entry.error ? "error" : ""} ${entry.running ? "running" : ""}`} data-receipt-status={entry.receiptStatus}>
-                      <div className="tool-block browser-step-head">
-                        <span className={`dot ${entry.running ? "spin" : entry.error ? "fail" : entry.receiptStatus === "uncertain" ? "review" : "ok"}`} aria-hidden />
-                        <span className="tool-text">{`浏览器任务 · ${entry.text}`}</span>
-                      </div>
-                      {entry.issues?.length ? (
-                        <ul className="browser-issues" aria-label="浏览器问题摘要">
-                          {entry.issues.map((issue, index) => (
-                            <li key={index} data-severity={issue.severity} title={browserIssueDetail(issue)}>{browserIssueLine(issue)}</li>
-                          ))}
-                        </ul>
-                      ) : null}
-                      {entry.receiptOutcome ? <p className="browser-note">{entry.receiptOutcome}</p> : null}
-                      {entry.recovery ? <p className="browser-note">{entry.recovery}</p> : null}
-                    </div>
-                  ) : (
-                    <div key={entry.key} className={`entry tool ${entry.error ? "error" : ""} ${entry.running ? "running" : ""} ${expanded.has(entry.key) ? "expanded" : ""}`}>
-                      <button className="tool-block" onClick={() => toggleExpanded(entry.key)} aria-expanded={expanded.has(entry.key)} title="展开/收起参数与结果">
-                        <span className={`dot ${entry.running ? "spin" : entry.error ? "fail" : entry.incomplete ? "unknown" : "done"}`} aria-hidden />
-                        <span className="tool-text">{entry.running ? `${entry.text} · 执行中 · ${((now - (entry.startedAt ?? now)) / 1000).toFixed(1)}s` : entry.text}</span>
-                        <span className="tool-chip">{entry.tool}</span>
-                        <span className="caret" aria-hidden><PanelIcon name="down" /></span>
-                      </button>
-                      <pre className="tool-detail" aria-label="工具参数与结果" tabIndex={0}>
-                        {toolDetail(entry.tool, entry.input, entry.output)}
-                      </pre>
-                    </div>
-                  ))}
-                </div>
+                {open ? (
+                  <div className="tool-group-body">
+                    {stages.map((stage) => {
+                      const kind = stage.bucket as StepKind;
+                      const stageOpen = stageOverrides.get(stage.key) ?? stage.entries.some((entry) => entry.running);
+                      const runs = runsOf(stage.entries, (entry) => entry.kind === "browser" ? "browser" : entry.tool ?? "");
+                      return (
+                        <div key={`stage-${stage.key}`} className="tool-stage">
+                          <button type="button" className="tool-toggle tool-stage-head" onClick={() => flip(setStageOverrides, stage.key, stageOpen)} aria-expanded={stageOpen} title="展开/收起阶段">
+                            <span className="tool-toggle-main">
+                              <PanelIcon name={STAGE_ICON[kind] ?? "page"} />
+                              <span className="tool-title">{STAGE_LABEL[kind] ?? STAGE_LABEL.other}</span>
+                              <span className="tool-state">{stageStatusLabel(stage.entries)}</span>
+                            </span>
+                            <PanelIcon name="down" />
+                          </button>
+                          {stageOpen ? (
+                            <div className="tool-stage-body">
+                              {runs.map((run) => {
+                                // One call of its kind needs no row of its own; the node is the row.
+                                if (run.entries.length === 1) return renderStep(run.entries[0]!);
+                                const runOpen = runOverrides.get(run.key) ?? run.entries.some((entry) => entry.running);
+                                return (
+                                  <div key={`run-${run.key}`} className="tool-run">
+                                    <button type="button" className="tool-toggle tool-run-head" onClick={() => flip(setRunOverrides, run.key, runOpen)} aria-expanded={runOpen} title="展开/收起同类操作">
+                                      <span className="tool-toggle-main">
+                                        <PanelIcon name={run.bucket === "browser" ? "globe" : TOOL_ICON[run.bucket] ?? "page"} />
+                                        <span className="tool-title">{runLabel(run.bucket, run.entries.length)}</span>
+                                      </span>
+                                      <PanelIcon name="down" />
+                                    </button>
+                                    {runOpen ? <div className="tool-run-body">{run.entries.map(renderStep)}</div> : null}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          ) : null}
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : null}
               </div>
             );
           })}
@@ -1226,6 +1395,66 @@ export const AgentPanel = forwardRef<
               {tabPicker.length === 0 ? <div className="tab-picker-empty">没有可引用的网页标签页</div> : null}
             </div>
           )}
+          {variant === "newTab" && !newTabEmpty ? (
+            // The session surface's toolbar: reference, mode, project and model as pills on the left,
+            // the token meter and the send control on the right.
+            <div className="agent-bar session-bar">
+              <div className="bar-left">
+                <button type="button" className="bar-pill" title="添加引用内容" aria-label="添加引用内容" aria-haspopup="listbox" aria-expanded={Boolean(tabPicker)} disabled={busy} onClick={openTabPicker}>
+                  <span className="bar-at" aria-hidden>@</span>
+                </button>
+                <div className="mode-pills" role="group" aria-label="权限模式">
+                  {(["chat", "local"] as const).map((value) => {
+                    // The pills say which mode this conversation actually runs in, and stay reachable
+                    // when they cannot change it, so the reason is readable without hovering a dead control.
+                    const locked = busy || running || modeLocked;
+                    return (
+                      <button
+                        key={value}
+                        type="button"
+                        aria-pressed={(stickyMode ?? mode) === value}
+                        aria-disabled={locked}
+                        className="bar-pill"
+                        title={running ? "任务运行中不能切换模式" : modeLocked ? `本会话固定为「${MODE_LABEL[stickyMode]}」模式，切换只对之后的新会话生效` : busy ? "正在读取状态或切换项目，稍后再切换模式" : value === "chat" ? "问答搜索，快速浏览或跳转网页" : "本机执行，处理文件、代码并操作浏览器"}
+                        aria-label={MODE_LABEL[value]}
+                        onClick={() => { if (!locked) chooseMode(value); }}
+                      >
+                        <PanelIcon name={value} />
+                      </button>
+                    );
+                  })}
+                </div>
+                <ProjectPicker
+                  project={active.project}
+                  disabled={busy}
+                  onError={setActionError}
+                  onPendingChange={setProjectPending}
+                  onSelected={() => {
+                    resetViewState("");
+                    setFocusSeq((seq) => seq + 1);
+                  }}
+                />
+              </div>
+              <div className="bar-right">
+                <ModelSwitcher id="agent-model-switcher" view={modelView} onOpenSettings={onOpenSettings} onSave={onModelSave} onError={setActionError} />
+                {usage.input + usage.output > 0 ? (
+                  // A meter, not a control: it shows a real total and does nothing when pressed.
+                  <span className="bar-pill static" role="img" title={`本对话累计 token：${formatTokens(usage.input)} in / ${formatTokens(usage.output)} out`} aria-label={`本对话累计 token：${formatTokens(usage.input)} in / ${formatTokens(usage.output)} out`}>
+                    <PanelIcon name="gauge" />
+                  </span>
+                ) : null}
+                {running ? (
+                  <button className="stop" title={stopPending ? "等待 Agent 确认停止" : "停止当前任务"} aria-label={stopPending ? "正在停止，等待确认" : "停止当前任务"} aria-disabled={stopPending} onClick={() => void stop()}>
+                    <PanelIcon name="stop" />
+                  </button>
+                ) : (
+                  <button className="send" title="发送（Enter）" aria-label="发送" onClick={submit} disabled={(!draft && !attachments.length) || busy}>
+                    <PanelIcon name="send" />
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : (
           <div className="agent-bar">
             <div className={`mode-switch ${modeOpen && !busy ? "open" : ""}`} ref={modeSwitchRef} onKeyDown={modeKeyDown}>
               <button
@@ -1307,6 +1536,7 @@ export const AgentPanel = forwardRef<
               </button>
             )}
           </div>
+          )}
           {showComposerActions ? (
             <div className="composer-actions" role="group" aria-label="输入操作" onKeyDown={composerActionsKeyDown}>
               <button type="button" className="composer-action" disabled={busy} onClick={() => {

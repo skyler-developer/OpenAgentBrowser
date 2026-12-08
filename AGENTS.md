@@ -1,0 +1,65 @@
+# AGENTS.md — Agent 协作入口
+
+> 本文件是所有 AI Coding Agent（CatPaw、Codex、Claude Code 等）进入本仓库的第一站。
+> 它只负责指路和立规矩；事实本身写在根目录规范与 `docs/` 下的长期文档里，这里不重复。
+
+## 项目一句话
+
+**OpenAgentBrowser**：开源的 AI 原生主浏览器（对标 Tabbit）。你描述目标，它带着你的登录态完成跨网页与本地文件的任务，并交付可下载的结果。
+
+- 命名约定：对外产品名是 **PI 浏览器**（安装包、Dock、应用菜单、窗口标题与对外文案）；**OpenAgentBrowser** 是内部代号（仓库名、`@oab/*` 包名、文档标题、代码标识）。两者是同一产品，内部标识不随对外名称改名
+- 形态：Electron 独立浏览器，纯 BYOK，纯本地交付，AGPL-3.0，macOS 先行
+- 当前阶段：M0 与 3 个基准任务已完成，已进入 MVP 迭代；功能现状见 [`ARCHITECTURE.md`](ARCHITECTURE.md) 与 PRD，进行中事项见 `docs/exec-plan/active/`
+
+## 开始前先读（按顺序）
+
+| 顺序 | 文档 | 回答什么问题 |
+|---|---|---|
+| 1 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | 当前代码怎么组织、边界在哪里、如何构建和验证 |
+| 2 | [`DESIGN.md`](DESIGN.md) + [UI 与交互规范](docs/reference/ui-interaction-guidelines.md) | 界面怎么设计、怎么验收 |
+| 3 | `docs/README.md` | 文档地图：什么问题去哪份文档找，新内容写到哪里 |
+| 4 | `docs/product/开源Agent浏览器-需求文档-v0.1.md` | 产品范围与验收；§10 保留 M0 Demo 验收及决策沿革 |
+
+随 Git 分发的只有 `README.md`、`AGENTS.md`、`ARCHITECTURE.md`、`DESIGN.md` 与 `docs/reference/ui-interaction-guidelines.md`。`docs/` 下其余文档（PRD、ADR、ExecPlan、技术设计、调研、任务模板）是维护者的本地知识库，不入库：本文中它们的路径一律以代码形式给出，干净克隆中不存在，需要时向用户索取。干净克隆没有本地知识库时，从 `ARCHITECTURE.md`、`DESIGN.md` 与 UI 与交互规范开始。
+
+按任务查阅 ADR、ExecPlan、技术设计和对标调研，不把调研或历史计划当作当前实现规范。
+
+## 不可违背的约束
+
+以下都是已确认决策，Agent 不得在实现中自行放宽；认为需要变更时先向用户提出。
+
+1. **产品形态**：Electron 独立浏览器。不把「CDP 驱动真实 Chrome」做成产品形态（可作内部验证手段）。
+2. **模型策略**：纯 BYOK。不做托管模型、免费额度、代付费用，也不经过任何项目服务器中转请求。
+3. **交付方式**：纯本地。不提供官方网页发布或分享服务；网页报告输出为自包含 HTML。
+4. **Agent 执行**：对话模式通过只读浏览器工具观察与导航；本机模式用 `browser_js` 在任务专属 REPL 中执行 Playwright JavaScript。pi codemode 仍可用于非浏览器编排，不是本机浏览器执行路径。操作结果不明时查原回执和页面证据，不自动重放变更。见 ADR 0018（`docs/adr/0018-local-mode-repl.md`）。
+5. **权限按模式**：默认「对话」，只读但允许导航；「本机」可用文件工具和 bash，浏览器工具仅能访问任务专用页或显式借入的用户源页，并受站点名单约束。bash 破坏性命令门保留；登录提交、密码、验证码和支付等浏览器终点交给用户，是模型行为契约，不是硬拦截。会话模式在首条任务确定，切换默认值只影响后续新会话，不做逐次确认。现行说明见 [源码地图](ARCHITECTURE.md#permission-modes)，决策沿革见 ADR 0005 / 0006 / 0018（`docs/adr/`）。
+6. **壳与 Agent 解耦**：Agent 核心不依赖 Electron API，通过抽象接口访问浏览器与存储。
+7. **范围边界**：本轮范围以 PRD §3、§5 和已确认变更为准。PRD §10 第 14 项仅记录 M0 Demo 的不做清单，不覆盖后续已采纳的 MVP 能力；要新增未确认的能力，**先向用户确认，不要顺手实现**。
+8. **仓库形态**：monorepo，`apps/desktop` + `packages/*`；新增顶层包前先向用户确认是否需要拆包。
+9. **Agent 核心复用 pi**：基于 pi 的 `@earendil-works/pi-coding-agent` SDK，Agent 侧插件是 pi 扩展，能力扩展通过 `pi.registerTool` 等注册；自研限于规划器、状态机、浏览器适配、交付物。见 ADR 0002（`docs/adr/0002-reuse-pi-agent.md`）。
+10. **Agent 运行在 utility process**：Playwright 只在 Agent 一侧的 `packages/browser-adapter`，`apps/desktop` 不依赖 Playwright；两侧只通过一条 `MessagePort` 通信。见 ADR 0003（`docs/adr/0003-playwright-cdp-utility-process.md`）。
+
+11. **产品插件优先**：宿主保留浏览器基础能力与安全边界，可新增或扩展通用原子 API 和挂载区域；其他 UI、交互与功能优先通过插件实现，不在宿主加入插件专用模型或分支。随应用分发的 UI 也可作为内置插件；独立交付的产品插件放在 `packages/`，通过 `@oab/plugin-sdk` 使用公开契约，不反向引用桌面源码。不得把内置插件的权限开放给第三方。见 [架构原则](ARCHITECTURE.md#插件优先与宿主边界)。
+
+## 工作方式
+
+- **接任务先对齐**：按 `docs/practices/task-template.md` 的六段式（目标 / 参考对象 / 约束 / 非目标 / 验收方式 / 工作方式）核对信息；缺关键信息且会影响方向时先问，不要靠猜补齐。
+- **新功能涉及桌面 UI 必须遵循规范**：动手前读 [`DESIGN.md`](DESIGN.md) 与 [`UI 与交互规范`](docs/reference/ui-interaction-guidelines.md)，实现后按验收清单验证受影响界面。前者管视觉与动效，后者管交互、可访问性、实现边界与验收；改造旧界面时同步对齐本次改到的部分。
+- **复杂任务先建 ExecPlan**：跨模块、多阶段、需要多轮会话推进的任务，在 `docs/exec-plan/active/` 建计划文件再动手，并随推进持续更新（见 `docs/exec-plan/README.md`）。
+- **新决策写 ADR**：会改变架构、范围或技术选型的取舍记入 `docs/adr/`；影响用户行为、范围或验收时，更新 PRD 对应章节和 §10 索引。纯技术决策不在 PRD 复述（见 `docs/adr/README.md`）。
+- **依赖一律走官方源**：npm / pnpm 由根目录 `.npmrc` 固定为官方 registry；pip 用 `PIP_INDEX_URL=https://pypi.org/simple`。不要为本项目配置或切换到内部镜像，也不要给 Electron / Playwright 二进制设置镜像环境变量。
+- **验证强度与改动风险匹配**：改完即做增量检查，提交前收口改动范围并跑相关测试，推送前跑完整检查。汇报时明确说明哪些已验证、哪些未验证、还剩什么风险。
+- **提交前独立 CR**：每次提交前都必须先启动一个只评审不改码的子代理做 CR（评审提示需附完整 diff、改动背景与仓库路径）；根据评审结果评估是否需要修改代码，阻塞问题须修复并复审；评估达到上线标准（评审通过、相关检查全绿）后才能提交并推送，不得跳过 CR 直接 push。无豁免阶段。
+- **不泄露内部信息**：代码注释、提交信息、PR 与 issue 中不得出现学城链接、内部文档标题、内部系统地址等公司内部信息。需要说明设计依据时，直接写出理由本身，不写内部出处。
+- **文档随代码同步**：代码落地后，把稳定的结论回写到对应的长期文档；过程性内容只写进 ExecPlan。
+
+## 开发环境
+
+- **Node 24.x**：由根目录 `.nvmrc` 钉定，先 `nvm use`
+- **pnpm**：由 corepack 按根 `package.json` 的 `packageManager` 提供；corepack 不读项目 `.npmrc` 的 registry，若用户级 npm 配置了镜像，先 `export COREPACK_NPM_REGISTRY=https://registry.npmjs.org`
+- **lint**：ESLint
+- **API Key**：通过设置页与系统安全存储管理；开发环境可用 `.env` 回退，不入仓库、不写日志
+
+## 代码目录
+
+仓库采用 pnpm workspace（ADR 0001，`docs/adr/0001-monorepo.md`）。目录职责、进程模型、包边界及完整命令只在 [`ARCHITECTURE.md`](ARCHITECTURE.md) 维护。开始改动前检查工作区，保留用户已有的未提交修改。

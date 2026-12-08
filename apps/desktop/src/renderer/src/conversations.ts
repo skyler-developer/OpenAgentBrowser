@@ -88,6 +88,7 @@ function reduce(current: Snapshot, event: AgentEvent): Snapshot {
           kind: "agent",
           text: event.delta,
           streaming: true,
+          at: Date.now(),
           ...(snapshot.model ? { model: snapshot.model } : {}),
         }];
       } else {
@@ -99,7 +100,8 @@ function reduce(current: Snapshot, event: AgentEvent): Snapshot {
       const openKey = snapshot.streamingKey;
       snapshot.streamingKey = null;
       if (openKey !== null) {
-        snapshot.entries = snapshot.entries.map((entry) => entry.key === openKey ? { ...entry, text: event.text.trim(), streaming: false } : entry);
+        // A streamed reply keeps the time it started at; a message that never streamed gets one here.
+        snapshot.entries = snapshot.entries.map((entry) => entry.key === openKey ? { ...entry, text: event.text.trim(), streaming: false, at: entry.at ?? Date.now() } : entry);
         break;
       }
       snapshot.entries = [
@@ -127,7 +129,7 @@ function reduce(current: Snapshot, event: AgentEvent): Snapshot {
         if (startKey !== undefined) {
           // Replace the "running" row in place so each call is one line; keep the start's detail.
           const ended = entriesFor(event, { current: 0 }, { startedAt: 0, tools: 0, files: 0 })[0]!;
-          snapshot.entries = snapshot.entries.map((entry) => entry.key === startKey ? { ...entry, text: ended.text, running: false, error: ended.error, output: ended.output, durationMs: ended.durationMs } : entry);
+          snapshot.entries = snapshot.entries.map((entry) => entry.key === startKey ? { ...entry, text: ended.text, running: false, error: ended.error, output: ended.output, durationMs: ended.durationMs, exitCode: ended.exitCode } : entry);
           break;
         }
       }
@@ -150,7 +152,8 @@ function reduce(current: Snapshot, event: AgentEvent): Snapshot {
       snapshot.streamingKey = null;
       snapshot.entries = [
         ...snapshot.entries.map((entry) => {
-          if (entry.running) return { ...entry, running: false, incomplete: true, text: `${entry.text} · 未收到完成结果` };
+          // The node header derives its state from `incomplete`, so the row text stays the plain title.
+          if (entry.running) return { ...entry, running: false, incomplete: true };
           return entry.streaming ? { ...entry, streaming: false } : entry;
         }),
         ...entriesFor(event, key, snapshot.task),
@@ -356,6 +359,7 @@ export class ConversationStore {
       key: ++snapshot.lastKey,
       kind: "user",
       text,
+      at: Date.now(),
       ...(images.length ? { images: images.map((image) => image.src), imageNames: images.map((image) => image.name), ...(markup ? { markup } : {}) } : {}),
     }];
     snapshot.title ||= text;

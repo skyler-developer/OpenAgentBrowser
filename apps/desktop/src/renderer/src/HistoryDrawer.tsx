@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import { HISTORY_COLUMN_WIDTH } from "../../shared/history-column";
 import type { AgentMode, ConversationDetail, ConversationSummary, TaskOutcome } from "../../shared/ipc";
@@ -75,7 +75,7 @@ function HistoryIcon({ name }: { name: "back" | "refresh" | "search" | "clear" |
  * "状态点 + 标题 + 相对时间" plus per-row actions (star / fork / delete, ExecPlan 2026-12-06).
  * `overlay` floats above the narrow sidebar with a dismissible backdrop; `column` is the nonmodal
  * left column of the new-tab surface, dismissed from the panel's toggle. */
-export function HistoryDrawer({ variant, closing, width, onResize, live, onSwitchLive, onClose, onOpenConversation, onDeleted }: {
+export function HistoryDrawer({ variant, closing, width, onResize, live, onSwitchLive, onClose, onOpenConversation, onDeleted, actions }: {
   variant: "overlay" | "column";
   /** True only for the visual exit copy; the parent has already restored the underlying UI. */
   closing: boolean;
@@ -89,6 +89,8 @@ export function HistoryDrawer({ variant, closing, width, onResize, live, onSwitc
   onOpenConversation: (conversation: ConversationDetail) => void;
   /** Notified with the session file of a deleted conversation so open views drop it. */
   onDeleted: (sessionFile: string) => void;
+  /** The conversation's own actions, shown in the column's header instead of a page header. */
+  actions?: ReactNode;
 }) {
   const titleId = useId();
   const confirmTitleId = useId();
@@ -370,9 +372,15 @@ export function HistoryDrawer({ variant, closing, width, onResize, live, onSwitc
           </button>
         )}
         <span className="history-title" id={titleId}>{variant === "column" ? "最近" : "历史会话"}</span>
+        {actions}
         <button className="nav" onClick={refresh} disabled={busy} title="刷新列表" aria-label="刷新列表">
           <HistoryIcon name="refresh" />
         </button>
+        {variant === "column" ? (
+          <button className="nav" onClick={close} title="收起侧边栏" aria-label="收起侧边栏">
+            <HistoryIcon name="back" />
+          </button>
+        ) : null}
       </div>
       <div className="history-filters">
         <div className="history-tabs" role="group" aria-label="按模式筛选历史会话">

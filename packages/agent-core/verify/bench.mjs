@@ -75,7 +75,19 @@ const ctx = browser.contexts()[0];
 const ui = ctx.pages().find((p) => /localhost:517\d/.test(p.url()));
 if (!ui) throw new Error(`shell UI page not found; pages: ${ctx.pages().map((p) => p.url()).join(", ")}`);
 const results = () => ui.$$eval(".entry.result", (els) => els.map((e) => e.textContent.trim()));
-const tools = () => ui.$$eval(".entry.tool", (els) => els.map((e) => e.textContent.trim().replace(/^[⚙◌✓]\s*/, "").replace(/\s+/g, " ")));
+// The step tree renders nothing below a collapsed row, so open level by level until none is left.
+const tools = async () => {
+  await ui.evaluate(async () => {
+    for (let pass = 0; pass < 8; pass++) {
+      const rows = [...document.querySelectorAll('.tool-group-head[aria-expanded="false"], .tool-stage-head[aria-expanded="false"], .tool-run-head[aria-expanded="false"]')];
+      if (!rows.length) break;
+      rows.forEach((row) => row.click());
+      // Each click mounts the next level, so wait for it before looking for more rows.
+      await new Promise((resolve) => requestAnimationFrame(() => resolve()));
+    }
+  });
+  return ui.$$eval(".entry.tool", (els) => els.map((e) => e.dataset.tool ?? e.textContent.trim().replace(/\s+/g, " ")));
+};
 const reply = () => ui.$$eval(".entry.agent", (els) => els.at(-1)?.textContent.trim() ?? "");
 
 async function open(url) {

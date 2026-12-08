@@ -250,11 +250,22 @@ async function run(port: PortLike, debuggingPort: number, initialSettings: Agent
         if (e.type === "tool_execution_start" && e.toolCallId && e.toolName) {
           sessionStarts.set(e.toolCallId, Date.now());
           const started = e as { args?: unknown };
-          emit({ kind: "tool", phase: "start", callId: e.toolCallId, tool: e.toolName, input: summarise(started.args) });
+          emit({ kind: "tool", phase: "start", callId: e.toolCallId, tool: e.toolName, input: summarise(started.args, TOOL_INPUT_LIMIT) });
           if (e.toolName === "write") starts.set(e.toolCallId, started.args);
         } else if (e.type === "tool_execution_end" && e.toolCallId && e.toolName) {
           const startedAt = sessionStarts.get(e.toolCallId);
-          emit({ kind: "tool", phase: "end", callId: e.toolCallId, tool: e.toolName, output: summariseResult((e as { result?: unknown }).result), isError: Boolean(e.isError), durationMs: startedAt ? Date.now() - startedAt : undefined });
+          const result = (e as { result?: unknown }).result;
+          const exitCode = toolExitCode(result);
+          emit({
+            kind: "tool",
+            phase: "end",
+            callId: e.toolCallId,
+            tool: e.toolName,
+            output: toolOutputText(result),
+            isError: Boolean(e.isError),
+            durationMs: startedAt ? Date.now() - startedAt : undefined,
+            ...(exitCode === undefined ? {} : { exitCode }),
+          });
           // pi's built-in write tool is how markdown and HTML deliverables get produced.
           const writeArgs = starts.get(e.toolCallId) as { path?: unknown } | undefined;
           if (e.toolName === "write" && !e.isError && typeof writeArgs?.path === "string") {
@@ -426,23 +437,48 @@ async function run(port: PortLike, debuggingPort: number, initialSettings: Agent
   }
 }
 
-/** Tool results can embed base64 screenshots; keep the detail readable by replacing long data blobs. */
-function summariseResult(result: unknown): string | undefined {
+/** Display caps for one execution node: the panel shows the command and the tool's own output in
+ * fixed-height scroll boxes, so a node never needs more than this, and session files stay small. */
+const TOOL_INPUT_LIMIT = 8_000;
+const TOOL_OUTPUT_LIMIT = 20_000;
+
+/** Tool results can embed base64 screenshots; keep the node readable by replacing long data blobs.
+ * The text is the tool's own output (never a JSON dump of the result), so the node can show it as
+ * the command's return; a shell tool's structured output is preferred because the model-facing text
+ * may already be cut down to its last lines. */
+function toolOutputText(result: unknown): string | undefined {
   if (result === undefined) return undefined;
-  const scrub = (value: unknown): unknown => {
-    if (Array.isArray(value)) return value.map(scrub);
-    if (value && typeof value === "object") {
-      const out: Record<string, unknown> = {};
-      for (const [key, inner] of Object.entries(value as Record<string, unknown>)) {
-        out[key] = key === "data" && typeof inner === "string" && inner.length > 64 ? `[${inner.slice(0, 16)}…]` : scrub(inner);
-      }
-      return out;
-    }
-    return value;
-  };
-  const text = summarise(scrub(result), 400);
+  const { content, structuredContent } = result as { content?: unknown; structuredContent?: unknown };
+  const structured = (structuredContent as { output?: unknown } | undefined)?.output;
+  const text = typeof structured === "string" && structured ? structured : contentText(content);
+  if (!text) return undefined;
   // codemode returns child tool output as an escaped string, so scrub long base64 runs in the text too.
-  return text?.replace(/[A-Za-z0-9+/]{120,}={0,2}/g, "[binary data]").slice(0, 400);
+  const scrubbed = text.replace(/[A-Za-z0-9+/]{120,}={0,2}/g, "[binary data]");
+  if (scrubbed.length <= TOOL_OUTPUT_LIMIT) return scrubbed;
+  // The tail carries the outcome (errors, exit status), so a clipped node keeps the end, as pi does.
+  return `…（仅显示最后 ${TOOL_OUTPUT_LIMIT} 个字符，共 ${scrubbed.length} 个）\n${scrubbed.slice(-TOOL_OUTPUT_LIMIT)}`;
+}
+
+/** The text parts of a pi tool result, joined; an image-only result (a screenshot) still says so,
+ * instead of reading as a call that returned nothing. */
+function contentText(content: unknown): string | undefined {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return undefined;
+  const parts: string[] = [];
+  let images = 0;
+  for (const part of content) {
+    const item = part as { type?: unknown; text?: unknown } | null;
+    if (item?.type === "text" && typeof item.text === "string") parts.push(item.text);
+    else if (item?.type === "image") images += 1;
+  }
+  if (images) parts.push(`（返回 ${images} 张图片）`);
+  return parts.length ? parts.join("\n") : undefined;
+}
+
+/** The process exit code a tool reported (pi's shell tools), when it reported one. */
+function toolExitCode(result: unknown): number | undefined {
+  const code = (result as { structuredContent?: { exit_code?: unknown } } | null | undefined)?.structuredContent?.exit_code;
+  return typeof code === "number" && Number.isFinite(code) ? code : undefined;
 }
 
 function summarise(args: unknown, max = 200): string | undefined {

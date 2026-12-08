@@ -1,0 +1,41 @@
+# OpenAgentBrowser
+
+开源的 AI 原生主浏览器（对标 Tabbit）：你描述目标，它带着你的登录态完成跨网页与本地文件的任务，并交付可下载的结果。
+
+> 命名：对外产品名是 **PI 浏览器**（安装包、Dock、应用菜单与对外文案）；`OpenAgentBrowser` 是内部代号，仓库名、`@oab/*` 包名与文档标题沿用不改。
+
+- 独立浏览器：Electron，不是 Chrome 的附属控制器
+- 模型自由：纯 BYOK，直连各厂商接口，不经过任何项目服务器
+- 本地优先：会话、截图、产物默认留在本机
+- 开源可审计：AGPL-3.0
+
+## 当前状态
+
+M0 技术验证已完成，当前处于 MVP 迭代。产品已具备基础浏览、登录态持久化、会话历史、BYOK 模型配置和本地交付；对话模式只读，本机模式使用任务专属浏览器执行。当前实现、限制与验证入口见 [`ARCHITECTURE.md`](ARCHITECTURE.md)；M0 基准结果是历史记录，不代表当前版本已重跑。
+
+## 开发环境
+
+- **Node 24.x**：版本由根目录 `.nvmrc` 钉定，进入项目目录后执行 `nvm use`。若你的环境把 `NVM_NODEJS_ORG_MIRROR` 指向了镜像，安装 Node 前请取消该变量。
+- **pnpm**：由 corepack 提供，版本由根 `package.json` 的 `packageManager` 钉定。首次使用前执行 `corepack enable`；corepack 不读项目 `.npmrc` 的 registry，若你的用户级 npm 配置了镜像，先执行 `export COREPACK_NPM_REGISTRY=https://registry.npmjs.org`
+- **依赖源**：一律走官方源，由根目录 `.npmrc` 固定；Electron 二进制从 GitHub 官方发布下载
+- **模型 Key**：启动后在「设置」页选择 pi 内置供应商与模型，或添加 OpenAI / Anthropic 兼容自定义端点；Key 按供应商经系统钥匙串加密保存在本机。自定义模型可自动获取或手动添加，本地端点可无 Key。验证脚本从环境变量 `DEEPSEEK_API_KEY` 读取，可复制 `.env.example` 为 `.env` 填入
+
+## 常用命令
+
+| 命令 | 作用 |
+|---|---|
+| `pnpm install` | 安装依赖并下载 Electron 二进制 |
+| `pnpm dev` | 启动开发模式（Vite 开发服务器 + Electron） |
+| `pnpm build` / `pnpm typecheck` / `pnpm lint` / `pnpm test` | 构建、类型检查、lint、仓库测试（含包边界规则） |
+
+完整的源码地图与进程模型见 [`ARCHITECTURE.md`](ARCHITECTURE.md)。
+
+## 文档
+
+当前实现见 [`ARCHITECTURE.md`](ARCHITECTURE.md)，界面视觉与动效见 [`DESIGN.md`](DESIGN.md)，界面变更见 [UI 与交互规范](docs/reference/ui-interaction-guidelines.md)。
+
+PRD、ADR、执行计划、调研与任务模板属于维护者的本地知识库（`docs/` 下除 UI 与交互规范外的文档），不随 Git 分发；维护者工作区从 `docs/README.md` 查阅。
+
+## 参与协作
+
+AI Coding Agent 从根目录 [`AGENTS.md`](AGENTS.md) 开始阅读。

@@ -550,7 +550,11 @@ async function verifyModelSwitcher(window, js, settingsFile) {
   }, selector, value);
   const readSettings = async () => JSON.parse(await readFile(settingsFile, "utf8"));
   const switcher = () => js(() => ({ label: document.querySelector("#agent-model-switcher")?.textContent ?? "", value: document.querySelector("#agent-model-switcher")?.dataset.value ?? "" }));
-  const footer = () => js(() => document.querySelector(".message-model")?.textContent ?? "");
+  // The model control must stay readable: focusable, and naming the model in its accessible name.
+  const footer = () => js(() => {
+    const trigger = document.querySelector(".message-footer .model-trigger");
+    return trigger && !trigger.disabled ? trigger.getAttribute("aria-label") ?? "" : "";
+  });
 
   // Two custom endpoints make the menu deterministic without depending on the OS keychain: custom
   // providers are always listed, key or not, so switching between them needs no stored key.
@@ -651,6 +655,22 @@ async function verifyModelSwitcher(window, js, settingsFile) {
     (await footer()).includes("任务模型 model-1") && (await switcher()).label === "Alpha Model");
   assert(await js(() => document.querySelectorAll(".agent-log .entry").length === 3), "the model event renders no entry of its own");
 
+  // The real chain flushes deltas before the message, so a streamed reply must still carry its time.
+  ipcMain.removeHandler("agent:prompt");
+  ipcMain.handle("agent:prompt", () => {
+    const taskId = "model-stream";
+    window.webContents.send("agent:event", taskId, { kind: "model", providerId: "anthropic", providerName: "Anthropic", modelId: "claude-stream", modelName: "任务模型 stream" });
+    window.webContents.send("agent:event", taskId, { kind: "text_delta", delta: "流式" });
+    window.webContents.send("agent:event", taskId, { kind: "message", text: "流式回复" });
+    window.webContents.send("agent:event", taskId, { kind: "done", id: 90, text: "流式回复", sessionFile: "" });
+    return Promise.resolve(taskId);
+  });
+  await submit("流式回复的时间");
+  await until("a streamed reply shows its time under the actions", () => js(() => {
+    const bar = [...document.querySelectorAll(".message-footer")].at(-1);
+    return Boolean(bar) && /^(今天|昨天|\d+月\d+日) \d{2}:\d{2}$/.test(bar.querySelector(".message-time")?.textContent ?? "");
+  }));
+
   // A task that interleaves text with tool calls produces several messages, but the model line is a
   // caption on the finished reply, not on each message: none while the task runs, one under the
   // last reply once it is done.
@@ -669,13 +689,16 @@ async function verifyModelSwitcher(window, js, settingsFile) {
   await submit("多消息任务的模型行");
   // The two replies of this task, in order; earlier tasks of the conversation stay out of the count.
   const multiRepliesSource = `[...document.querySelectorAll(".agent-log .entry.agent:not(.error)")].filter((el) => /^(先看一下当前标签页|只有一个 400)/.test(el.textContent))`;
-  const multiReplies = () => js((source) => eval(source).map((el) => ({ footer: el.querySelector(".message-footer")?.textContent ?? "" })), multiRepliesSource);
+  const multiReplies = () => js((source) => eval(source).map((el) => ({
+    footers: el.querySelectorAll(".message-footer").length,
+    model: el.querySelector(".message-footer .model-trigger")?.getAttribute("aria-label") ?? "",
+  })), multiRepliesSource);
   await until("both messages of the running task are on screen", async () => (await multiReplies()).length === 2);
-  assert.equal((await multiReplies()).filter((el) => el.footer).length, 0, "no footer (copy, fork, regenerate or model line) while the task is still running");
+  assert.equal((await multiReplies()).reduce((sum, el) => sum + el.footers, 0), 0, "no footer at all (no copy, fork or model control) while the task is still running");
   window.webContents.send("agent:event", multiTaskId, { kind: "done", id: 99, text: "只有一个 400，接下来排查", sessionFile: "" });
   await until("the finished task shows one footer under its last reply", async () => {
     const replies = await multiReplies();
-    return replies.filter((el) => el.footer).length === 1 && replies[1].footer.includes("任务模型 multi");
+    return replies.filter((el) => el.footers).length === 1 && replies[1].model.includes("任务模型 multi");
   });
 
   // Browser receipts stay visible across tab switches and render structured evidence as text.
@@ -710,22 +733,37 @@ async function verifyModelSwitcher(window, js, settingsFile) {
     recovery: { cancellation: { source: "deadline", phase: "running" }, pageStillResponsive: null, retainedTabIds: ["tab-result"] },
   });
   sendReceipt({ kind: "handoff", callId: "", category: "login", reason: "需要登录后继续。", tabIds: ["tab-result"] });
+  // A receipt that never reports a result must not read as success once the task ends.
+  sendReceipt({ kind: "browser-receipt", requestId: "receipt-unfinished", status: "running", ...evidence });
   sendReceipt({ kind: "done", id: 100, text: "需要接管", sessionFile: "", completion: "needs-handoff" });
   await until("browser evidence and handoff render as readable text", () => js(() => {
+    // The step tree is collapsed once the task is over, so a reader opens it level by level.
+    document.querySelector('.tool-group-head[aria-expanded="false"]')?.click();
+    for (const head of document.querySelectorAll('.tool-stage-head[aria-expanded="false"], .tool-run-head[aria-expanded="false"]')) head.click();
     const log = document.querySelector(".agent-log");
     const result = [...document.querySelectorAll(".entry.result")].at(-1);
     return log?.textContent.includes("NAVIGATION_HTTP_ERROR") && log.textContent.includes("执行超时") &&
       log.textContent.includes("保留 1 个标签") && log.textContent.includes("涉及 1 个标签页") &&
       result?.textContent.includes("需要接管") && !log.textContent.includes("[object Object]");
   }));
-  assert(await js(() => {
+  const receiptState = await js(() => {
+    // Each receipt may land in its own group, so open every level before counting.
+    document.querySelector('.tool-group-head[aria-expanded="false"]')?.click();
+    for (const head of document.querySelectorAll('.tool-stage-head[aria-expanded="false"], .tool-run-head[aria-expanded="false"]')) head.click();
+    const steps = [...document.querySelectorAll(".browser-step")];
     const groups = [...document.querySelectorAll(".tool-group")];
-    const receipts = groups.at(-1);
-    return receipts?.querySelectorAll(".browser-step").length === 2 &&
-      receipts.querySelector(".tool-group-title")?.textContent.includes("结果未确认") &&
-      receipts.querySelector(".tool-group-head")?.getAttribute("aria-expanded") === "false" &&
-      !document.querySelector(".agent-log > .entry.browser");
-  }), "browser receipts join the same quiet, collapsed step group instead of separate cards");
+    const uncertain = groups.find((group) => group.textContent.includes("执行超时"));
+    return {
+      steps: steps.length,
+      uncertainGroup: uncertain?.querySelector(".tool-group-head .tool-state")?.textContent ?? null,
+      uncertainStage: uncertain?.querySelector(".tool-stage-head .tool-state")?.textContent ?? null,
+      stray: document.querySelectorAll(".agent-log > .entry.browser").length,
+      unfinished: steps.filter((step) => step.textContent.includes("未收到完成结果") && step.querySelector(".dot.review")).length,
+    };
+  });
+  assert(receiptState.steps === 3 && receiptState.uncertainGroup === "结果未确认" && receiptState.uncertainStage === "结果未确认" &&
+    receiptState.stray === 0 && receiptState.unfinished === 1,
+  `browser receipts join the quiet step tree, and an unfinished one says so: ${JSON.stringify(receiptState)}`);
   const receiptTheme = nativeTheme.themeSource;
   try {
     for (const theme of ["light", "dark"]) {
@@ -753,15 +791,14 @@ async function verifyModelSwitcher(window, js, settingsFile) {
           await mkdir(process.env.OAB_AI_SCREENSHOT_DIR, { recursive: true });
           await writeWindowCapture(join(process.env.OAB_AI_SCREENSHOT_DIR, `receipts-${theme}-${width}.png`), window);
           if (width === 360) {
-            await js(() => [...document.querySelectorAll(".tool-group-head")].at(-1).click());
-            await until("receipt detail group expands", () => js(() =>
-              [...document.querySelectorAll(".tool-group-head")].at(-1)?.getAttribute("aria-expanded") === "true" &&
-              [...document.querySelectorAll(".browser-step")].every((step) => step.getBoundingClientRect().height > 0)));
-            await until("receipt detail fade settles before capture", () => js(() =>
-              [...document.querySelectorAll(".tool-group-body")].at(-1).getAnimations({ subtree: true })
-                .every((animation) => animation.playState === "finished")));
+            await until("receipt detail tree expands", () => js(() => {
+              // Idempotent: the tree may already be open from the evidence assertion above.
+              document.querySelector('.tool-group-head[aria-expanded="false"]')?.click();
+              for (const head of document.querySelectorAll('.tool-stage-head[aria-expanded="false"], .tool-run-head[aria-expanded="false"]')) head.click();
+              const steps = [...document.querySelectorAll(".browser-step")];
+              return steps.length > 0 && steps.every((step) => step.getBoundingClientRect().height > 0);
+            }));
             await writeWindowCapture(join(process.env.OAB_AI_SCREENSHOT_DIR, `receipts-${theme}-360-expanded.png`), window);
-            await js(() => [...document.querySelectorAll(".tool-group-head")].at(-1).click());
           }
         }
       }
@@ -2128,7 +2165,10 @@ async function verifyParallelConversations(window, js, until) {
     return (await thread()).taskId;
   };
   const a = await submit("第一个会话");
-  await js(() => document.querySelector('button[aria-label="新对话"]').click());
+  // The session surface has no page header: its actions live in the sidebar, behind one corner toggle.
+  await js(() => document.querySelector(".sidebar-toggle").click());
+  await until("the sidebar opens", () => js(() => Boolean(document.querySelector(".history-column"))));
+  await js(() => document.querySelector('.history-head button[aria-label="新对话"]').click());
   await until("new conversation opens an empty thread", async () => { const t = await thread(); return t.taskId === null && t.text.length === 0 && t.background.includes("1 个会话在后台回复"); });
   const b = await submit("第二个会话");
   assert.notEqual(a, b, "each conversation gets its own task");
@@ -2140,7 +2180,7 @@ async function verifyParallelConversations(window, js, until) {
   send(b, { kind: "message", text: "B 的回复" });
   await until("only the active conversation's text is on screen", async () => JSON.stringify((await thread()).text) === JSON.stringify(["B 的回复"]));
   assert(await js(() => !document.querySelector(".agent-log").textContent.includes("A 的回复")), "the background conversation never leaks into the active thread");
-  await js(() => document.querySelector('.agent-head button[aria-label="展开历史会话"]').click());
+  await js(() => document.querySelector(".sidebar-toggle").click());
   await until("history lists the running conversations", () => js(() => {
     const rows = [...document.querySelectorAll(".history-column .history-item.live")];
     return rows.length === 2 && rows.some((row) => row.textContent.includes("第一个会话")) && rows.some((row) => row.textContent.includes("当前"));
@@ -2152,23 +2192,25 @@ async function verifyParallelConversations(window, js, until) {
   send(a, { kind: "text_delta", delta: "仍在" });
   send(a, { kind: "message", text: "仍在继续" });
   await until("the active conversation keeps streaming", async () => JSON.stringify((await thread()).text) === JSON.stringify(["A 的回复", "仍在继续"]));
-  await js(() => document.querySelector('.agent-head button[aria-label="展开历史会话"]').click());
+  await js(() => document.querySelector(".sidebar-toggle").click());
   const liveTitles = () => js(() => [...document.querySelectorAll(".history-column .history-item.live")].map((row) => row.textContent));
   await until("the finished conversation leaves the running list", async () => { const rows = await liveTitles(); return rows.length === 1 && rows[0].includes("第一个会话"); });
   send(a, { kind: "done", id: 1, text: "仍在继续", sessionFile: "a.jsonl" });
   await until("nothing is left running", async () => (await liveTitles()).length === 0 && !(await thread()).background);
-  await js(() => document.querySelector('.agent-head button[aria-label="收起历史会话"]').click());
+  await js(() => document.querySelector('.history-head button[aria-label="收起侧边栏"]').click());
   await until("history column closes", () => js(() => !document.querySelector(".history-column")));
-  // Sending from the new-tab surface keeps the history column open and the header actions in place.
-  await js(() => document.querySelector('.agent-head button[aria-label="展开历史会话"]').click());
+  await until("collapsing the sidebar returns focus to the page's toggle", () => js(() =>
+    document.activeElement?.matches(".sidebar-toggle") === true));
+  // Sending from the session surface keeps the sidebar open and its actions in place.
+  await js(() => document.querySelector(".sidebar-toggle").click());
   await until("history column reopens", () => js(() => Boolean(document.querySelector(".history-column"))));
   await js(() => Promise.all(document.querySelector(".agent-panel").getAnimations().map((animation) => animation.finished)));
-  const toggleRect = () => js(() => { const r = document.querySelector('.agent-head button[aria-label="收起历史会话"]').getBoundingClientRect(); return [Math.round(r.left), Math.round(r.top)]; });
+  const toggleRect = () => js(() => { const r = document.querySelector('.history-head button[aria-label="收起侧边栏"]').getBoundingClientRect(); return [Math.round(r.left), Math.round(r.top)]; });
   const before = await toggleRect();
   await submit("第三条");
   send("synthetic-3", { kind: "done", id: 3, text: "ok", sessionFile: "c.jsonl" });
-  assert(await js(() => Boolean(document.querySelector(".history-column"))), "sending leaves the history column open");
-  assert.deepEqual(await toggleRect(), before, "the header actions keep their top-left position after sending");
+  assert(await js(() => Boolean(document.querySelector(".history-column"))), "sending leaves the sidebar open");
+  assert.deepEqual(await toggleRect(), before, "the sidebar's actions keep their position after sending");
   // Regression: the thread centers its conversation column with side padding, the composer shares it
   // via width + align-self. A global `.history-open` style once collapsed the thread to its content
   // width and pushed the conversation to the left edge of the drawer.
@@ -2181,15 +2223,20 @@ async function verifyParallelConversations(window, js, until) {
     const right = rect.right - parseFloat(style.paddingRight);
     return Math.abs(left - composer.left) <= 1 && Math.abs(right - composer.right) <= 1;
   }), "with the history column open, the conversation column aligns with the composer");
-  // The title anchors to the panel's padding box; it must shift by half the column to stay
-  // centered in the remaining conversation area. Poll: the padding transition runs 360ms.
-  await until("with the history column open, the conversation title centers in the remaining area", () => js(() => {
-    const title = document.querySelector(".new-tab-title").getBoundingClientRect();
-    const column = document.querySelector(".history-column").getBoundingClientRect();
-    const panel = document.querySelector(".agent-panel").getBoundingClientRect();
-    return Math.abs((title.left + title.right) / 2 - (column.right + panel.right) / 2) <= 1;
-  }));
-  console.log("PASS: parallel conversations route events by task, run in the background and switch via history; sending keeps the column open, the header in place, the conversation aligned with the composer and the title centered");
+  assert(await js(() => {
+    const bubble = [...document.querySelectorAll(".user-bubble")].at(-1);
+    const row = bubble?.closest(".entry-row");
+    if (!bubble || !row) return false;
+    // The row spans the column; the bubble sits against its right edge, inside the row's 8px inset.
+    return Math.abs(row.getBoundingClientRect().right - bubble.getBoundingClientRect().right - 8) <= 1;
+  }), "the user's bubble sits flush against the right edge of the conversation column");
+  // The session surface has no page header at all. With the sidebar open the page keeps no toggle of
+  // its own: the sidebar's collapse control is the only way back.
+  assert(await js(() => !document.querySelector(".agent-panel .agent-head") && !document.querySelector(".new-tab-title") &&
+    Boolean(document.querySelector(".history-column")) && !document.querySelector(".sidebar-toggle") &&
+    Boolean(document.querySelector('.history-head button[aria-label="收起侧边栏"]'))),
+  "the session surface shows no page header or title row, and the open sidebar owns the only control");
+  console.log("PASS: parallel conversations route events by task, run in the background and switch via the sidebar; sending keeps it open and the conversation aligned with the composer");
   await verifyPerTabConversations(window, js, until);
 }
 
@@ -2320,7 +2367,7 @@ async function verifyAgentScrolling(window, js) {
   const short = ".md-code:first-of-type .md-code-pre";
   const tall = ".md-code:last-of-type .md-code-pre";
   const table = ".md-table-wrap";
-  const detail = ".tool-detail";
+  const detail = ".tool-output";
   const text = [
     ...Array.from({ length: 20 }, (_, i) => `Conversation intro ${i + 1}`), "",
     "```text", "long-line-".repeat(24), "```", "",
@@ -2330,22 +2377,84 @@ async function verifyAgentScrolling(window, js) {
   ].join("\n");
   const send = (event) => window.webContents.send("agent:event", null, event);
   send({ kind: "message", text });
-  send({ kind: "tool", phase: "start", callId: "scroll-test", tool: "bash", input: "{}" });
-  send({ kind: "tool", phase: "end", callId: "scroll-test", tool: "bash", durationMs: 100, output: "Tool result line\n".repeat(40) });
+  send({ kind: "tool", phase: "start", callId: "scroll-test", tool: "bash", input: JSON.stringify({ command: "seq 1 40" }) });
+  // A running node opens itself: the command is already there, the return and the exit code are not.
+  await until("a running node opens itself with its command and no exit code yet", () => js(() => {
+    const node = [...document.querySelectorAll(".tool-node")].find((item) => item.querySelector(".tool-command")?.textContent === "seq 1 40");
+    return Boolean(node) && node.querySelector(".tool-output")?.textContent.includes("等待命令返回") && !node.querySelector(".tool-exit");
+  }));
+  send({ kind: "tool", phase: "end", callId: "scroll-test", tool: "bash", durationMs: 100, exitCode: 0, output: "Tool result line\n".repeat(40) });
+  // Two short reads of the same kind form a run, the level that caps its own height.
+  send({ kind: "tool", phase: "start", callId: "read-1", tool: "read", input: JSON.stringify({ path: "AGENTS.md" }) });
+  send({ kind: "tool", phase: "end", callId: "read-1", tool: "read", durationMs: 20, output: "first read\n" });
+  send({ kind: "tool", phase: "start", callId: "read-2", tool: "read", input: JSON.stringify({ path: "ARCHITECTURE.md" }) });
+  send({ kind: "tool", phase: "end", callId: "read-2", tool: "read", durationMs: 20, output: "second read\n" });
   const tail = "Conversation after the tool";
   send({ kind: "message", text: `${tail}\n`.repeat(40) });
   await until("Agent conversation renders and follows the tail", () => js((tail) => {
     const log = document.querySelector(".agent-log");
     return log.textContent.includes(tail) && log.scrollHeight - log.clientHeight - log.scrollTop < 1;
   }, tail));
+  await until("the finished node closes itself", () => js(() =>
+    ![...document.querySelectorAll(".tool-node")].some((item) => item.querySelector(".tool-command")?.textContent === "seq 1 40")));
+  await js(() => document.querySelector('.tool-group-head[aria-expanded="false"]')?.click());
+  await until("the turn row carries its elapsed time after the chevron", () => js(() => {
+    const head = document.querySelector(".tool-group-head");
+    return Boolean(head) && head.querySelector(".tool-group-duration")?.textContent.startsWith("用时 ") &&
+      head.querySelector(".tool-group-title")?.textContent === "执行步骤";
+  }));
+  await until("the stage row says what its steps did", () => js(() =>
+    [...document.querySelectorAll(".tool-stage-head")].some((head) => head.textContent.includes("运行了命令")) &&
+    [...document.querySelectorAll(".tool-stage-head")].some((head) => head.textContent.includes("读取了文件"))));
   await js(() => {
-    document.querySelector('.tool-group-head[aria-expanded="false"]').click();
-    document.querySelector(".tool-block").click();
+    for (const head of document.querySelectorAll('.tool-stage-head[aria-expanded="false"]')) head.click();
   });
-  await until("expanded tool detail overflows vertically", () => js((selector) => {
+  await until("the repeated calls read as one collapsed run", () => js(() => {
+    const run = [...document.querySelectorAll(".tool-run-head")].find((head) => head.textContent.includes("读取文件 ×2"));
+    return Boolean(run) && run.getAttribute("aria-expanded") === "false" && !run.parentElement.querySelector(".tool-run-body");
+  }));
+  await js(() => {
+    [...document.querySelectorAll(".tool-run-head")].find((head) => head.textContent.includes("读取文件 ×2"))?.click();
+  });
+  await until("the run's rail caps its own height", () => js(() => {
+    const body = document.querySelector(".tool-run-body");
+    return Boolean(body) && getComputedStyle(body).maxHeight === "384px" && getComputedStyle(body).borderLeftWidth === "1px";
+  }));
+  await js(() => {
+    [...document.querySelectorAll(".tool-run-head")].find((head) => head.textContent.includes("读取文件 ×2"))?.click();
+    [...document.querySelectorAll(".entry.tool")]
+      .find((item) => item.dataset.tool === "bash")?.querySelector(".tool-toggle").click();
+  });
+  await until("the node shows command, return and exit code", () => js(() => {
+    const node = [...document.querySelectorAll(".tool-node")].find((item) => item.querySelector(".tool-command")?.textContent === "seq 1 40");
+    return Boolean(node) && node.querySelector(".tool-output")?.textContent.includes("Tool result line") &&
+      node.querySelector(".tool-exit")?.textContent === "退出码 0" && node.querySelector(".tool-more")?.textContent === "展开更多输出";
+  }));
+  // The node opens on the return's recent tail (its last 12 lines), not on the whole output.
+  await until("the node opens on the recent tail of the return", () => js(() => {
+    const node = [...document.querySelectorAll(".tool-node")].find((item) => item.querySelector(".tool-command")?.textContent === "seq 1 40");
+    const output = node?.querySelector(".tool-output");
+    return Boolean(output) && output.textContent.split("\n").length === 12 && output.textContent.length < 680;
+  }));
+  await js(() => {
+    const node = [...document.querySelectorAll(".tool-node")].find((item) => item.querySelector(".tool-command")?.textContent === "seq 1 40");
+    node?.querySelector(".tool-more").click();
+  });
+  await until("the whole return stays capped and offers the recent tail again", () => js(() => {
+    const node = [...document.querySelectorAll(".tool-node")].find((item) => item.querySelector(".tool-command")?.textContent === "seq 1 40");
+    const output = node?.querySelector(".tool-output");
+    return Boolean(output) && output.textContent.split("\n").length === 41 && output.scrollHeight > output.clientHeight &&
+      node.querySelector(".tool-more")?.textContent === "仅显示最近输出";
+  }));
+  await until("expanded command return overflows vertically", () => js((selector) => {
     const block = document.querySelector(selector);
     return block.clientHeight > 0 && block.scrollHeight > block.clientHeight;
   }, detail));
+  if (process.env.OAB_AI_SCREENSHOT_DIR) {
+    await js(() => document.querySelector(".tool-node")?.scrollIntoView({ block: "center" }));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    await writeWindowCapture(join(process.env.OAB_AI_SCREENSHOT_DIR, "execution-node.png"), window);
+  }
 
   const position = (selector) => js((selector) => {
     const block = document.querySelector(selector);
@@ -2382,7 +2491,7 @@ async function verifyAgentScrolling(window, js) {
   await wheel(table, 0, 70);
   await until("vertical wheel over a Markdown table scrolls the Agent log", async () => (await position(table)).log > before.log);
 
-  for (const [selector, label] of [[tall, "tall Markdown code"], [detail, "tool detail"]]) {
+  for (const [selector, label] of [[tall, "tall Markdown code"], [detail, "the node's command return"]]) {
     await center(selector);
     before = await position(selector);
     await wheel(selector, 0, 70);

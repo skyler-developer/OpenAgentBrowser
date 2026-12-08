@@ -22,6 +22,10 @@ export interface Entry {
   tool?: string;
   input?: string;
   output?: string;
+  /** Tool rows: the process exit code the tool reported, when it has one (shell tools). */
+  exitCode?: number;
+  /** Wall-clock time of the turn this row belongs to; the meta rows under a message show it. */
+  at?: number;
   /** Tool rows: finished duration (ms) for group totals. */
   durationMs?: number;
   /** Tool rows: start timestamp for the live elapsed timer while running. */
@@ -124,27 +128,145 @@ function browserRecoveryLine(recovery: BrowserReceiptEvent["recovery"]): string 
   return parts.filter(Boolean).join(" · ");
 }
 
-/** Friendly one-line summaries for the tool-step blocks (A3). */
+/** Friendly one-line titles for the execution nodes: the node header reads as a sentence, so a raw
+ * tool name only shows when it has no title yet. */
 export const TOOL_LABEL: Record<string, string> = {
+  bash: "运行终端命令",
+  read: "读取文件",
+  write: "写入文件",
+  edit: "修改文件",
+  browser_js: "执行浏览器脚本",
+  list_tabs: "查看标签页",
+  page_goto: "打开网页",
+  page_click: "点击页面元素",
+  page_click_link: "点击链接",
+  page_fill: "填写内容",
+  page_type: "输入内容",
+  page_press: "按键",
+  page_select_option: "选择选项",
+  page_hover: "悬停元素",
+  page_scroll: "滚动页面",
+  page_scroll_into_view: "滚动到元素",
+  page_keyboard_type: "键盘输入",
+  page_key_press: "键盘按键",
+  page_inner_text: "读取元素文本",
+  page_read: "读取页面内容",
+  page_markdown: "读取页面 Markdown",
+  page_wait_for: "等待页面状态",
+  page_screenshot: "网页截图",
+  page_evaluate: "执行页面脚本",
+  web_search: "网页搜索",
   browser_navigate: "打开网页",
   browser_click: "点击页面元素",
   browser_type: "填写内容",
   browser_extract_text: "读取网页内容",
   browser_screenshot: "网页截图",
-  web_search: "网页搜索",
-  bash: "执行命令",
-  read: "读取文件",
-  write: "写入文件",
-  list_tabs: "查看标签页",
 };
 
-/** Shared tool-detail block: friendly name, raw tool name, arguments and (end events) the result.
- * `{}` / `[]` from a no-argument tool reads as "(无参数)" instead of a confusing empty object. */
-export function toolDetail(tool: string | undefined, input: string | undefined, output?: string): string {
-  const empty = !input || /^\s*(\{\s*\}|\[\s*\])\s*$/.test(input);
-  const lines = [`${TOOL_LABEL[tool ?? ""] ?? tool ?? ""}（${tool ?? ""}）`, `参数：${empty ? "（无参数）" : input}`];
-  if (output) lines.push(`结果：${output}`);
-  return lines.join("\n");
+/** The node's 命令内容: a shell call's command verbatim, any other call's arguments as readable
+ * JSON. Empty when the call carried no arguments at all. */
+export function toolCommand(input: string | undefined): string {
+  if (!input) return "";
+  let args: unknown;
+  try {
+    args = JSON.parse(input);
+  } catch {
+    return input;
+  }
+  if (!args || typeof args !== "object" || Array.isArray(args)) return typeof args === "string" ? args : input;
+  const record = args as Record<string, unknown>;
+  if (typeof record.command === "string") return record.command;
+  return Object.keys(record).length ? JSON.stringify(record, null, 2) : "";
+}
+
+/** The node header's state word; the dot and the colours stay the panel's business. */
+export function toolStatusLabel(entry: Pick<Entry, "running" | "incomplete" | "error">): string {
+  if (entry.running) return "执行中";
+  if (entry.incomplete) return "未收到完成结果";
+  if (entry.error) return "失败";
+  return "已完成";
+}
+
+/** Elapsed time as the node header shows it: sub-second runs read as "<1 秒" instead of "0.0 秒". */
+export function formatDuration(ms: number): string {
+  if (ms < 1000) return "<1 秒";
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)} 秒`;
+  return `${Math.floor(ms / 60_000)} 分 ${Math.round((ms % 60_000) / 1000)} 秒`;
+}
+
+/** The time under a message, as the reference panel writes it: 今天 21:38 / 昨天 09:05 / 3月2日 21:38. */
+export function formatClock(at: number): string {
+  const date = new Date(at);
+  const clock = `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+  const today = new Date();
+  const sameDay = date.toDateString() === today.toDateString();
+  if (sameDay) return `今天 ${clock}`;
+  const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
+  if (date.toDateString() === yesterday.toDateString()) return `昨天 ${clock}`;
+  return `${date.getMonth() + 1}月${date.getDate()}日 ${clock}`;
+}
+
+/** How much of a return a node shows before the reader asks for more: its last lines, capped by
+ * characters as well, so a huge output opens on its outcome instead of a wall of text. */
+export const RECENT_OUTPUT_LINES = 12;
+export const RECENT_OUTPUT_CHARS = 2000;
+
+/** The recent tail of a return; the whole text when it is already short, so a caller can compare
+ * the two to decide whether the node needs a "展开更多输出" control at all. */
+export function recentOutput(text: string): string {
+  const tail = text.split("\n").slice(-RECENT_OUTPUT_LINES).join("\n");
+  return tail.length > RECENT_OUTPUT_CHARS ? tail.slice(-RECENT_OUTPUT_CHARS) : tail;
+}
+
+/** What a step did, in the few buckets a stage summary is written from. */
+export type StepKind = "browse" | "command" | "read" | "write" | "search" | "other";
+
+export function stepKind(entry: Pick<Entry, "kind" | "tool">): StepKind {
+  if (entry.kind === "browser") return "browse";
+  const tool = entry.tool ?? "";
+  if (tool === "bash") return "command";
+  if (tool === "read") return "read";
+  if (tool === "write" || tool === "edit") return "write";
+  if (tool === "web_search") return "search";
+  if (tool.startsWith("page_") || tool === "browser_js" || tool === "list_tabs") return "browse";
+  return "other";
+}
+
+/** A stage's one-line summary, written only from what its steps actually did. */
+export const STAGE_LABEL: Record<StepKind, string> = {
+  browse: "浏览了网页",
+  command: "运行了命令",
+  read: "读取了文件",
+  write: "修改了文件",
+  search: "搜索了网页",
+  other: "执行了操作",
+};
+
+/** A stage's state word from its steps; a step that never reported an end reads as 结果未记录. */
+export function stageStatusLabel(entries: readonly Entry[]): string {
+  if (entries.some((entry) => entry.running)) return "执行中";
+  if (entries.some((entry) => entry.error)) return "有失败";
+  if (entries.some((entry) => entry.receiptStatus === "uncertain")) return "结果未确认";
+  if (entries.some((entry) => entry.incomplete)) return "结果未记录";
+  return "已完成";
+}
+
+/** Consecutive entries that share a bucket form one run, so repeated calls read as one line. */
+export function runsOf<T extends { key: number }>(entries: readonly T[], bucket: (entry: T) => string): Array<{ key: number; bucket: string; entries: T[] }> {
+  const runs: Array<{ key: number; bucket: string; entries: T[] }> = [];
+  for (const entry of entries) {
+    const value = bucket(entry);
+    const last = runs.at(-1);
+    if (last && last.bucket === value) last.entries.push(entry);
+    else runs.push({ key: entry.key, bucket: value, entries: [entry] });
+  }
+  return runs;
+}
+
+/** A run's title: what the repeated call is, plus how many times it ran. */
+export function runLabel(bucket: string, count: number): string {
+  const name = bucket === "browser" ? "浏览器任务" : TOOL_LABEL[bucket] ?? bucket;
+  return count > 1 ? `${name} ×${count}` : name;
 }
 
 /** Compact token totals for the footer: 12.3k in / 0.8k out. */
@@ -201,19 +323,22 @@ export function entriesFor(event: AgentEvent, key: { current: number }, task: Ta
         {
           key: ++key.current,
           kind: "tool",
-          text: `${TOOL_LABEL[event.tool] ?? event.tool} · ${event.durationMs ?? 0} ms${event.isError ? " · 失败" : ""}`,
+          // The header builds its own state and duration from the fields below, so the row text
+          // stays the plain title (it is also what conversation search matches).
+          text: TOOL_LABEL[event.tool] ?? event.tool,
           error: event.isError,
           tool: event.tool,
           output: event.output,
           durationMs: event.durationMs,
+          ...(event.exitCode === undefined ? {} : { exitCode: event.exitCode }),
         },
       ];
     }
     case "message":
-      return [{ key: ++key.current, kind: "agent", text: event.text.trim() }];
+      return [{ key: ++key.current, kind: "agent", text: event.text.trim(), at: Date.now() }];
     case "error":
       return [
-        { key: ++key.current, kind: "agent", text: event.message, error: true },
+        { key: ++key.current, kind: "agent", text: event.message, error: true, at: Date.now() },
         { key: ++key.current, kind: "result", text: outcomeLine("failed", task), error: true },
       ];
     case "browser-receipt": {
@@ -289,7 +414,7 @@ export function replayEntries(conversation: ConversationDetail) {
       modelId: turn.modelId,
       modelName: turn.modelName ?? turn.modelId,
     } : null;
-    entries.push({ key: ++key.current, kind: "user", text: turn.text, ...(turn.images?.length ? { images: turn.images, ...(turn.imageNames ? { imageNames: turn.imageNames } : {}), ...(turn.markup ? { markup: turn.markup } : {}) } : {}) });
+    entries.push({ key: ++key.current, kind: "user", text: turn.text, at: Date.parse(turn.startedAt), ...(turn.images?.length ? { images: turn.images, ...(turn.imageNames ? { imageNames: turn.imageNames } : {}), ...(turn.markup ? { markup: turn.markup } : {}) } : {}) });
     for (const event of turn.events) {
       if (event.kind === "usage") {
         usage.input += event.input;
@@ -312,7 +437,7 @@ export function replayEntries(conversation: ConversationDetail) {
       }
       entries.push(...entriesFor(event, key, counters)
         .filter((entry) => entry.kind !== "result")
-        .map((entry) => entry.kind === "agent" && turnModel ? { ...entry, model: turnModel } : entry));
+        .map((entry) => ({ ...entry, at: Date.parse(turn.startedAt), ...(entry.kind === "agent" && turnModel ? { model: turnModel } : {}) })));
     }
     // The turn's mode, model, outcome and time close the turn, below everything it produced, as the
     // live result line does; showing them above the reply read as a caption on the user's message.

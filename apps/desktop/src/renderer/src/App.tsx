@@ -6,6 +6,7 @@ import productLogo from "./assets/product-logo.png";
 import type { BookmarkEntry, LayoutState, ModelSelectionUpdate, TabLayout, TabSummary } from "../../shared/ipc";
 import { AddressBar } from "./AddressBar";
 import { AgentPanel, type AgentPanelHandle } from "./AgentPanel";
+import { PanelIcon } from "./PanelIcon";
 import type { ModelSelectionView } from "./ModelSwitcher";
 import { BookmarksBar } from "./BookmarksBar";
 import { TrafficLights } from "./TrafficLights";
@@ -320,6 +321,9 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
           restoreFocus.current = false;
           const target = returnFocus.current;
           if (target?.isConnected && !target.closest("[inert]") && !target.matches(":disabled")) target.focus({ preventScroll: true });
+          // The session surface's sidebar toggle only exists while the sidebar is closed, so the
+          // recorded trigger is gone by now; the toggle that replaced it takes the focus back.
+          else if (isNewTab && document.querySelector<HTMLButtonElement>(".sidebar-toggle")) document.querySelector<HTMLButtonElement>(".sidebar-toggle")?.focus({ preventScroll: true });
           else if (settingsActive || downloadsActive) document.querySelector<HTMLInputElement>(settingsActive ? ".settings-search-field input" : ".downloads-search input")?.focus({ preventScroll: true });
           else if (panelVisibleRef.current || isNewTab) panel.current?.focusComposer();
           else (settingsTrigger.current ?? chatTrigger.current)?.focus({ preventScroll: true });
@@ -549,6 +553,17 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
             width={historyColumnWidth}
             onResize={(width) => { setHistoryColumnWidth(width); void window.oab.shell.setHistoryColumnWidth(width); }}
             onClose={() => closeOverlay()}
+            actions={newTabSurface ? (
+              // The session surface has no page header, so the conversation's own actions live here.
+              <>
+                <button className="nav" title="新对话" aria-label="新对话" onClick={() => { panel.current?.newConversation(); closeOverlay(false); }}>
+                  <PanelIcon name="new" />
+                </button>
+                <button className="nav" title="搜索对话" aria-label="搜索对话" onClick={() => { panel.current?.openSearch(); closeOverlay(false); }}>
+                  <PanelIcon name="search" />
+                </button>
+              </>
+            ) : undefined}
             onOpenConversation={(conversation) => {
               panel.current?.continueConversation(conversation);
               closeOverlay(false);

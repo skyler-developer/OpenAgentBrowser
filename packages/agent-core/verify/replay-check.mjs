@@ -135,7 +135,8 @@ async function verify() {
       await composer.fill(text);
       await composer.press("Enter");
       await ui.waitForFunction((count) => document.querySelectorAll(".agent-log .entry.result").length === count + 1, before);
-      assert.match(await results.last().textContent(), outcome === "failed" ? /失败/ : /完成/);
+      const errorText = await ui.locator(".agent-log .entry.agent.error").last().textContent().catch(() => "");
+      assert.match(await results.last().textContent(), outcome === "failed" ? /失败/ : /完成/, `task "${text}" ended unexpectedly; last error: ${errorText}`);
       await ui.waitForFunction(() => document.querySelector('button[aria-label="新对话"]')?.disabled === false);
     }
 
@@ -218,12 +219,16 @@ async function verify() {
     await ui.emulateMedia({ colorScheme: "dark" });
     await capture("05-conversation-dark-360");
     await ui.locator(".agent-log .tool-group-head").first().click();
+    await ui.locator(".agent-log .tool-stage-head").first().click();
     await capture("06-tool-group-dark-360");
+    await ui.locator(".agent-log .tool-stage-head").first().click();
     await ui.locator(".agent-log .tool-group-head").first().click();
     await ui.emulateMedia({ colorScheme: "light" });
     await capture("07-conversation-light-360");
     await ui.locator(".agent-log .tool-group-head").first().click();
+    await ui.locator(".agent-log .tool-stage-head").first().click();
     await capture("08-tool-group-light-360");
+    await ui.locator(".agent-log .tool-stage-head").first().click();
     await ui.locator(".agent-log .tool-group-head").first().click();
     await ui.getByRole("button", { name: "复制回答", exact: true }).first().click();
     await ui.getByRole("button", { name: "已复制", exact: true }).waitFor();
@@ -265,9 +270,13 @@ async function verify() {
     assert.equal(await ui.locator(".entry.result").count(), 0);
     await ui.waitForFunction(() => document.activeElement === document.querySelector(".agent-input textarea"));
     await ui.locator(".agent-log .tool-group-head").first().click();
+    await ui.locator(".agent-log .tool-stage-head").first().click();
     const toolRow = ui.locator(".agent-log .entry.tool").first();
-    await toolRow.locator(".tool-block").click();
-    assert.match(await toolRow.locator(".tool-detail").innerText(), /list_tabs[\s\S]*结果：/);
+    await toolRow.locator(".tool-toggle").click();
+    // The node keeps the raw tool name verifiable and shows the call as command / return / exit code.
+    assert.match(await toolRow.locator(".tool-toggle").getAttribute("title"), /list_tabs/);
+    assert.equal(await toolRow.locator(".tool-command").count(), 1);
+    assert.match(await toolRow.locator(".tool-output").innerText(), /\S/);
 
     await send("Follow-up question", "done");
     const resumed = await get(conversation.id);
@@ -347,7 +356,8 @@ async function verify() {
     await send("New tab full-page question", "done");
     await ui.locator(".agent-panel.new-tab:not(.empty)").waitFor();
     assert.equal(await composer.count(), 1, "sending does not mount a second sidebar composer");
-    assert.equal(await ui.locator(".new-tab-title").textContent(), "New tab full-page question");
+    assert.equal(await ui.locator(".agent-panel.new-tab .agent-head").count(), 0, "the session surface has no page header");
+    assert.match(await ui.locator(".entry.user").last().textContent(), /New tab full-page question/);
     assert.deepEqual(requests.at(-1), ["New tab full-page question"], "creating a blank tab while idle resets the model conversation");
     assert.match(await ui.locator(".entry.agent").last().textContent(), /Mock reply/);
     await capture("10-new-tab-conversation-dark");

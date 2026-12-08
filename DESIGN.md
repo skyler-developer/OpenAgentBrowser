@@ -1,0 +1,534 @@
+---
+name: OpenAgentBrowser Design System
+version: "1.5"
+description: 克制、清晰、可访问的桌面浏览器与 Agent 工作区视觉系统。
+colors:
+  window:
+    light: "#f4f4f5"
+    dark: "#1f1f23"
+  content:
+    light: "#ffffff"
+    dark: "#2c2c31"
+  inset:
+    light: "#eeeef1"
+    dark: "#323234"
+  chrome:
+    light: "#dee1e6"
+    dark: "#202124"
+  toolbar:
+    light: "#ffffff"
+    dark: "#303134"
+  text:
+    light: "#18181b"
+    dark: "#f4f4f5"
+  text-secondary:
+    light: "#62626b"
+    dark: "#aaaab2"
+  divider:
+    light: "#e4e4e7"
+    dark: "#414145"
+  control-border:
+    light: "#80808a"
+    dark: "#82828d"
+  accent-fill:
+    light: "#2563eb"
+    dark: "#60a5fa"
+  accent-on-fill:
+    light: "#ffffff"
+    dark: "#0f172a"
+  accent-text:
+    light: "#1d4ed8"
+    dark: "#60a5fa"
+  brand-symbol: "#2563EB"
+  brand-base: "#FAF7EF"
+  success:
+    light: "#166534"
+    dark: "#86efac"
+  warning:
+    light: "#92400e"
+    dark: "#fde68a"
+  error:
+    light: "#b91c1c"
+    dark: "#fca5a5"
+derived:
+  hover: "color-mix(in srgb, var(--fg) 7%, var(--panel))"
+  pressed: "color-mix(in srgb, var(--fg) 13%, var(--panel))"
+  accent-soft: "color-mix(in srgb, var(--accent) 12%, var(--panel))"
+typography:
+  interface:
+    fontFamily: system-ui
+  code:
+    fontFamily: monospace
+  page-title:
+    fontSize: 20px
+    lineHeight: 28px
+    fontWeight: 600
+  section-title:
+    fontSize: 16px
+    lineHeight: 24px
+    fontWeight: 600
+  control:
+    fontSize: 13px
+    lineHeight: 20px
+  reading-body:
+    fontSize: 13px
+    lineHeight: 21px
+  chat-body:
+    fontSize: 15px
+    lineHeight: 26px
+    paragraphGap: 8px
+  auxiliary:
+    fontSize: 12px
+    lineHeight: 16px
+  compact-meta:
+    fontSize: 11px
+spacing:
+  unit: 4px
+  scale: ["4px", "8px", "12px", "16px", "24px", "32px"]
+  inline: "4–8px"
+  control: "8–12px"
+  section: "16–24px"
+rounded:
+  small-control: 6px
+  control: 8px
+  overlay: 12px
+  pill: 9999px
+borders:
+  hairline: 1px
+  focus: 2px
+elevation:
+  popover: "0 8px 24px light-dark(#18181b1f, #0006)"
+icons:
+  regular: 16px
+  emphasized: 20px
+  compact-inline: 14px
+targets:
+  minimum: "24 × 24px"
+  toolbar: "28–32px"
+  primary-control-height: "32–36px"
+focus:
+  width: 2px
+  color: "{colors.accent-text}"
+  compact-offset: -2px
+  default-offset: 1px
+motion:
+  direct: 0ms
+  micro: 120ms
+  overlay-enter: 160ms
+  overlay-exit: 120ms
+  drawer-enter: 200ms
+  drawer-exit: 160ms
+  maximum: 240ms
+  streaming: 0ms
+  enter-easing: "cubic-bezier(0.16, 1, 0.3, 1)"
+  exit-easing: "cubic-bezier(0.4, 0, 1, 1)"
+components:
+  button-primary:
+    backgroundColor: "{colors.accent-fill}"
+    textColor: "{colors.accent-on-fill}"
+    typography: "{typography.control}"
+    rounded: "{rounded.control}"
+    height: "{targets.primary-control-height}"
+  button-secondary:
+    backgroundColor: "{colors.content}"
+    textColor: "{colors.text}"
+    border: "1px solid {colors.control-border}"
+    typography: "{typography.control}"
+    rounded: "{rounded.control}"
+    height: "{targets.primary-control-height}"
+  icon-button:
+    backgroundColor: transparent
+    textColor: "{colors.text-secondary}"
+    rounded: "{rounded.small-control}"
+    target: "{targets.minimum}"
+  text-input:
+    backgroundColor: "{colors.content}"
+    textColor: "{colors.text}"
+    border: "1px solid {colors.control-border}"
+    typography: "{typography.control}"
+    rounded: "{rounded.control}"
+    height: "{targets.primary-control-height}"
+  menu:
+    backgroundColor: "{colors.content}"
+    textColor: "{colors.text}"
+    border: "1px solid {colors.divider}"
+    rounded: "{rounded.overlay}"
+    elevation: "{elevation.popover}"
+  list-row-selected:
+    backgroundColor: "{derived.accent-soft}"
+    textColor: "{colors.text}"
+    rounded: "{rounded.small-control}"
+  tool-detail:
+    backgroundColor: "var(--agent-inset)"
+    textColor: "var(--muted)"
+    typography: "{typography.auxiliary}"
+    rounded: "{rounded.control}"
+  session-column:
+    maxWidth: 50rem
+    blockGap: 16px
+    rowInset: 8px
+  session-user-bubble:
+    backgroundColor: "color-mix(in srgb, var(--agent-accent) 15%, transparent)"
+    border: "0.5px solid color-mix(in srgb, var(--agent-accent) 10%, transparent)"
+    textColor: "{colors.text}"
+    typography: "{typography.chat-body}"
+    rounded: 24px
+    padding: "8px 12px"
+    maxWidth: 600px
+  session-meta-row:
+    typography: "{typography.auxiliary}"
+    textColor: "{colors.text-secondary}"
+    gap: 4px
+    marginBottom: 12px
+  session-message-footer:
+    typography: "{typography.auxiliary}"
+    textColor: "{colors.text-secondary}"
+    gap: 6px
+    minHeight: 32px
+    marginTop: 6px
+  session-composer:
+    rounded: 24px
+    padding: "12px 4px 12px 12px"
+    editorTypography: "14px / 24px"
+    editorMinHeight: 50px
+    toolbarHeight: 56px
+    pillSize: 32px
+  execution-node-toggle:
+    backgroundColor: transparent
+    hoverBackgroundColor: "var(--agent-hover)"
+    textColor: "{colors.text-secondary}"
+    titleColor: "{colors.text}"
+    fontSize: 14px
+    lineHeight: 16px
+    rounded: "{rounded.pill}"
+    height: 28px
+    padding: "0 4px 0 8px"
+    marginLeft: -8px
+    gap: 2px
+    width: "hug content"
+  execution-node-body:
+    backgroundColor: "var(--agent-inset)"
+    textColor: "{colors.text}"
+    rounded: "{rounded.control}"
+    padding: "{spacing.control}"
+    margin: "8px 0"
+  execution-node-command:
+    textColor: "{colors.text-secondary}"
+    typography: "{typography.code}"
+    fontSize: 12px
+    lineHeight: 16px
+    marginBottom: 8px
+    wrap: "pre-wrap + break-all"
+  execution-node-output:
+    textColor: "{colors.text}"
+    typography: "{typography.code}"
+    fontSize: 12px
+    lineHeight: 20px
+    maxHeight: 256px
+    overflow: auto
+    wrap: "pre-wrap + break-all"
+    recentLines: 12
+    recentChars: 2000
+  execution-node-meta:
+    textColor: "{colors.text}"
+    typography: "{typography.auxiliary}"
+    marginTop: 8px
+  execution-turn-toggle:
+    backgroundColor: transparent
+    hoverBackgroundColor: "var(--agent-hover)"
+    textColor: "{colors.text-secondary}"
+    titleColor: "{colors.text}"
+    fontSize: 14px
+    lineHeight: 16px
+    rounded: "{rounded.pill}"
+    height: 28px
+    padding: "0 4px 0 8px"
+    marginLeft: -8px
+    gap: 2px
+    order: "title → chevron → duration"
+    wrapperMarginBottom: 8px
+  execution-rail:
+    borderLeft: "1px solid color-mix(in srgb, var(--fg) 10%, transparent)"
+    margin: "4px 0 4px 8px"
+    paddingLeft: 12px
+    gap: 4px
+  execution-run-rail:
+    maxHeight: 384px
+    overflow: auto
+    overscrollBehavior: contain
+  deliverable-card:
+    backgroundColor: "{colors.content}"
+    textColor: "{colors.text}"
+    border: "1px solid {colors.control-border}"
+    rounded: "{rounded.overlay}"
+    padding: "{spacing.control}"
+---
+
+# OpenAgentBrowser DESIGN.md
+
+> 本文件是 OAB 桌面自有界面的视觉与动效事实源。所有新增或修改桌面 UI 的开发必须同时阅读本文件与 [UI 与交互规范](docs/reference/ui-interaction-guidelines.md)：本文件定义界面看起来如何，后者定义界面如何行为、如何验证。
+>
+> 适用范围包括标签栏、地址栏、新标签页、Agent 面板、设置、历史、下载、菜单、弹层与权限提示；不覆盖第三方网页，不改变功能范围、快捷键或权限策略。本文是新实现和所改造部分的基线，不表示未触及的旧界面已经一次性重做。
+
+## 1. 设计方向：克制的桌面工具
+
+OAB 的视觉辨识度来自**紧凑的中性桌面壳、清晰的蓝色操作体系、原生网页内容，以及可扫读的 Agent 工作区**，而不是品牌色铺满界面或营销页式装饰。
+
+- **浏览器操作熟悉，Agent 工作区清晰。** 浏览器基础 UI 延续 Chrome 的操作习惯；Agent 面板突出「正在做什么、是否需要我、结果在哪」，不与网页争夺注意力。
+- **用排版和留白建立层级。** 壳层使用中性色，正文与内容区使用清晰底色。一组操作通常只有一个主按钮，普通区域用细分隔线，浮层才使用轻阴影。
+- **内容优先于容器。** 卡片只用于需要独立操作或分组的内容，例如交付物；不要把每条消息、每个设置项都装进卡片。
+- **蓝色表达行动，不承担装饰。** 强调色用于主操作、链接、选中与焦点；成功、警告、错误只表达对应状态。
+- **动效解释变化，不表演。** 高频操作优先速度、位置稳定和即时反馈，不用装饰动画增加等待。
+- **状态真实可见。** 已点击、正在处理、已完成是不同状态；颜色、图标和动画必须配合真实状态文字，不能提前展示成功。
+
+## 2. 变量与代码实现
+
+- 新样式按语义复用 CSS 自定义属性。先检查 `apps/desktop/src/renderer/src/app.css` 的根变量和 `agent-panel.css` 的面板变量；语义和对比度符合要求就复用，否则在公共主题层补充，不在组件内各写一套固定值。
+- 产品插件使用 `@oab/plugin-sdk/theme.css` 提供的默认主题和公开的 `--oab-tab-*` 覆盖变量，不依赖宿主私有 CSS 文件。
+- 前置 YAML 是视觉决策的紧凑索引；正文说明使用条件。`components` 是默认原语，专用区域可以定义局部语义变量，但不得新增强调色相或绕过状态规则。
+- 修改设计值时同步更新 YAML、相关说明和实现，不让组件私有值成为第二个事实源。面板基于对齐基线保留局部表面变量时，仍须遵守本文的语义、对比度和状态区分。
+- 浅色、深色跟随系统。`LAYOUT` 管理的窗口几何不是间距 token，不能为了套用间距尺度而改变网页矩形契约。
+
+## 3. 色彩与表面层级
+
+### 3.1 表面分工
+
+| 层级 | Token | 用途 | 不应承担 |
+|---|---|---|---|
+| 窗口底 | `colors.window` | 应用窗口与普通背景 | 输入框、浮层的独立表面 |
+| 浏览器框 | `colors.chrome` / `colors.toolbar` | 标签栏、地址栏等高频浏览器框架 | Agent 正文、内容卡片 |
+| 内容面 | `colors.content` | 输入、菜单、设置内容、交付物等可读或可操作表面 | 用阴影重复抬高同一内容 |
+| 内嵌面 | `colors.inset` | 工具明细、代码、上下文和局部次级区域 | 主按钮或整页背景 |
+| Agent 局部面 | `--agent-bg` / `--agent-surface` / `--agent-inset` | 对话背景、输入器与工具明细 | 另建一套全局颜色体系 |
+
+- 层级优先来自**底色差、排版、留白和细分隔线**，不是每一层都加阴影。
+- 同一组件最多落在一个主要表面上；不要同时叠加内容面、粗描边和浮层阴影。
+- 网页内容是原生视图，不给网页区域套装饰性卡片、圆角或阴影。
+
+### 3.2 文字、边界与状态色
+
+- **正文与次要文字**分别用于主要信息和元信息；次要色不能降低到影响阅读。
+- **装饰分隔线与必要控件边界**不是同一强度：分隔可以轻，必须靠边界辨认的输入框或控件要足够清晰。
+- **强调填充、填充上的文字、强调文字与焦点**分别用于主按钮、选中标识、链接和焦点。正文链接还需要下划线或等效的非颜色提示。
+- **成功、警告、错误**只表达对应语义，并搭配状态文字；使用彩色底时重新检查实际组合，而不是直接沿用文字色。
+
+正常文字对比度至少 **4.5:1**；用于识别控件的边界、状态图标与焦点指示至少 **3:1**。按实际叠加后的底色验收默认、悬停、选中、焦点和深色状态，不能只验色表。
+
+### 3.3 品牌资产与色彩预算
+
+- 品牌符号使用电光蓝 `colors.brand-symbol`，Logo 底板使用米白 `colors.brand-base`；界面强调色使用 `colors.accent-*`，不另建第二套蓝色。
+- 带米白底板的完整 Logo 只出现在新标签页中央、关于页和应用图标；同屏最多出现一次。
+- 工具栏「对话」开关可使用无米白底板的蓝色品牌符号作为产品识别；它不是带底板的完整 Logo。其他发送键、状态点、链接等功能图形仍使用强调变量，不复用品牌图片或新增品牌色值。
+- 米白底板不用作界面大面积背景；品牌蓝不额外制造渐变、投影或描边变体。需要软背景时使用 `--accent-soft` / `--agent-accent-soft`。
+- 一个操作组通常只有一个强调填充主按钮。选中、焦点、链接同时出现时，按第 7 节的状态规则区分，不把整个区域都染成品牌蓝。
+
+## 4. 排版与信息密度
+
+### 4.1 字体角色
+
+| Token | 用途 | 设计意图 |
+|---|---|---|
+| `typography.page-title` | 页面级标题 | 建立页面层级，不用于卡片标题 |
+| `typography.section-title` | 设置分组、区块标题 | 与正文形成明确但不过度的层级 |
+| `typography.control` | 按钮、输入、菜单、工具栏 | 保持桌面工具的紧凑和扫描效率 |
+| `typography.reading-body` | Agent 正文、说明性内容 | 比控件略松弛，支持连续阅读 |
+| `typography.chat-body` | 会话页的消息正文（用户气泡与助手正文） | 15px/26px、段距 8px，与参考实现一致，服务长文连续阅读 |
+| `typography.auxiliary` | 时间、模型、说明、工具明细 | 降低层级但保持可读 |
+| `typography.compact-meta` | 非关键紧凑元信息 | 不用于错误、关键状态或主操作 |
+| `typography.code` | 代码和需要对齐的数字 | 保持字符与数字对齐 |
+
+- 界面使用系统字体；代码和需要对齐的数字使用等宽字体。
+- 层级优先通过字号、字重、颜色和位置建立，不为普通状态变化临时改变字重或字号。
+- 同一区域不使用过多文字层级。主标题、正文和一种辅助信息通常已经足够。
+
+### 4.2 密度与溢出
+
+- 用容器宽度决定布局。窄面板先压缩留白、截断次要文字或收纳次级操作，不压缩主操作命中区。
+- 长标题可以省略，但完整内容必须可查看；长链接可断行，代码和表格需要时在自身容器内横向滚动。
+- 状态变化不得通过改变边框厚度、字重、字号或控件尺寸挤动相邻内容。
+- 连续列表使用稳定行高和基线；图标、主文本和辅助文本按同一网格对齐，不逐行随意缩进。
+
+## 5. 间距、形状与层级
+
+- 间距使用 4px 基础尺度。行内、控件内部和区块分别采用对应范围；与窗口几何绑定的尺寸按 `LAYOUT` 契约处理。
+- 小控件、普通控件、浮层或交付物分别使用对应圆角。全圆角保留给头像、简短徽标、地址栏等已经确立的形态，不作为所有控件的默认样式。
+- 优先复用现有 SVG 图标。常规与强调图标使用对应尺寸；图标按钮必须有可访问名称，悬浮提示补充用途与快捷键，不用 emoji 或字符字形代替功能图标。
+- 命中区不小于 `targets.minimum`；高频工具栏和主要按钮/输入框使用对应目标尺寸。
+- 普通区域依靠底色、排版和细分隔线分组；只有浮层、模态和需要独立操作的内容使用 `elevation.popover` 或卡片容器。
+- `elevation.popover` 是默认浮层层级，不通过增加阴影模糊、扩散或不透明度制造更多等级。普通内容卡片优先描边而不是浮层阴影。
+
+## 6. 适配策略
+
+### 6.1 Agent 侧栏
+
+| 宽度 | 适配目标 |
+|---|---|
+| 280px | 紧凑模式：保留主操作与状态，模型/token 等次要信息可换到第二行；不允许关键控件横向溢出 |
+| 360px | 默认模式：保持标准留白、消息宽度和底部操作布局 |
+| 560px | 宽模式：把额外空间交给正文与工具明细，不按比例放大控件、图标或标题 |
+
+- 改变宽度时保持输入、停止、主操作和当前阅读位置稳定。
+- 先压缩留白，再收纳次要操作，最后才截断次要文字；不能以隐藏错误或权限信息换取整齐。
+
+### 6.2 窗口与内容
+
+- 水平/垂直标签布局、书签栏显隐和较窄窗口都使用相同语义 token 与命中区，不为每种布局创造新主题。
+- 新标签页与侧栏共享 Agent 组件语言，但全页空间用于阅读和输入，不机械复制侧栏的窄列 paddings。
+- 长中文、英文单词、URL、文件路径和模型名都必须有明确的换行、截断或滚动策略。
+- 窗口几何变化与视觉过渡分开处理；原生网页矩形始终按 [UI 与交互规范](docs/reference/ui-interaction-guidelines.md)同步。
+
+## 7. 组件视觉契约
+
+这些规则定义视觉表达；键盘、焦点、异步和关闭行为见 [UI 与交互规范](docs/reference/ui-interaction-guidelines.md)。
+
+### 7.1 状态矩阵
+
+| 状态 | 视觉表达 | 必须避免 |
+|---|---|---|
+| 默认 | 使用组件对应表面、文字和边界 token | 为吸引注意无故增加阴影或高饱和底 |
+| 悬停 | 使用 `derived.hover` 或局部等义变量；只改变局部表面 | 位移、缩放、布局抖动 |
+| 按压 | 使用 `derived.pressed`，反馈立即 | 用延迟动画、位移或缩放代替按压色 |
+| 键盘焦点 | 2px 强调焦点环；紧凑控件向内侧，一般控件向外侧，均不得裁切 | 用选中底代替焦点、直接移除 outline |
+| 选中/展开 | 使用 `derived.accent-soft`、选中标识或明确文本，持续到状态结束 | 与悬停完全相同、只靠浅颜色区分 |
+| 禁用 | 保留可辨认的文字/边界，并在附近说明原因 | 只降低透明度、让用户悬停寻找原因 |
+| 处理中 | 保持原尺寸与位置，使用真实进度或处理中文本 | 伪造百分比、把可用停止入口伪装成禁用 |
+| 成功 | 在实际确认后使用成功色与结果文字 | 仅凭请求已发送就展示成功 |
+| 警告/错误 | 使用对应语义色、明确说明与恢复入口 | 只靠颜色或短暂提示 |
+
+**焦点、选中与悬停是三个独立状态。** 焦点表示键盘当前位置，选中表示已生效选择，悬停表示指针预览；三者可以叠加，不能共用一套无法区分的底色。
+
+### 7.2 按钮与操作
+
+- 一组操作通常只设置一个主按钮；主按钮使用 `components.button-primary`，次级操作使用中性表面、清晰边界或文字表达。
+- 图标按钮默认透明，悬停和按压再显示局部表面；危险操作使用错误语义，而不是品牌蓝。
+- 主按钮、次级按钮和文字按钮的层级来自表面强度，不通过给所有按钮加粗描边区分。
+- 处理中保留控件原有尺寸与位置；已有停止或取消能力时，不用视觉上的禁用掩盖真实可用状态。
+
+### 7.3 输入、菜单与浮层
+
+- 输入框使用 `components.text-input`；聚焦时增加焦点环，不以边框从 1px 变 2px 的方式挤动内容。
+- 菜单、建议列表和小浮层就近锚定触发点，使用 `components.menu`，不以大面积遮罩替代局部选择。
+- 菜单行默认透明，选中行使用 `components.list-row-selected`；当前键盘项、指针悬停项和已选择项必须能区分。
+- 模态与抽屉要与普通内容面区分，但避免重阴影、厚描边和默认玻璃模糊。
+
+### 7.4 列表、设置与空态
+
+- 设置项、历史记录、下载记录等可扫描列表优先使用行、分隔线和分组标题，不逐行套卡片。
+- 空状态、无匹配和加载失败必须具有不同的内容层级与下一步操作；错误不能只是一条短暂提示。
+- 主要操作在长中文、URL、路径和窄窗口下保持可见；次要元信息先截断或换行。
+- 空态插画或品牌标记只承担定位和下一步引导，不压过主操作，也不用于填充每个空白区域。
+
+### 7.5 Agent 工作区
+
+- 对话内容以可扫读正文为主，不把每条消息都做成卡片；用户、助手、工具明细和交付物通过排版、间距及必要表面区分。
+- 展开的工具明细使用 `components.tool-detail` 与 `components.execution-node-body`（见 §7.6）；语义状态色只辅助真实状态文字，不替代交互规范定义的状态行为。
+- 交付物可以使用 `components.deliverable-card`，其打开入口和上下文行为按交互规范实现。
+- 代码、路径、工具名和需要对齐的数字使用等宽字体；正文不滥用等宽字体或 badge。
+- 流式输出、日志追加和进度更新不逐 token、逐行或逐字节播放入场动画。
+
+### 7.6 执行步骤树（执行节点）
+
+一次任务的过程是一个可逐层展开的树，回合行在最外层，每一层默认折叠、展开后才渲染下一层：
+
+| 层级 | 形态 | 内容 |
+|---|---|---|
+| 回合行 | `components.execution-turn-toggle`：药丸开关，**无行首图标**，顺序为标题「执行步骤」→ 箭头 → 耗时（`用时 9 分 13 秒`，等宽数字、最弱文字角色）；外层下边距 8px | 这一轮做了多少事、花了多久 |
+| 阶段行 | 药丸开关：类别图标 + 一句摘要（「浏览了网页」「运行了命令」「读取了文件」「修改了文件」「搜索了网页」）+ 状态 | 这一段在做什么；摘要只来自本段步骤的真实类型 |
+| 同类聚合行 | 药丸开关：工具图标 + `名称 ×N`；**只在同一工具连续调用多次时出现**，单次调用直接显示节点 | 重复操作收成一行 |
+| 命令节点 | 见下表 | 一次调用的命令、返回与退出码 |
+
+- **容器与竖线**：阶段与聚合的子级都挂在 `components.execution-rail` 上（左侧 1px 竖线、10% 前景色、左缩进 12px、子项间距 4px）；同类聚合的容器额外使用 `components.execution-run-rail`，封顶 384px 并在自身内滚动，不把长任务撑出面板。
+- **折叠即不渲染**：折叠的层级不渲染子级，所以收起后只剩一行 28px 的开关。
+- **不套卡片阴影**；除回合行外每层开关都带行首图标，图标、箭头与文字共用 `currentColor`。
+
+命令节点展开后是**一个内嵌面块**，块内自上而下固定三段——命令内容、命令返回、退出码：
+
+| 部位 | 契约 | 视觉意图 |
+|---|---|---|
+| 开关行 | `components.execution-node-toggle`：药丸按钮，宽度随内容收缩，行首 `icons.compact-inline` 线性图标（按调用类型选终端/文件/地球/搜索等，未知用通用页面图标），随后是标题、状态、耗时；箭头在行尾，展开时旋转 180° | 一行读懂「做了什么、什么状态、多久」，悬停与焦点只改局部表面 |
+| 标题 | 正文色、单行截断 | 主要信息；完整内容可由悬浮提示查看 |
+| 状态与耗时 | 次要色；耗时使用等宽数字 | 元信息不与标题争层级；耗时跳动不改变行高 |
+| 节点块 | `components.execution-node-body` | 与对话背景只差一层底色，不叠加描边与阴影 |
+| 命令内容 | `components.execution-node-command` | 完整换行展示，不设高度上限；次要色表明它是「输入」 |
+| 命令返回 | `components.execution-node-output` | 正文色；**默认只显示最近一段**（最后 12 行且不超过 2000 字符），完整输出同样封顶并在自身内滚动 |
+| 展开更多输出 | 文字按钮，下划线，12px | 只在返回长于「最近一段」时出现；展开后显示完整输出，按钮文案变为「仅显示最近输出」 |
+| 退出码 | `components.execution-node-meta` | 工具真实报告时才出现；没有退出码的工具不显示占位 |
+
+- 原始工具名不占视觉层级：放在开关的悬浮提示与数据属性里，保证可核对而不打断扫读。
+- 状态用文字表达（执行中 / 已完成 / 失败 / 有失败 / 结果未确认 / 结果未记录）；语义色可以辅助，但不作为唯一区分。
+- 节点的图标、箭头与文字共用 `currentColor`，不引入第二套颜色。
+
+### 7.7 会话页（新标签页会话视图）
+
+新标签页有消息后就是会话页。它没有页头，页面的全部操作收在左侧可折叠侧栏里：
+
+| 部位 | 契约 | 视觉意图 |
+|---|---|---|
+| 侧栏开关 | 左上角 32×32 圆角 10px 的图标按钮，距边 8px；侧栏展开后由侧栏头部的「收起侧边栏」接管 | 页面上只留一个入口，不把工具栏压在内容上 |
+| 侧栏头部 | 承载会话自身操作（新对话、搜索对话）与收起 | 操作跟着列表走，而不是跟着内容走 |
+| 会话列 | `max-width: 50rem` 居中；滚动容器上内边距 16px、块间距 16px；每个块左右各 8px 行内缩进 | 一条稳定的阅读轨，窗口变宽只加留白 |
+| 用户行 | 右对齐的列：气泡（圆角 24px、内边距 8px 12px、强调色 15% 底 + 同色 10% 的 0.5px 描边、`typography.chat-body`、最大 600px），下面一行元信息（时间 + 图标按钮，12px/16px，下边距 12px） | 用户的话是一个轻量填充块，元信息不与内容争层级 |
+| 助手行 | 执行步骤回合行（下边距 8px）→ 正文（`typography.chat-body`，段距 8px）→ 底部动作条 | 过程、内容、动作自上而下分层 |
+| 底部动作条 | 最小高 32px、上边距 6px、间隙 6px：复制、模型下拉（图标 + 箭头，模型名在悬浮提示与菜单里）、分叉，最后是时间 | 动作是图标级的，元信息是时间级的 |
+| 输入器 | 圆角 24px 的框架；输入区上内边距 12px、左右 12px/4px，编辑区 14px/24px、最小高 50px；工具条高 56px，左侧为 @ 引用、模式药丸组、项目，右侧为模型、token 表与 32px 圆形发送 | 一个完整的输入面板，按钮都是药丸 |
+
+- **不展示没有真实能力的入口**：参考实现里的妙招、连接器、定时任务、AI 资产、收藏、分享与云端任务在 OAB 没有对应能力，不做占位入口。
+- **模式药丸**：会话页用图标药丸标明本会话实际生效的模式（两个互斥的按下按钮）；不能切换时保持可聚焦并说明原因，不另加「已锁定」标签。
+- **时间**：元信息行的时间写为「今天 21:38 / 昨天 09:05 / 3月2日 21:38」，属于这一轮的真实时间，回放时取该轮开始时间。
+- **保留的 OAB 特有行**（结果行、回合元信息行、接管/拒绝提示、当前页条）按同一排版与次要色重做，不因为参考实现没有而删掉真实状态。
+
+## 8. 动效
+
+前置 YAML 的时长是**过渡历时**，不是人为等待。首个按压、选中或处理中反馈应在下一次可绘制时出现，正常负载下目标不超过 **100ms**；事件处理、焦点和业务状态不能等待动画结束。
+
+| 场景 | 默认表现 |
+|---|---|
+| 直控操作：按键、拖拽、选区、输入、切换标签内容 | 立即生效；拖拽跟手，不对真实网页做切场动画 |
+| 微反馈：悬停、按压、选中、收藏图标 | 局部颜色或透明度过渡；焦点环即时，不平移、放大或抖动整个按钮 |
+| 小浮层、折叠明细、局部状态替换 | 透明度配合可选的 4–8px 方向性位移；不压扁内容或导致长列表跳动 |
+| 壳内抽屉、面板或设置内容切换 | 先让布局与目标区域到位，再淡入或最多移动 12px；无正当理由不超过最大时长 |
+| Agent 输出、日志和进度 | 同一条消息持续更新，不逐项做入场动画 |
+
+- 入场、离场使用前置 YAML 的曲线；颜色反馈可使用 `ease-out`。优先 CSS 过渡和关键帧，避免 `transition: all`、过冲回弹和大范围实时模糊。
+- 折叠开关的箭头旋转属于微反馈：200ms 内完成，减少动态效果时不过渡，展开状态与可点击性不变。
+- 循环动画只允许用于真实进行中的指示，不得作为常态装饰；加载指示必须有对应业务状态。
+- 位移与入退场优先使用 `transform` / `opacity`。影响网页矩形的真实尺寸调整必须遵守 Electron 布局契约，不能只在渲染端给侧栏宽度加过渡。
+- 连续开关或快速切换以最后一次操作为准。正在退出的层立即退出命中与键盘焦点；失去焦点、取消或卸载时正确清理，不只依赖 `transitionend`。
+- 遵守 `prefers-reduced-motion: reduce`：关闭位移、缩放、平滑滚动和循环装饰；加载动画可替换为静态图标加文字。减少动态效果后，业务状态、键盘行为、焦点和可读进度保持一致。
+
+## 9. Do's and Don'ts
+
+### Do
+
+- 复用语义变量、现有组件和图标，并为浅色、深色及实际叠加状态验收。
+- 让内容、主操作和真实状态成为视觉层级的主角。
+- 区分焦点、选中、悬停、禁用和处理中，并允许状态合理叠加。
+- 在窄面板中优先保留主操作、焦点和命中区。
+- 用短而可中断的反馈解释局部变化，同时支持减少动态效果。
+- 为每个新组件定义默认、悬停、焦点、选中、禁用、处理和错误中适用的状态。
+
+### Don't
+
+- 不在单个组件中新增未经公共主题层确认的颜色、字体、圆角或间距体系。
+- 不大面积使用高饱和色、重阴影、厚描边、玻璃模糊或品牌渐变。
+- 不把每条消息、每个设置项或每个列表行都卡片化。
+- 不用颜色、图标、动画或短暂提示代替关键状态文字。
+- 不用同一种强调底同时表示悬停、键盘焦点和已选项。
+- 不用动画延迟业务状态，不为装饰效果牺牲滚动、输入、焦点或网页几何稳定性。
+
+## 10. 规范边界
+
+- 交互、键盘、焦点、异步恢复、可访问性交互和验收清单：[UI 与交互规范](docs/reference/ui-interaction-guidelines.md)。
+- Electron 原生网页视图、窗口几何和实现边界：[UI 与交互规范](docs/reference/ui-interaction-guidelines.md)及[源码地图](ARCHITECTURE.md)。
+- 本文件不取代具体功能的行为验收，也不授权新增产品能力或改变既定权限策略。
+
+## 更新记录
+
+| 日期 | 版本 | 变更内容 |
+|---|---|---|
+| 2026-12-08 | v1.0 | 从现行 UI 与交互规范提炼 OAB 自有视觉与动效事实源，建立语义 token、组件视觉契约及开发入口；不改变既有视觉方向。 |
+| 2026-12-08 | v1.1 | 保持品牌主色与蓝色强调阶不变；参考优秀桌面工具规范，补充表面层级、派生状态、组件原语、焦点/选中/悬停矩阵、浮层层级与分宽度适配规则。 |
+| 2026-12-08 | v1.2 | 新增 §7.6 执行节点（命令块）视觉契约与对应组件原语：药丸开关行（图标 + 标题 + 状态 + 耗时 + 旋转箭头）、单一内嵌面块内的命令内容 / 封顶返回 + 展开更多输出 / 退出码；补充 `icons.compact-inline` 与箭头微反馈时长。 |
+| 2026-12-08 | v1.3 | 按参考实现实测校正 §7.6：开关行宽度随内容收缩（28px 高、14/16 文字、2px 间隙、左移 8px 对齐文本列），节点块圆角 8px，命令 12/16、返回 12/20 且均 `break-all`；返回默认只显示最近一段（最后 12 行、不超过 2000 字符），完整输出同样封顶 256px 内部滚动，按钮文案为「展开更多输出 / 仅显示最近输出」。 |
+| 2026-12-08 | v1.4 | §7.6 扩展为执行步骤树：回合行（无图标、标题 → 箭头 → `用时 …`）、阶段行（类别图标 + 摘要 + 状态）、同类聚合行（`名称 ×N`，仅重复时出现，容器封顶 384px 内部滚动）与命令节点四层；补充竖线容器与折叠不渲染子级的规则。 |
+| 2026-12-09 | v1.5 | 新增 §7.7 会话页：去掉页头、侧栏开关与侧栏内操作、50rem 会话列、用户气泡与元信息行、助手正文 15px/26px 与底部图标动作条、24px 圆角输入器与药丸工具条；新增 `typography.chat-body`。 |

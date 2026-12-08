@@ -240,7 +240,20 @@ export type HostToAgent =
   | { type: "task.browser.sourceResult"; requestId: number; text: string };
 
 export type AgentEvent =
-  | { kind: "tool"; phase: "start" | "end"; callId: string; tool: string; input?: string; /** Tool result summary, end events only (A3 detail). */ output?: string; isError?: boolean; durationMs?: number }
+  | {
+    kind: "tool";
+    phase: "start" | "end";
+    callId: string;
+    tool: string;
+    /** The call's arguments as JSON, untruncated up to the display cap (the node shows the command). */
+    input?: string;
+    /** The tool's own output text, end events only; truncated to the display cap, never a JSON blob. */
+    output?: string;
+    isError?: boolean;
+    durationMs?: number;
+    /** Process exit code, end events only, for tools that report one (pi's shell tools). */
+    exitCode?: number;
+  }
   | ({ kind: "browser-receipt"; requestId: string; status: "queued" | "running" | "ok" | "error" | "uncertain" } & BrowserEvidence)
   | { kind: "message"; text: string }
   /** Assistant reply text as it streams; transient (never persisted) and superseded by the final `message`. */

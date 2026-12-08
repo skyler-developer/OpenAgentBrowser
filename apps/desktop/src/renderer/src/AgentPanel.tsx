@@ -3,7 +3,7 @@ import { LAYOUT, type AgentMode, type AgentState, type ConversationDetail, type 
 import { copyText, Markdown } from "./Markdown";
 import { Composer, segmentsHtml, segmentsMarkup, type ComposerHandle, type ComposerImage, type ComposerKeyContext, type ComposerValue } from "./Composer";
 import { conversations } from "./conversations";
-import { formatTokens, IMAGE_ONLY_TEXT, MODE_LABEL, OUTCOME_LABEL, toolDetail, type Entry } from "./agent-entries";
+import { browserIssueDetail, browserIssueLine, browserPhaseLabel, formatTokens, IMAGE_ONLY_TEXT, MODE_LABEL, OUTCOME_LABEL, toolDetail, type Entry } from "./agent-entries";
 import { modelAcceptsImages, resolveModelName, useModelCatalog } from "./ModelCatalogClient";
 import { ModelSwitcher, type ModelSelectionView } from "./ModelSwitcher";
 import { PanelIcon } from "./PanelIcon";
@@ -264,8 +264,11 @@ export const AgentPanel = forwardRef<
     const offEvent = window.oab.agent.onEvent((taskId, event) => {
       if (event.kind === "handoff" && conversations.owns(taskId)) setStatus("需要接管");
       // The queued message just fired ("queued") or was dropped with a cancelled task
-      // ("queued-dropped"): either way the "已排队" note is over.
-      if (event.kind === "queued" || event.kind === "queued-dropped") setStatus("");
+      // ("queued-dropped"): either way the "已排队" note is over, and the next task starts
+      // without the previous task's browser phase.
+      if (event.kind === "queued" || event.kind === "queued-dropped") {
+        setStatus("");
+      }
       if (event.kind === "queued-dropped" && conversations.owns(taskId)) setActionError("任务已停止，排队中的消息未发送。");
     });
     // Selection on the active tab's page mirrors into the composer's one live quote chip (F1): a
@@ -373,7 +376,8 @@ export const AgentPanel = forwardRef<
   const tabId = activeTab?.id;
   const suggests = showComposerActions && !inert && !composerComposing && actionPending === null;
   const suggestions = !composerComposing && completions?.tabId === tabId && completions?.draft === draft ? completions.rows : [];
-  const statusText = stopPending ? "正在停止 · 等待确认" : actionPending === "submit" ? "正在提交" : actionPending === "reset" ? "正在新建对话" : actionPending === "mode" ? "正在切换模式" : actionPending === "search" ? "正在打开搜索结果" : projectPending ? "正在切换项目" : !active.projectReady ? "正在读取项目" : running ? (status || "任务执行中") : state === null || !modeReady ? (actionError ? "状态读取失败" : "正在读取状态与模式") : status;
+  const browserPhase = browserPhaseLabel(active.browserReceipts.values());
+  const statusText = stopPending ? "正在停止 · 等待确认" : actionPending === "submit" ? "正在提交" : actionPending === "reset" ? "正在新建对话" : actionPending === "mode" ? "正在切换模式" : actionPending === "search" ? "正在打开搜索结果" : projectPending ? "正在切换项目" : !active.projectReady ? "正在读取项目" : running ? (status || browserPhase || "任务执行中") : state === null || !modeReady ? (actionError ? "状态读取失败" : "正在读取状态与模式") : status;
   const showStatus = stopPending || actionPending !== null || running || state === null || !modeReady || !active.projectReady || projectPending;
   const needle = query.trim().toLowerCase();
   const visible = useMemo(() => (needle ? entries.filter((entry) => entry.text.toLowerCase().includes(needle)) : entries), [entries, needle]);
@@ -969,9 +973,27 @@ export const AgentPanel = forwardRef<
         );
       case "result":
         return (
-          <div key={entry.key} className={`entry result ${entry.error ? "error" : ""}`}>
+          <div key={entry.key} className={`entry result ${entry.error ? "error" : ""} ${entry.warn ? "warn" : ""}`}>
             <span className="result-dot" aria-hidden />
             <span>{entry.text}</span>
+          </div>
+        );
+      case "browser":
+        return (
+          <div key={entry.key} className={`entry browser ${entry.error ? "error" : ""}`} data-receipt-status={entry.receiptStatus}>
+            <span className="browser-head">
+              <span className={`dot ${entry.running ? "spin" : entry.error ? "fail" : entry.receiptStatus === "ok" ? "ok" : entry.receiptStatus === "uncertain" ? "review" : ""}`} aria-hidden />
+              <span className="browser-text">{`浏览器任务 · ${entry.text}`}</span>
+            </span>
+            {entry.issues?.length ? (
+              <ul className="browser-issues" aria-label="浏览器问题摘要">
+                {entry.issues.map((issue, index) => (
+                  <li key={index} data-severity={issue.severity} title={browserIssueDetail(issue)}>{browserIssueLine(issue)}</li>
+                ))}
+              </ul>
+            ) : null}
+            {entry.receiptOutcome ? <p className="browser-note">{entry.receiptOutcome}</p> : null}
+            {entry.recovery ? <p className="browser-note">{entry.recovery}</p> : null}
           </div>
         );
       case "mode":

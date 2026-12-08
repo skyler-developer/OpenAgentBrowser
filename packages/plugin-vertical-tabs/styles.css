@@ -74,6 +74,28 @@
   white-space: nowrap;
 }
 
+/* Task-browser role badge: text-first (临时 / 结果 / 待接管), color only reinforces it. The
+   badge never shrinks the close button; the title truncates instead. */
+.rail .role {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 5px;
+  font-size: 11px;
+  line-height: 16px;
+  background: var(--tab-hover);
+  color: var(--tab-muted);
+}
+
+.rail .role[data-role="result"] {
+  background: var(--tab-accent-soft);
+  color: var(--tab-accent);
+}
+
+.rail .role[data-role="login-handoff"] {
+  background: color-mix(in srgb, var(--tab-warning) 14%, var(--tab-panel));
+  color: var(--tab-warning);
+}
+
 .rail-tab .close {
   margin-left: auto;
   color: var(--tab-muted);

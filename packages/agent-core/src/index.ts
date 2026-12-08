@@ -27,6 +27,18 @@ export { listModelCatalog, EXCLUDED_PROVIDERS } from "./model-catalog.js";
 export { discoverModels, DISCOVER_TIMEOUT_MS } from "./model-discovery.js";
 export { CHAT_PROMPT, LOCAL_PROMPT, networkLogSection, withNetworkLog } from "./prompt.js";
 export type {
+  BrowserCancellationSource,
+  BrowserEvidence,
+  BrowserIssue,
+  BrowserIssueCode,
+  BrowserOutcome,
+  BrowserPageRole,
+  BrowserPageRoleEntry,
+  BrowserRecovery,
+  BrowserTargetSnapshot,
+} from "./browser-evidence.js";
+export type { BrowserQuery, BrowserRun, ReplReceipt, ReplResult } from "./browser-repl.js";
+export type {
   AgentEvent,
   AgentFork,
   AgentImage,
@@ -45,6 +57,8 @@ export type {
   ModelCatalogModel,
   ModelCatalogProvider,
   ModelProviderSettings,
+  TaskBrowserScope,
+  TaskCompletion,
   TerminalCategory,
 } from "./protocol.js";
 export type { TabInfo } from "@oab/browser-adapter";

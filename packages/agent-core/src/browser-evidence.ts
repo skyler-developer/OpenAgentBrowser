@@ -1,0 +1,365 @@
+import type { Page, Request } from "@oab/browser-adapter";
+
+export type BrowserIssueCode =
+  | "NAVIGATION_FAILED"
+  | "NAVIGATION_HTTP_ERROR"
+  | "NAVIGATION_TIMEOUT"
+  | "REQUEST_FAILED"
+  | "REQUEST_HTTP_ERROR"
+  | "SITE_RATE_LIMITED"
+  | "AUTHENTICATION_REQUIRED"
+  | "SITE_ACCESS_BLOCKED"
+  | "PAGE_SCRIPT_ERROR"
+  | "BLOCKING_DIALOG"
+  | "RENDERER_CRASH"
+  | "BROWSER_ERROR_PAGE"
+  | "TARGET_NOT_READY";
+
+export type BrowserPageRole = "scratch" | "result" | "login-handoff" | "user-original";
+
+export interface BrowserIssue {
+  code: BrowserIssueCode;
+  severity: "error" | "warning" | "info";
+  operation?: string;
+  origin?: string;
+  recoverable: boolean;
+  details?: string;
+  timestamp: string;
+  /** Sanitized URL of the page that owns the evidence; never includes query or fragment. */
+  pageUrl?: string;
+  /** Sanitized request URL for navigation/network evidence. */
+  url?: string;
+  method?: string;
+  status?: number;
+  resourceType?: string;
+  retryAfterMs?: number;
+  message?: string;
+}
+
+export interface BrowserPageRoleEntry {
+  pageUrl: string;
+  role: BrowserPageRole;
+}
+
+export interface BrowserOutcome {
+  url: string;
+  urlChanged: boolean;
+  openedPages: string[];
+  closedPages: string[];
+  pageRoles: BrowserPageRoleEntry[];
+}
+
+export type BrowserCancellationSource = "stop" | "deadline" | "worker_exit" | "transport_closed" | "finish";
+
+export interface BrowserRecovery {
+  cancellation?: {
+    source: BrowserCancellationSource;
+    phase: "queued" | "running";
+  };
+  pageStillResponsive: boolean | null;
+  retainedTabIds: string[];
+}
+
+export interface BrowserEvidence {
+  issues: BrowserIssue[];
+  outcome: BrowserOutcome;
+  recovery: BrowserRecovery;
+}
+
+export interface BrowserTargetSnapshot {
+  targetId: string;
+  tabId: string;
+  pageUrl: string;
+  taskRole: BrowserPageRole;
+  pageStillResponsive: boolean;
+}
+
+export function emptyBrowserEvidence(): BrowserEvidence {
+  return {
+    issues: [],
+    outcome: { url: "", urlChanged: false, openedPages: [], closedPages: [], pageRoles: [] },
+    recovery: { pageStillResponsive: null, retainedTabIds: [] },
+  };
+}
+
+/** Removes credentials, query and fragment before a URL becomes durable browser evidence. */
+export function safeBrowserUrl(value: string): string {
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "http:" && url.protocol !== "https:" && url.protocol !== "file:") return value === "about:blank" ? value : "";
+    url.username = "";
+    url.password = "";
+    url.search = "";
+    url.hash = "";
+    return url.href;
+  } catch {
+    return "";
+  }
+}
+
+/** Applies the same URL redaction to free-form browser and Playwright error messages. */
+export function safeBrowserText(value: string): string {
+  return value.replace(/https?:\/\/[^\s<>"'`]+/gi, (candidate) => safeBrowserUrl(candidate) || "[redacted URL]").slice(0, MAX_MESSAGE);
+}
+
+interface CallMark {
+  sequence: number;
+  url: string;
+}
+
+type EvidenceEvent =
+  | { sequence: number; kind: "issue"; issue: BrowserIssue }
+  | { sequence: number; kind: "open"; page: Page }
+  | { sequence: number; kind: "close"; page: Page; url: string };
+
+type EvidenceEventInput =
+  | { kind: "issue"; issue: BrowserIssue }
+  | { kind: "open"; page: Page }
+  | { kind: "close"; page: Page; url: string };
+
+type BrowserIssueInput = Omit<BrowserIssue, "severity" | "recoverable" | "timestamp" | "operation" | "origin" | "details"> & {
+  operation?: string;
+};
+
+const MAX_EVENTS = 4000;
+const MAX_MESSAGE = 500;
+const wrappedNavigations = new WeakSet<Page>();
+
+/** Persistent page listeners with per-call sequence marks. Events between calls remain available to
+ * the next receipt, while an immutable completed receipt is never rewritten. */
+export class BrowserReceiptCollector {
+  private sequence = 0;
+  private deliveredSequence = 0;
+  private events: EvidenceEvent[] = [];
+  private readonly roles = new Map<Page, BrowserPageRole>();
+  private readonly lastUrls = new Map<Page, string>();
+  private readonly crashed = new Set<Page>();
+  private readonly tracked = new WeakSet<Page>();
+
+  private readonly context: ReturnType<Page["context"]>;
+  private readonly defaultRole: BrowserPageRole;
+
+  constructor(context: ReturnType<Page["context"]>, defaultRole: BrowserPageRole) {
+    this.context = context;
+    this.defaultRole = defaultRole;
+    for (const page of context.pages()) this.track(page);
+    context.on("page", (page) => {
+      this.track(page);
+      this.push({ kind: "open", page });
+    });
+  }
+
+  begin(page: Page | undefined): CallMark {
+    return { sequence: this.deliveredSequence, url: page ? safeBrowserUrl(page.url()) : "" };
+  }
+
+  finish(mark: CallMark, selected: Page | undefined): BrowserEvidence {
+    const events = this.events.filter((event) => event.sequence > mark.sequence);
+    this.deliveredSequence = this.sequence;
+    const issues = dedupeIssues(events.flatMap((event) => event.kind === "issue" ? [event.issue] : []));
+    const openedPages = unique(events.flatMap((event) => event.kind === "open" ? [this.pageUrl(event.page)] : []));
+    const closedPages = unique(events.flatMap((event) => event.kind === "close" ? [event.url] : []));
+    const url = selected && !selected.isClosed() ? safeBrowserUrl(selected.url()) : "";
+    const pages = this.context.pages().filter((page) => !page.isClosed());
+    return {
+      issues,
+      outcome: {
+        url,
+        urlChanged: url !== mark.url,
+        openedPages,
+        closedPages,
+        pageRoles: pages.map((page) => ({ pageUrl: this.pageUrl(page), role: this.roles.get(page) ?? this.defaultRole })).filter((entry) => entry.pageUrl !== ""),
+      },
+      recovery: {
+        pageStillResponsive: pages.length ? pages.some((page) => !this.crashed.has(page)) : null,
+        retainedTabIds: [],
+      },
+    };
+  }
+
+  report(code: Extract<BrowserIssueCode, "AUTHENTICATION_REQUIRED" | "SITE_ACCESS_BLOCKED" | "BROWSER_ERROR_PAGE" | "TARGET_NOT_READY">, page: Page | undefined): void {
+    if (page && code === "AUTHENTICATION_REQUIRED") this.roles.set(page, "login-handoff");
+    this.issue({ code, operation: "content check", ...(page ? { pageUrl: this.pageUrl(page) } : {}) });
+  }
+
+  setRole(role: "scratch" | "result", page: Page): void {
+    this.roles.set(page, role);
+  }
+
+  private pageUrl(page: Page): string {
+    if (!page.isClosed()) {
+      const url = safeBrowserUrl(page.url());
+      if (url) this.lastUrls.set(page, url);
+    }
+    return this.lastUrls.get(page) ?? "";
+  }
+
+  private push(event: EvidenceEventInput): void {
+    this.events.push({ ...event, sequence: ++this.sequence } as EvidenceEvent);
+    if (this.events.length > MAX_EVENTS) this.events.splice(0, this.events.length - MAX_EVENTS);
+  }
+
+  private issue(input: BrowserIssueInput): void {
+    const warning = ["SITE_RATE_LIMITED", "AUTHENTICATION_REQUIRED", "SITE_ACCESS_BLOCKED", "BLOCKING_DIALOG", "BROWSER_ERROR_PAGE", "TARGET_NOT_READY"].includes(input.code)
+      || (input.code === "NAVIGATION_HTTP_ERROR" && input.status !== undefined && input.status < 500);
+    const recoverable = !["PAGE_SCRIPT_ERROR", "RENDERER_CRASH"].includes(input.code);
+    const operation = input.operation ?? (input.code.startsWith("NAVIGATION_") || input.code === "AUTHENTICATION_REQUIRED" || input.code === "SITE_ACCESS_BLOCKED"
+      ? "navigation"
+      : input.code === "PAGE_SCRIPT_ERROR" ? "page script"
+      : input.code === "BLOCKING_DIALOG" ? "dialog"
+      : input.code === "RENDERER_CRASH" ? "renderer"
+      : `${input.method ?? "GET"} ${input.resourceType ?? "request"}`);
+    const source = input.url ?? input.pageUrl;
+    let origin: string | undefined;
+    if (source) {
+      const parsed = URL.parse(source);
+      if (parsed && (parsed.protocol === "http:" || parsed.protocol === "https:")) origin = parsed.origin;
+    }
+    const { message, ...fields } = input;
+    this.push({ kind: "issue", issue: {
+      ...fields,
+      severity: warning ? "warning" : "error",
+      operation,
+      ...(origin ? { origin } : {}),
+      recoverable,
+      ...(message ? { details: safeBrowserText(message) } : {}),
+      timestamp: new Date().toISOString(),
+    } });
+  }
+
+  private track(page: Page): void {
+    if (this.tracked.has(page)) return;
+    this.tracked.add(page);
+    this.roles.set(page, this.defaultRole);
+    this.pageUrl(page);
+    page.on("framenavigated", (frame) => {
+      if (frame === page.mainFrame()) this.pageUrl(page);
+    });
+    page.on("close", () => this.push({ kind: "close", page, url: this.pageUrl(page) }));
+    page.on("crash", () => {
+      this.crashed.add(page);
+      this.issue({ code: "RENDERER_CRASH", pageUrl: this.pageUrl(page) });
+    });
+    page.on("pageerror", (error) => {
+      this.issue({ code: "PAGE_SCRIPT_ERROR", pageUrl: this.pageUrl(page), message: safeBrowserText(error.message) });
+    });
+    page.on("dialog", (dialog) => {
+      this.issue({ code: "BLOCKING_DIALOG", pageUrl: this.pageUrl(page), message: safeBrowserText(`${dialog.type()}: ${dialog.message()}`) });
+      void dialog.dismiss().catch(() => {});
+    });
+    page.on("requestfailed", (request) => {
+      const type = request.resourceType();
+      const method = request.method();
+      const navigation = this.isMainDocument(page, request);
+      const api = type === "fetch" || type === "xhr";
+      if (!navigation && !api) return;
+      this.issue({
+        code: navigation ? "NAVIGATION_FAILED" : "REQUEST_FAILED",
+        pageUrl: this.pageUrl(page),
+        url: safeBrowserUrl(request.url()),
+        method,
+        resourceType: type,
+        message: safeBrowserText(request.failure()?.errorText ?? "Request failed"),
+      });
+    });
+    page.on("response", (response) => {
+      const request = response.request();
+      const type = request.resourceType();
+      const navigation = this.isMainDocument(page, request);
+      const api = type === "fetch" || type === "xhr";
+      if (!navigation && !api) return;
+      const status = response.status();
+      if (status < 400) return;
+      const method = request.method();
+      const retryAfterMs = status === 429 || status === 503 ? retryAfter(response.headers()["retry-after"]) : undefined;
+      let code: BrowserIssueCode;
+      if (status === 429 || (status === 503 && retryAfterMs !== undefined)) code = "SITE_RATE_LIMITED";
+      else if (navigation && status === 401) code = "AUTHENTICATION_REQUIRED";
+      else if (navigation && status === 403) code = "SITE_ACCESS_BLOCKED";
+      else if (navigation) code = "NAVIGATION_HTTP_ERROR";
+      else code = "REQUEST_HTTP_ERROR";
+      this.issue({
+        code,
+        pageUrl: this.pageUrl(page),
+        url: safeBrowserUrl(response.url()),
+        method,
+        status,
+        resourceType: type,
+        ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+      });
+    });
+    this.wrapNavigationTimeout(page);
+  }
+
+  private isMainDocument(page: Page, request: Request): boolean {
+    try {
+      return request.resourceType() === "document" && request.isNavigationRequest() && request.frame() === page.mainFrame();
+    } catch {
+      return false;
+    }
+  }
+
+  private wrapNavigationTimeout(page: Page): void {
+    if (wrappedNavigations.has(page)) return;
+    wrappedNavigations.add(page);
+    this.wrapNavigation(page, "goto", page.goto.bind(page));
+    this.wrapNavigation(page, "reload", page.reload.bind(page));
+    this.wrapNavigation(page, "goBack", page.goBack.bind(page));
+    this.wrapNavigation(page, "goForward", page.goForward.bind(page));
+    this.wrapNavigation(page, "waitForNavigation", page.waitForNavigation.bind(page));
+    this.wrapNavigation(page, "waitForURL", page.waitForURL.bind(page));
+  }
+
+  private wrapNavigation<Args extends unknown[], Result>(
+    page: Page,
+    operation: "goto" | "reload" | "goBack" | "goForward" | "waitForNavigation" | "waitForURL",
+    original: (...args: Args) => Promise<Result>,
+  ): void {
+    Object.defineProperty(page, operation, {
+      configurable: true,
+      value: async (...args: Args): Promise<Result> => {
+        try {
+          return await original(...args);
+        } catch (error) {
+          if (error instanceof Error && error.name === "TimeoutError") {
+            const target = (operation === "goto" || operation === "waitForURL") && typeof args[0] === "string" ? args[0] : page.url();
+            this.issue({ code: "NAVIGATION_TIMEOUT", operation, pageUrl: this.pageUrl(page), url: safeBrowserUrl(target), method: "GET", resourceType: "document", message: safeBrowserText(error.message) });
+          }
+          throw error;
+        }
+      },
+    });
+  }
+}
+
+function retryAfter(value: string | undefined): number | undefined {
+  if (!value) return undefined;
+  const text = value.trim();
+  if (/^\d+$/.test(text)) return Math.min(Number(text) * 1000, 2_147_483_647);
+  const at = Date.parse(text);
+  if (!Number.isFinite(at)) return undefined;
+  return Math.max(0, Math.min(at - Date.now(), 2_147_483_647));
+}
+
+function dedupeIssues(issues: BrowserIssue[]): BrowserIssue[] {
+  const unique: BrowserIssue[] = [];
+  for (const issue of issues) {
+    if (!unique.some((other) => sameIssue(other, issue))) unique.push(issue);
+    if (unique.length === 100) break;
+  }
+  return unique;
+}
+
+function sameIssue(left: BrowserIssue, right: BrowserIssue): boolean {
+  return left.code === right.code
+    && left.pageUrl === right.pageUrl
+    && left.url === right.url
+    && left.method === right.method
+    && left.status === right.status
+    && left.resourceType === right.resourceType
+    && left.details === right.details;
+}
+
+function unique(values: string[]): string[] {
+  return [...new Set(values.filter(Boolean))].slice(0, 100);
+}

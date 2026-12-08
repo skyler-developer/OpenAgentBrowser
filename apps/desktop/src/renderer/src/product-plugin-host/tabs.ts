@@ -1,8 +1,8 @@
 import type { ProductTab, ProductTabs } from "@oab/plugin-sdk";
 import type { TabSummary } from "../../../shared/ipc";
 
-function toProductTab({ id, url, title, active, pinned, loading, favicon, audible, muted }: TabSummary): ProductTab {
-  return { id, url, title, active, pinned, loading, favicon, audible, muted };
+function toProductTab({ id, url, title, active, pinned, loading, favicon, audible, muted, taskRole }: TabSummary): ProductTab {
+  return { id, url, title, active, pinned, loading, favicon, audible, muted, ...(taskRole ? { taskRole } : {}) };
 }
 
 /** Adapt the shell bridge without passing it to the plugin. App owns the window snapshot. */

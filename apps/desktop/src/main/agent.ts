@@ -3,12 +3,13 @@
 // when the agent does not yield. Several conversations may run at once (ADR 0013): every event
 // carries the prompt it belongs to, and this class maps prompts to task records.
 
-import { MessageChannelMain, utilityProcess, type MessagePortMain, type UtilityProcess } from "electron";
+import { MessageChannelMain, utilityProcess, type MessagePortMain, type UtilityProcess, type WebContents } from "electron";
 import { createRequire } from "node:module";
-import type { AgentEvent, AgentFork, AgentMode, AgentSettings, AgentToHost, DiscoverModelsRequest, DiscoverModelsResult, ModelCatalogProvider, ModelProviderSettings } from "@oab/agent-core";
-import type { AgentState, ProjectRef, PromptImage, PromptReference } from "../shared/ipc";
+import type { AgentEvent, AgentFork, AgentMode, AgentSettings, AgentToHost, DiscoverModelsRequest, DiscoverModelsResult, ModelCatalogProvider, ModelProviderSettings, TaskCompletion } from "@oab/agent-core";
+import type { AgentState, ProjectRef, PromptImage, PromptReference, TaskOutcome } from "../shared/ipc";
 import type { TabManager } from "./tabs";
 import type { TaskStore } from "./task-store";
+import { blockedTaskHost, TaskBrowser, type SourceTab } from "./task-browser";
 
 const require = createRequire(import.meta.url);
 const WORKER_PATH = require.resolve("@oab/agent-core/worker");
@@ -30,9 +31,24 @@ export interface AgentProcessOptions {
   settings(): Promise<AgentSettings>;
   tabs: TabManager;
   tasks: TaskStore;
+  ownTaskPage(contents: WebContents, onBlocked: (host: string) => void): () => void;
+  blockedSites(): readonly string[];
   onEvent(taskId: string | null, event: AgentEvent): void;
   onState(state: AgentState): void;
   onMode(mode: AgentMode): void;
+}
+
+interface PromptOptions {
+  conversation?: string;
+  continued?: boolean;
+  project?: ProjectRef | null;
+  images?: PromptImage[];
+  markup?: string;
+  references?: PromptReference[];
+  htmlContent?: string;
+  modelOverride?: { provider: ModelProviderSettings; apiKey: string };
+  mode?: AgentMode;
+  source?: SourceTab | null;
 }
 
 export class AgentProcess {
@@ -47,10 +63,12 @@ export class AgentProcess {
   /** In-flight prompt id -> the conversation file it runs in (known from the prompt options). */
   private readonly conversationsByPrompt = new Map<number, string | undefined>();
   private readonly cancelTimers = new Map<number, NodeJS.Timeout>();
+  private readonly taskBrowsers = new Map<number, TaskBrowser>();
+  private readonly taskProgress = new Map<number, { handoff: boolean; review: boolean; warnings: boolean }>();
   /** Queued follow-up prompts per session file (F5): sent while that file's task was running, they
    * fire when it ends. A queue is dropped when its task is cancelled, its session file is released
    * or the app resets. */
-  private readonly queued = new Map<string, Array<{ text: string; options: { continued?: boolean; project?: ProjectRef | null; images?: PromptImage[]; markup?: string; references?: PromptReference[]; htmlContent?: string; modelOverride?: { provider: ModelProviderSettings; apiKey: string }; mode?: AgentMode } }>>();
+  private readonly queued = new Map<string, Array<{ text: string; options: Omit<PromptOptions, "conversation"> }>>();
   /** In-flight start, so two quick prompts share one process launch. */
   private starting: Promise<void> | null = null;
   /** Pending modelCatalog/fork requests by requestId; resolved by the matching worker response,
@@ -88,6 +106,16 @@ export class AgentProcess {
     return this.starting;
   }
 
+  captureSourceTab(): SourceTab | null {
+    const id = this.options.tabs.activeTabId();
+    const tab = id ? this.options.tabs.tab(id) : undefined;
+    const contents = tab?.view.webContents;
+    if (!tab || !contents || contents.isDestroyed()) return null;
+    const url = contents.getURL();
+    if (!/^https?:\/\//i.test(url)) return null;
+    return { tabId: tab.id, title: contents.getTitle(), url, navigationVersion: tab.navigationVersion };
+  }
+
   /** Runs one prompt and resolves to its task record id, which the renderer routes events by.
    * `images` (already validated by the IPC handler) are stored with the task and sent to the agent.
    * `modelOverride` (regenerate with another model) replaces the configured provider for the task
@@ -95,14 +123,14 @@ export class AgentProcess {
    * `mode` is the conversation's sticky mode (F5); omitting it falls back to the global switch.
    * A prompt for a session file whose task is still running resolves to "queued" instead: the
    * prompt fires when that task ends, and a "queued" event then carries its new task id. */
-  async prompt(text: string, options: { conversation?: string; continued?: boolean; project?: ProjectRef | null; images?: PromptImage[]; markup?: string; references?: PromptReference[]; htmlContent?: string; modelOverride?: { provider: ModelProviderSettings; apiKey: string }; mode?: AgentMode } = {}): Promise<string> {
-    const { project = null, images, markup, references, htmlContent, modelOverride, mode: promptMode, ...resume } = options;
+  async prompt(text: string, options: PromptOptions = {}): Promise<string> {
+    const { project = null, images, markup, references, htmlContent, modelOverride, mode: promptMode, source = this.captureSourceTab(), ...resume } = options;
     await this.start();
     if (!this.port) throw new Error("agent process unavailable");
     // A running task on the same session file keeps its turn: the follow-up queues behind it.
     if (resume.conversation && this.busyFor(resume.conversation)) {
       const queue = this.queued.get(resume.conversation) ?? [];
-      queue.push({ text, options: { continued: resume.continued, project, images, markup, references, htmlContent, modelOverride, mode: promptMode } });
+      queue.push({ text, options: { continued: resume.continued, project, images, markup, references, htmlContent, modelOverride, mode: promptMode, source } });
       this.queued.set(resume.conversation, queue);
       return "queued";
     }
@@ -134,8 +162,21 @@ export class AgentProcess {
     this.tasksByPrompt.set(promptId, task.id);
     this.promptsByTask.set(task.id, promptId);
     this.conversationsByPrompt.set(promptId, resume.conversation);
+    const mode = promptMode ?? this.mode;
+    if (mode === "local") {
+      this.taskProgress.set(promptId, { handoff: false, review: false, warnings: false });
+      this.taskBrowsers.set(promptId, new TaskBrowser(this.options.tabs, source, () => this.options.blockedSites(), (contents) => this.options.ownTaskPage(contents, (host) => {
+        if (!this.taskBrowsers.has(promptId)) return;
+        const event: AgentEvent = { kind: "blocked", host, callId: "" };
+        this.options.onEvent(task.id, event);
+        this.options.tasks.append(task.id, event);
+      }), (targets) => {
+        if (this.taskBrowsers.has(promptId)) this.port?.postMessage({ type: "task.browser.targets", id: promptId, targets });
+      }));
+    }
+    const readableSource = source && !blockedTaskHost(source.url, this.options.blockedSites()) ? source : null;
     this.setState("running");
-    this.port.postMessage({ type: "prompt", id: promptId, text, mode: promptMode ?? this.mode, ...resume, ...(project ? { projectPath: project.path } : {}), ...(images?.length ? { images } : {}), ...(references?.length ? { references } : {}), ...(htmlContent ? { htmlContent } : {}), ...(modelOverride ? { provider: modelOverride.provider, apiKey: modelOverride.apiKey } : {}) });
+    this.port.postMessage({ type: "prompt", id: promptId, text, mode, ...(mode === "local" ? { taskDir: this.options.tasks.receiptDirectory(task.id), ...(readableSource ? { sourcePage: { type: "webpage", tabId: readableSource.tabId, title: readableSource.title, url: readableSource.url } } : {}) } : {}), ...resume, ...(project ? { projectPath: project.path } : {}), ...(images?.length ? { images } : {}), ...(references?.length ? { references } : {}), ...(htmlContent ? { htmlContent } : {}), ...(modelOverride ? { provider: modelOverride.provider, apiKey: modelOverride.apiKey } : {}) });
     return task.id;
   }
 
@@ -284,6 +325,25 @@ export class AgentProcess {
   private handleMessage(message: unknown): void {
     const msg = message as AgentToHost;
     if (msg.type === "tabs.request") this.pushTabs();
+    else if (msg.type === "task.browser.command") {
+      const port = this.port;
+      const send = (message: object) => { if (this.port === port) port?.postMessage({ type: "task.browser.response", id: msg.id, connection: msg.connection, message }); };
+      const browser = this.taskBrowsers.get(msg.id);
+      if (browser) void browser.receive(msg.connection, msg.scope, msg.message, send);
+      else {
+        const command = msg.message as { id?: number; sessionId?: string } | null;
+        if (command && Number.isSafeInteger(command.id)) send({ id: command.id, sessionId: command.sessionId, error: { message: "No active local browser task" } });
+      }
+    } else if (msg.type === "task.browser.readSource") {
+      const port = this.port;
+      const browser = this.taskBrowsers.get(msg.id);
+      const reply = (text: string) => {
+        if (port === this.port) port?.postMessage({ type: "task.browser.sourceResult", requestId: msg.requestId, text });
+      };
+      if (browser) void browser.readSource().then(reply, (error: Error) => reply(error.message));
+      else reply("No active local browser task.");
+    } else if (msg.type === "task.browser.close") this.taskBrowsers.get(msg.id)?.closeConnection(msg.connection);
+    else if (msg.type === "task.browser.finish") this.releaseTaskBrowser(msg.id);
     else if (msg.type === "fork.result" || msg.type === "fork.failure" || msg.type === "modelCatalog.result" || msg.type === "modelCatalog.failure" || msg.type === "modelCatalog.discoverResult") {
       const pending = this.pendingRequests.get(msg.requestId);
       if (pending) {
@@ -293,7 +353,13 @@ export class AgentProcess {
     } else if (msg.type === "event") {
       const promptId = msg.id;
       const taskId = promptId === null ? null : this.tasksByPrompt.get(promptId) ?? null;
-      const event = msg.event;
+      let event = msg.event;
+      if (promptId !== null && event.kind === "browser-receipt") this.recordReceipt(promptId, event);
+      if (promptId !== null && event.kind === "handoff") {
+        this.progress(promptId).handoff = true;
+        event = { ...event, tabIds: this.taskBrowsers.get(promptId)?.retainedTabIds() ?? [] };
+      }
+      if (promptId !== null && event.kind === "done") event = { ...event, completion: this.completion(promptId) };
       this.options.onEvent(taskId, event);
       // Streamed text is transient: the final `message` event is what the history replays.
       if (taskId && event.kind !== "text_delta") this.options.tasks.append(taskId, event);
@@ -304,8 +370,42 @@ export class AgentProcess {
         if (promptId !== null) this.conversationsByPrompt.set(promptId, event.sessionFile);
       }
       if (event.kind === "done" || event.kind === "cancelled" || event.kind === "error") {
-        if (promptId !== null) this.finishPrompt(promptId, event.kind === "done" ? "done" : event.kind === "cancelled" ? "cancelled" : "failed", "sessionFile" in event && event.sessionFile ? { sessionFile: event.sessionFile } : {});
+        if (promptId !== null) this.finishPrompt(promptId, event.kind === "done" ? event.completion ?? "done" : event.kind === "cancelled" ? "cancelled" : "failed", "sessionFile" in event && event.sessionFile ? { sessionFile: event.sessionFile } : {});
       }
+    }
+  }
+
+  private releaseTaskBrowser(id: number): void {
+    this.taskBrowsers.get(id)?.finish();
+    this.taskBrowsers.delete(id);
+  }
+
+  private progress(id: number) {
+    let progress = this.taskProgress.get(id);
+    if (!progress) {
+      progress = { handoff: false, review: false, warnings: false };
+      this.taskProgress.set(id, progress);
+    }
+    return progress;
+  }
+
+  private completion(id: number): TaskCompletion {
+    const progress = this.progress(id);
+    if (progress.handoff) return "needs-handoff";
+    if (progress.review) return "needs-review";
+    if (progress.warnings) return "done-warnings";
+    return "done";
+  }
+
+  private recordReceipt(id: number, event: Extract<AgentEvent, { kind: "browser-receipt" }>): void {
+    this.taskBrowsers.get(id)?.applyReceipt(event);
+    const progress = this.progress(id);
+    if (event.status === "uncertain") progress.review = true;
+    if (event.status === "error") progress.warnings = true;
+    for (const issue of event.issues) {
+      if (issue.code === "AUTHENTICATION_REQUIRED" || issue.code === "SITE_ACCESS_BLOCKED") progress.handoff = true;
+      else if (issue.code === "TARGET_NOT_READY") progress.review = true;
+      else progress.warnings = true;
     }
   }
 
@@ -318,7 +418,8 @@ export class AgentProcess {
    * follow-ups for the prompt's conversation fire here: their task was running, it just ended. A
    * cancelled task takes its queued follow-ups with it — they were sent "after it finishes", and
    * it finished by being stopped, so the panels take their bubbles back (F5). */
-  private finishPrompt(promptId: number, outcome: "done" | "cancelled" | "failed", sessionFile: { sessionFile?: string } = {}): void {
+  private finishPrompt(promptId: number, outcome: TaskOutcome, sessionFile: { sessionFile?: string } = {}): void {
+    this.releaseTaskBrowser(promptId);
     const timer = this.cancelTimers.get(promptId);
     if (timer) clearTimeout(timer);
     this.cancelTimers.delete(promptId);
@@ -328,6 +429,7 @@ export class AgentProcess {
     if (taskId) this.promptsByTask.delete(taskId);
     const conversation = this.conversationsByPrompt.get(promptId) ?? sessionFile.sessionFile;
     this.conversationsByPrompt.delete(promptId);
+    this.taskProgress.delete(promptId);
     if (conversation && outcome === "cancelled") {
       const queue = this.queued.get(conversation);
       this.queued.delete(conversation);
@@ -360,6 +462,8 @@ export class AgentProcess {
     this.child = null;
     this.port = null;
     this.catalogCache = null;
+    for (const browser of this.taskBrowsers.values()) browser.finish();
+    this.taskBrowsers.clear();
     for (const pending of this.pendingRequests.values()) {
       if (pending.kind === "catalog") pending.settle({ type: "modelCatalog.failure", requestId: 0, message: "agent process stopped" });
       else if (pending.kind === "fork") pending.settle({ type: "fork.failure", requestId: 0, message: "agent process stopped" });
@@ -375,6 +479,7 @@ export class AgentProcess {
     this.promptsByTask.clear();
     this.cancelTimers.clear();
     this.conversationsByPrompt.clear();
+    this.taskProgress.clear();
     this.queued.clear();
     this.setState("stopped");
   }

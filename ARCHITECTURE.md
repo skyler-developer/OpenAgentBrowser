@@ -23,6 +23,7 @@ apps/desktop/            Electron shell
     zoom-store.ts        per-site zoom memory persisted to userData
     error-page.ts        failed-navigation copy and metadata for the shell-rendered error surface
     agent.ts             AgentProcess: forks the agent utility process and relays MessagePort events
+    task-browser.ts      local-mode target ownership and page-scoped CDP over the agent MessagePort
     settings.ts          settings.json / secrets.json (safeStorage) and the dev .env loader
     task-store.ts        task records (task.json + task.jsonl, newest 500; pasted images stored beside them)
     prompt-images.ts     validation of the images a prompt IPC carries, and their task-directory file names
@@ -49,7 +50,10 @@ packages/agent-core/     Agent core on the pi SDK. No Electron, no Playwright.
   src/index.ts           createBrowserAgentSession: pi session with coding-agent defaults off
   src/browser-tools.ts   Browser tools as a pi extension, mirroring Playwright's page API (BROWSER_TOOL_NAMES)
   src/permission-gate.ts Minimal URL-allowlist policy on the tool_call event (unused; kept as a verified example)
-  src/terminal-gate.ts  The terminal-action gate (ADR 0006): login, password, payment, captcha, destructive commands
+  src/terminal-gate.ts  The local bash destructive-command gate (ADR 0006 / 0018)
+  src/browser-repl*.ts   per-task Playwright REPL thread, queued/running waits, deadline/Stop and persistent receipts
+  src/browser-evidence.ts runtime navigation/network/page issues, outcome, recovery and page roles
+  src/browser-js-tool.ts  the local browser_js tool, including query_receipt and structured receipt events
   src/deliverables.ts    create_docx / create_xlsx tools, written under the deliverables directory only
   src/prompt.ts          Personas per mode: CHAT_PROMPT (read and browse), LOCAL_PROMPT (act)
   src/protocol.ts        MessagePort message shapes between shell and agent (types only)
@@ -210,6 +214,7 @@ Run from the repository root with Node 24 (`.nvmrc`) and the pnpm version pinned
 | `pnpm verify:pi` | Phase 1 check: pi embedded with defaults off, against a real model (needs `DEEPSEEK_API_KEY` in `.env`) |
 | `pnpm verify:plugins` | Production Electron checks for Chrome-style bundled tab groups, native menu validation, default-view fallback and sandboxed command plugins |
 | `pnpm verify:cdp` | Phase 2 check: Playwright over CDP from a utility process (opens a window briefly) |
+| `pnpm verify:task-browser` | Real shell, utility, pi and scoped REPL with loopback fixtures: HTTP/API/navigation issues, auth handoff, content review, async receipts, deadline/Stop recovery, roles, idempotency and chat parity |
 | `pnpm verify:agent` | Phase 4 check: a real model driving tabs from a utility process — observe-act, a codemode script filling 20 rows, and the permission gate (needs `DEEPSEEK_API_KEY` in `.env`) |
 | `pnpm verify:bench [--repeat N] [--only a,b] [--json file]` | Capability benchmark against the running shell (`pnpm dev` first): 3 M0 tasks, 9 complex-page tasks (nested iframes, virtualised list, canvas terminal), a 400-row table export, cross-origin iframes (read + the terminal-action gate) and the Stop fallback. Reads the shell's debug port from its user-data directory |
 | `pnpm --filter @oab/desktop verify:images` | After `pnpm build`: pasted images in the composer through the real agent process to a local fake model — inline chips (text form, `Remove`, hover preview, keyboard removal, typing after a paste), image-only send, the wire request, the user bubble, history replay, the text-only-model guard and the 280/360/560px sidebars (opens a window briefly; `shell-ui.cjs` stubs the catalog and never starts the agent, so real-agent checks go here) |
@@ -217,7 +222,7 @@ Run from the repository root with Node 24 (`.nvmrc`) and the pnpm version pinned
 
 ## Browser tools
 
-Registered by `packages/agent-core/src/browser-tools.ts`; names follow Playwright's `page` API so the model's existing knowledge transfers:
+In chat, the read-and-browse subset is registered by `packages/agent-core/src/browser-tools.ts`. This table also records the legacy mirror commands used by older verification fixtures:
 
 | Tool | Playwright equivalent |
 |---|---|
@@ -241,23 +246,23 @@ Registered by `packages/agent-core/src/browser-tools.ts`; names follow Playwrigh
 | `page_screenshot` | `page.screenshot()` |
 | `page_evaluate` | `page.evaluate(expression)` (escape hatch) |
 
-Every tool takes an optional `tab` id (defaults to the active tab). Selector-based tools also take `frame`: an array of iframe selectors, outermost first, which maps to Playwright's `page.frameLocator().frameLocator()`. Tool calls made from inside a codemode script are reported as ordinary tool executions, so the agent panel can show them.
+Chat tools take an optional `tab` id and selector-based tools can take a nested `frame` chain. Local mode instead exposes only `browser_js` for browsing. Its task thread holds real Playwright objects connected through a host-scoped CDP transport over the existing MessagePort. Task scope starts with no pages; `context.newPage()` creates background tabs, up to 16 per task, in the window's existing partition. Source scope is borrowed only for an explicit original-tab task and can never close the user's tab. Finishing/Stop drops the connection and releases tabs without closing them; scratch/result/login-handoff/user-original roles survive as display metadata.
 
-Complex pages: virtualised lists render only rows near the viewport, so the agent scrolls with `page_scroll` and reads with `page_read(selector)`; canvas widgets (terminals, editors) are focused with `page_click` (`force` when a canvas covers the container), driven with `page_keyboard_type` / `page_key_press`, and their output is read from `page_screenshot`.
+Every receipt carries navigation/network/page `issues`, page `outcome` and `recovery`. A caught script error does not erase runtime evidence; `ok` describes only the JavaScript return. `wait_ms` limits receipt waiting while `deadline_ms` limits execution. `queued/running` are nonterminal states and `query_receipt` waits on the original request without replaying it. Journals live in task history; an unfinished record after a process restart becomes `uncertain + transport_closed`, never an automatic retry. `browser-receipt` events drive panel states, warning/handoff/review outcomes and history replay independently of truncated tool output.
 
 ## Permission modes (ADR 0005 / 0006)
 
 | Mode | Tools | System prompt |
 |---|---|---|
 | `chat` (default) | `CHAT_TOOL_NAMES`: read, navigate, `page_click_link`, screenshot, pi's built-in `read` (for the network logs, ADR 0008) | `CHAT_PROMPT` |
-| `local` | every browser tool + pi's built-in `bash` / `read` / `write` / `edit` + `codemode` | `LOCAL_PROMPT` |
+| `local` | `browser_js` + pi's built-in `bash` / `read` / `write` / `edit`, deliverables and `codemode` | `LOCAL_PROMPT` |
 
 - The mode is fixed when a prompt is sent (`AgentPrompt.mode`); the switch is disabled while a task runs.
 - Each mode has its own pi session (the prompt and tool set are fixed at session creation), so the modes keep separate memory.
 - The local session's `cwd` is its selected project directory, or the deliverables directory (`~/Downloads/OpenAgentBrowser`) when no project is associated. Project paths are canonicalized by main and fixed per session file (ADR 0016).
 - The chat session likewise uses its selected project as read-only cwd; without one it uses the internal `agentDir/chat-cwd`.
-- `createTerminalActionGate` is registered only in the local session. It withholds login submissions, password fields, payment / order buttons, captcha pages and a fixed list of destructive shell commands, emits a `handoff` event, and the model tells the user what to do. Matching is by command text, URL fragments and DOM facts of the target element; no model judgement is involved. In a login form only the password field and the submit control are withheld.
-- `createSiteBlocklist` is registered in both sessions: any tool call whose `url` argument points at a host in the user's "AI 不可访问的网站" list (suffix match, subdomains included) is refused and reported as a `blocked` event.
+- In local mode, the destructive `bash` gate is unchanged. Login, CAPTCHA, password, payment and order submission handoff is a model contract, not a hard browser check (ADR 0018).
+- Chat's tool-level blocklist is unchanged. Local browser requests are checked by main via `session.webRequest` per owned `WebContents` on each request, including HTTP redirects. The task transport cannot attach to ordinary tabs or create unrestricted contexts. Task popups and browser-wide CDP are not supported; page requests use the renderer, existing Service Workers are bypassed and new workers are restricted in HTTP documents. This is a boundary for the provided browser tool, not a sandbox for the separate local shell or a system network policy.
 
 ## Deliverables
 

@@ -1,11 +1,11 @@
-import type { AgentEvent, AgentMode, ConversationDetail } from "../../shared/ipc";
+import type { AgentEvent, AgentMode, ConversationDetail, TaskOutcome } from "../../shared/ipc";
 
 // Pure entry model for the Agent panel: one entry per user message, mode line, tool call, agent
 // reply or result, built from agent events. Shared by the panel and the conversation store, so
 // background conversations record the same rows the live panel would show (ADR 0013).
 export interface Entry {
   key: number;
-  kind: "user" | "agent" | "tool" | "handoff" | "mode" | "file" | "result" | "blocked";
+  kind: "user" | "agent" | "tool" | "handoff" | "mode" | "file" | "result" | "blocked" | "browser";
   text: string;
   /** User rows: data URLs of the images pasted with the prompt, in attachment order. */
   images?: string[];
@@ -30,15 +30,99 @@ export interface Entry {
   streaming?: boolean;
   /** Agent rows: model that produced this reply, retained when a later turn switches models. */
   model?: TaskModelInfo;
+  /** Result rows: the turn ended with warnings or something awaiting the user (hand-off, review). */
+  warn?: boolean;
+  /** Browser rows: the request id this row tracks; browser-receipt events update the row in place. */
+  requestId?: string;
+  /** Browser rows: the receipt's status; queued/running keep the row's live dot spinning. */
+  receiptStatus?: BrowserReceiptStatus;
+  /** Browser rows: the receipt's issues, for the compact one-line summary under the row. */
+  issues?: BrowserIssue[];
+  /** Browser rows: the receipt's outcome phrase, when the event carries one. */
+  receiptOutcome?: string;
+  /** Browser rows: the receipt's recovery hint, when the event carries one. */
+  recovery?: string;
 }
 
 export const MODE_LABEL: Record<AgentMode, string> = { chat: "对话", local: "本机" };
 
-export const OUTCOME_LABEL = { done: "完成", cancelled: "已停止", failed: "失败" } as const;
+export const OUTCOME_LABEL: Record<TaskOutcome, string> = {
+  done: "完成",
+  "done-warnings": "完成但有警告",
+  "needs-handoff": "需要接管",
+  "needs-review": "结果待核对",
+  cancelled: "已停止",
+  failed: "失败",
+};
 
 /** Text of a prompt that carried images but no typed text. It is what the model and the task record
  * see (a task needs a non-empty text for its title); the user bubble renders it as images only. */
 export const IMAGE_ONLY_TEXT = "（只发送了图片）";
+
+/** The browser-receipt agent event, as a type alias so the renderer speaks the contract's shape. */
+export type BrowserReceiptEvent = Extract<AgentEvent, { kind: "browser-receipt" }>;
+export type BrowserReceiptStatus = BrowserReceiptEvent["status"];
+export type BrowserIssue = NonNullable<BrowserReceiptEvent["issues"]>[number];
+
+/** Chinese status labels for the browser rows and the panel's running status line. */
+export const RECEIPT_STATUS_LABEL: Record<BrowserReceiptStatus, string> = {
+  queued: "等待执行",
+  running: "运行中",
+  ok: "完成",
+  error: "失败",
+  uncertain: "结果待核对",
+};
+
+/** Status line for the current prompt only; an older request cannot hide an active one. */
+export function browserPhaseLabel(statuses: Iterable<BrowserReceiptStatus>): string | null {
+  const current = new Set(statuses);
+  if (current.has("running")) return "浏览器任务运行中";
+  if (current.has("queued")) return "浏览器任务等待执行";
+  if (current.has("uncertain")) return "浏览器任务结果待核对，请核对后再继续";
+  return null;
+}
+
+const SEVERITY_LABEL: Record<string, string> = { error: "错误", warning: "警告", info: "提示" };
+
+/** One compact line per browser issue: severity, code, where it happened, recoverability. */
+export function browserIssueLine(issue: BrowserIssue): string {
+  const parts = [SEVERITY_LABEL[issue.severity] ?? issue.severity, issue.code];
+  if (issue.operation) parts.push(issue.operation);
+  if (issue.origin) parts.push(issue.origin);
+  parts.push(issue.recoverable ? "可恢复" : "不可恢复");
+  return parts.join(" · ");
+}
+
+/** Full issue context for the row's tooltip, kept out of the row itself: details, page, time. */
+export function browserIssueDetail(issue: BrowserIssue): string {
+  const lines = [browserIssueLine(issue)];
+  if (issue.details) lines.push(issue.details);
+  if (issue.pageUrl) lines.push(issue.pageUrl);
+  lines.push(new Date(issue.timestamp).toLocaleString());
+  return lines.join("\n");
+}
+
+function browserOutcomeLine(outcome: BrowserReceiptEvent["outcome"]): string {
+  const parts: string[] = [];
+  if (outcome.url) parts.push(outcome.urlChanged ? `已转到 ${outcome.url}` : outcome.url);
+  if (outcome.openedPages.length) parts.push(`打开 ${outcome.openedPages.length} 个标签`);
+  if (outcome.closedPages.length) parts.push(`关闭 ${outcome.closedPages.length} 个标签`);
+  return parts.join(" · ");
+}
+
+function browserRecoveryLine(recovery: BrowserReceiptEvent["recovery"]): string {
+  const source = recovery.cancellation ? {
+    stop: "用户停止",
+    deadline: "执行超时",
+    worker_exit: "执行进程退出",
+    transport_closed: "连接中断",
+    finish: "浏览器任务结束",
+  }[recovery.cancellation.source] : null;
+  const parts = [source ? `${source}（${recovery.cancellation?.phase === "queued" ? "排队中" : "执行中"}）` : ""];
+  if (recovery.retainedTabIds.length) parts.push(`保留 ${recovery.retainedTabIds.length} 个标签`);
+  if (recovery.pageStillResponsive === false) parts.push("页面已失去响应");
+  return parts.filter(Boolean).join(" · ");
+}
 
 /** Friendly one-line summaries for the tool-step blocks (A3). */
 export const TOOL_LABEL: Record<string, string> = {
@@ -86,7 +170,7 @@ export interface TaskModelInfo {
 
 /** One summary line per task: outcome, elapsed time (when known), tool calls, files produced.
  * `startedAt` stays 0 for prompts sent outside the panel (e.g. straight through the agent API). */
-export function outcomeLine(outcome: keyof typeof OUTCOME_LABEL, task: TaskCounters): string {
+export function outcomeLine(outcome: TaskOutcome, task: TaskCounters): string {
   const parts: string[] = [];
   if (task.startedAt > 0) parts.push(`${((Date.now() - task.startedAt) / 1000).toFixed(1)}s`);
   parts.push(`${task.tools} 次工具调用`);
@@ -97,8 +181,10 @@ export function outcomeLine(outcome: keyof typeof OUTCOME_LABEL, task: TaskCount
 /** Turns an agent event into panel entries and updates the task counters. */
 export function entriesFor(event: AgentEvent, key: { current: number }, task: TaskCounters): Entry[] {
   switch (event.kind) {
-    case "handoff":
-      return [{ key: ++key.current, kind: "handoff", text: `${event.reason} 请你亲手完成这一步，然后告诉 Agent 继续。` }];
+    case "handoff": {
+      const tabs = event.tabIds?.length ? `（涉及 ${event.tabIds.length} 个标签页）` : "";
+      return [{ key: ++key.current, kind: "handoff", text: `${event.reason} 请你亲手完成这一步，然后告诉 Agent 继续。${tabs}` }];
+    }
     case "blocked":
       return [{ key: ++key.current, kind: "blocked", text: `${event.host} 在「AI 不可访问的网站」名单里，已拒绝。` }];
     case "file":
@@ -130,8 +216,30 @@ export function entriesFor(event: AgentEvent, key: { current: number }, task: Ta
         { key: ++key.current, kind: "agent", text: event.message, error: true },
         { key: ++key.current, kind: "result", text: outcomeLine("failed", task), error: true },
       ];
-    case "done":
-      return [{ key: ++key.current, kind: "result", text: outcomeLine("done", task) }];
+    case "browser-receipt": {
+      const issues = event.issues ?? [];
+      return [{
+        key: ++key.current,
+        kind: "browser",
+        text: RECEIPT_STATUS_LABEL[event.status],
+        requestId: event.requestId,
+        receiptStatus: event.status,
+        running: event.status === "queued" || event.status === "running",
+        error: event.status === "error",
+        ...(issues.length ? { issues } : {}),
+        ...(browserOutcomeLine(event.outcome) ? { receiptOutcome: browserOutcomeLine(event.outcome) } : {}),
+        ...(browserRecoveryLine(event.recovery) ? { recovery: browserRecoveryLine(event.recovery) } : {}),
+      }];
+    }
+    case "done": {
+      const outcome = event.completion ?? "done";
+      return [{
+        key: ++key.current,
+        kind: "result",
+        text: outcomeLine(outcome, task),
+        warn: outcome === "done-warnings" || outcome === "needs-handoff" || outcome === "needs-review",
+      }];
+    }
     case "cancelled":
       return [{ key: ++key.current, kind: "result", text: outcomeLine("cancelled", task) }];
     case "text_delta":
@@ -144,12 +252,33 @@ export function entriesFor(event: AgentEvent, key: { current: number }, task: Ta
   }
 }
 
+/** Folds a browser-receipt event into an entry list: the row of the same request id updates in
+ * place (queued → running → a terminal status), the first event for a request id starts its row.
+ * The live store and the history replay both go through here, so a row is one line per request. */
+export function applyBrowserReceipt(entries: readonly Entry[], event: BrowserReceiptEvent, key: { current: number }): Entry[] {
+  const index = entries.findIndex((entry) => entry.kind === "browser" && entry.requestId === event.requestId);
+  const fresh = entriesFor(event, key, { startedAt: 0, tools: 0, files: 0 })[0]!;
+  if (index === -1) return [...entries, fresh];
+  const previous = entries[index]!;
+  const updated: Entry = {
+    ...previous,
+    text: fresh.text,
+    running: fresh.running,
+    error: fresh.error,
+    receiptStatus: fresh.receiptStatus,
+    issues: fresh.issues ?? [],
+    receiptOutcome: fresh.receiptOutcome,
+    recovery: fresh.recovery,
+  };
+  return entries.map((entry, position) => position === index ? updated : entry);
+}
+
 /** Replay retained turns in order. Each turn already shows its outcome, so omit closing result rows.
  * The last turn with recorded model metadata supplies the conversation's model. */
 export function replayEntries(conversation: ConversationDetail) {
   const key = { current: 0 };
   const usage = { input: 0, output: 0 };
-  const entries: Entry[] = [];
+  let entries: Entry[] = [];
   let model: TaskModelInfo | null = null;
   for (const turn of conversation.turns) {
     const counters: TaskCounters = { startedAt: 0, tools: 0, files: 0 };
@@ -168,6 +297,11 @@ export function replayEntries(conversation: ConversationDetail) {
         continue;
       }
       if (event.kind === "session" || event.kind === "model" || event.kind === "done" || event.kind === "cancelled") continue;
+      if (event.kind === "browser-receipt") {
+        // Receipts of one request id fold into one row, exactly as the live store does.
+        entries = applyBrowserReceipt(entries, event, key);
+        continue;
+      }
       if (event.kind === "tool") {
         if (event.phase === "start") {
           inputs.set(event.callId, event.input);

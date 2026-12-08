@@ -2,6 +2,7 @@
 // Shapes only; the shell imports this file as types, never as code.
 
 import type { TabInfo } from "@oab/browser-adapter";
+import type { BrowserEvidence, BrowserTargetSnapshot } from "./browser-evidence.js";
 
 /** chat: read-only (read pages, follow links, answer). local: everything, except terminal actions (ADR 0005/0006). */
 export type AgentMode = "chat" | "local";
@@ -144,9 +145,16 @@ export type AgentReference =
   /** Text selected on a page. The page's own text is sent under the same reference. */
   | { type: "selection"; tabId: string; title: string; url: string; text: string };
 
+export type TaskBrowserScope = "task" | "source";
+export type TaskCompletion = "done" | "done-warnings" | "needs-handoff" | "needs-review";
+
 export interface AgentPrompt {
   type: "prompt";
   id: number;
+  /** Host-owned task directory; local runs persist receipts beside the task record. */
+  taskDir?: string;
+  /** User's original page at send time. Not a task browser target. */
+  sourcePage?: Extract<AgentReference, { type: "webpage" }>;
   text: string;
   /** Images attached to this prompt, in display order. */
   images?: AgentImage[];
@@ -226,15 +234,19 @@ export type HostToAgent =
   | AgentCancel
   | AgentFork
   | AgentCatalogList
-  | AgentCatalogDiscover;
+  | AgentCatalogDiscover
+  | { type: "task.browser.response"; id: number; connection: number; message: object }
+  | { type: "task.browser.targets"; id: number; targets: BrowserTargetSnapshot[] }
+  | { type: "task.browser.sourceResult"; requestId: number; text: string };
 
 export type AgentEvent =
   | { kind: "tool"; phase: "start" | "end"; callId: string; tool: string; input?: string; /** Tool result summary, end events only (A3 detail). */ output?: string; isError?: boolean; durationMs?: number }
+  | ({ kind: "browser-receipt"; requestId: string; status: "queued" | "running" | "ok" | "error" | "uncertain" } & BrowserEvidence)
   | { kind: "message"; text: string }
   /** Assistant reply text as it streams; transient (never persisted) and superseded by the final `message`. */
   | { kind: "text_delta"; delta: string }
   /** A terminal action was withheld: the user must finish it themselves before asking the agent to continue. */
-  | { kind: "handoff"; callId: string; category: TerminalCategory; reason: string }
+  | { kind: "handoff"; callId: string; category: TerminalCategory; reason: string; tabIds?: string[] }
   /** A site in the user's blocklist was refused. */
   | { kind: "blocked"; callId: string; host: string }
   /** A file was produced for the user. */
@@ -246,7 +258,7 @@ export type AgentEvent =
   | { kind: "model"; providerId: string; providerName: string; modelId: string; modelName: string }
   /** The conversation file this task runs in, so the task record can point back to it. */
   | { kind: "session"; sessionFile: string; mode: AgentMode }
-  | { kind: "done"; id: number; text: string; sessionFile: string }
+  | { kind: "done"; id: number; text: string; sessionFile: string; completion?: TaskCompletion }
   /** The user stopped this task before it finished. */
   | { kind: "cancelled"; id: number; sessionFile: string }
   | { kind: "error"; id: number | null; message: string }
@@ -260,6 +272,10 @@ export type AgentEvent =
 export type AgentToHost =
   | { type: "ready" }
   | { type: "tabs.request" }
+  | { type: "task.browser.command"; id: number; connection: number; scope: TaskBrowserScope; message: unknown }
+  | { type: "task.browser.readSource"; id: number; requestId: number }
+  | { type: "task.browser.close"; id: number; connection: number }
+  | { type: "task.browser.finish"; id: number }
   /** `sourceTurns` counts the user turns on the source's active branch, `forkedTurns` on the fork's;
    * the shell compares them with its own task records to refuse a misaligned fork. */
   | { type: "fork.result"; requestId: number; sessionFile: string; sourceTurns: number; forkedTurns: number }

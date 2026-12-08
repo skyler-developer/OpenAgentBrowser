@@ -1,5 +1,6 @@
 /* Public overrides: --oab-tab-{background,panel,foreground,muted,chrome,line,divider,
-   control-line,control-hover,accent,accent-soft,hover,pressed,motion}. Set them on the slot or an ancestor. */
+   control-line,control-hover,accent,accent-soft,hover,pressed,warning,motion}. Set them on the
+   slot or an ancestor. */
 [data-oab-tab-view] {
   color-scheme: light dark;
   --tab-bg: var(--oab-tab-background, light-dark(#f4f4f5, #1f1f23));
@@ -13,6 +14,7 @@
   --tab-control-hover: var(--oab-tab-control-hover, light-dark(#dadce0, #5f6368));
   --tab-accent: var(--oab-tab-accent, light-dark(#1d4ed8, #60a5fa));
   --tab-accent-soft: var(--oab-tab-accent-soft, color-mix(in srgb, var(--tab-accent) 12%, var(--tab-panel)));
+  --tab-warning: var(--oab-tab-warning, light-dark(#92400e, #fde68a));
   --tab-hover: var(--oab-tab-hover, color-mix(in srgb, var(--tab-fg) 7%, var(--tab-panel)));
   --tab-pressed: var(--oab-tab-pressed, color-mix(in srgb, var(--tab-fg) 13%, var(--tab-panel)));
   --tab-motion: var(--oab-tab-motion, 120ms);

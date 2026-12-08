@@ -11,7 +11,8 @@ import {
   IPC,
   LAYOUT,
   clampPanelWidth,
-  isSettingsUrl,
+  INTERNAL_PAGES,
+  internalPageForUrl,
   maxPanelWidth,
   type AgentState,
   type AppSettingsView,
@@ -29,6 +30,7 @@ import {
   type TabSummary,
 } from "../shared/ipc";
 import { AgentProcess } from "./agent";
+import { blockedTaskHost, isTaskPageUrl } from "./task-browser";
 import { ENGINE_LABEL, engineSearchUrl, resolveInput } from "./address";
 import { BookmarkStore } from "./bookmarks";
 import { ChromeExtensionHost } from "./chrome-extensions";
@@ -258,15 +260,39 @@ export class ShellApp {
     await this.openWindow({ partition: MAIN_PARTITION });
   }
 
+  private readonly taskPagePolicies = new Map<number, (host: string) => void>();
+
   /** Wires download tracking and the custom permission prompts onto one session. */
   private attachSession(target: Electron.Session): void {
     if (this.attachedSessions.has(target)) return;
     this.attachedSessions.add(target);
     // The response is only a history entry for Chromium. Its native view has no privileged preload.
-    target.protocol.handle("oab", ({ url }) => isSettingsUrl(url)
-      ? new Response("<!doctype html><meta charset=utf-8><title>设置</title>", { headers: { "Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'" } })
-      : new Response(null, { status: 404 }));
+    target.protocol.handle("oab", ({ url }) => {
+      const page = internalPageForUrl(url);
+      if (!page) return new Response(null, { status: 404 });
+      return new Response(`<!doctype html><meta charset=utf-8><title>${INTERNAL_PAGES[page].title}</title>`, {
+        headers: { "Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'" },
+      });
+    });
     this.downloads.attach(target);
+    target.webRequest.onBeforeRequest((request, callback) => {
+      const policy = request.webContentsId === undefined ? undefined : this.taskPagePolicies.get(request.webContentsId);
+      if (!policy) return callback({});
+      const host = blockedTaskHost(request.url, this.settings.blockedSites);
+      if (host) policy(host);
+      const scheme = URL.parse(request.url)?.protocol;
+      const allowed = scheme === "ws:" || scheme === "wss:" || isTaskPageUrl(request.url) || scheme === "blob:" || scheme === "data:";
+      callback({ cancel: Boolean(host) || !allowed });
+    });
+    // Service/shared workers do not always carry a WebContents id. Existing registrations are
+    // bypassed by the task debugger; prevent new workers in task documents without changing normal tabs.
+    target.webRequest.onHeadersReceived((request, callback) => {
+      if (request.webContentsId === undefined || !this.taskPagePolicies.has(request.webContentsId) || (request.resourceType !== "mainFrame" && request.resourceType !== "subFrame")) return callback({});
+      const responseHeaders = { ...request.responseHeaders };
+      const key = Object.keys(responseHeaders).find((name) => name.toLowerCase() === "content-security-policy") ?? "Content-Security-Policy";
+      responseHeaders[key] = [...(responseHeaders[key] ?? []), "worker-src 'none'"];
+      callback({ responseHeaders });
+    });
     target.setPermissionRequestHandler((webContents, permission, callback) => {
       this.requestPermission(webContents.id, permission, callback);
     });
@@ -523,7 +549,7 @@ export class ShellApp {
       zoomLevel: (host) => this.zoom.get(host),
       onZoomChange: (host, level) => this.zoom.set(host, level),
       onFindResult: (result) => win.webContents.send(IPC.TABS_FIND_RESULT, result),
-      onReloadSettings: (tabId) => sendToShell(IPC.SETTINGS_RELOAD, tabId),
+      onReloadInternalPage: (page, tabId) => sendToShell(page === "settings" ? IPC.SETTINGS_RELOAD : IPC.DOWNLOADS_RELOAD, tabId),
       networkLog,
       onPageInteract: () => this.dismissOmniboxPopup(shellRecord),
       onEmpty: () => {
@@ -600,6 +626,22 @@ export class ShellApp {
       settings: () => this.agentSettings(),
       tabs,
       tasks: this.tasks,
+      blockedSites: () => this.settings.blockedSites,
+      ownTaskPage: (contents, onBlocked) => {
+        const id = contents.id;
+        const seen = new Set<string>();
+        this.taskPagePolicies.set(id, (host) => {
+          if (seen.has(host) || seen.size >= 64) return;
+          seen.add(host);
+          onBlocked(host);
+        });
+        const cleanup = () => {
+          this.taskPagePolicies.delete(id);
+          contents.removeListener("destroyed", cleanup);
+        };
+        contents.once("destroyed", cleanup);
+        return cleanup;
+      },
       onEvent: (taskId, event) => sendToShell(IPC.AGENT_EVENT, taskId, event),
       onState: (state: AgentState) => sendToShell(IPC.AGENT_STATE_CHANGED, state),
       onMode: (mode: AgentMode) => sendToShell(IPC.AGENT_MODE_CHANGED, mode),
@@ -620,7 +662,7 @@ export class ShellApp {
     });
 
     let previousMembership: string | undefined;
-    let focusedSettingsId: string | undefined;
+    let focusedInternalContext: string | undefined;
     tabs.onChange(() => {
       if (win.isDestroyed()) return;
       const list = tabs.list() satisfies TabSummary[];
@@ -629,12 +671,12 @@ export class ShellApp {
       if (active?.id !== previousActiveId) shellRecord.statusBubble?.hide();
       previousActiveId = active?.id;
       if (shellRecord.siteInfo && (active?.navigationError || shellRecord.siteInfo.context !== `${active?.id}:${active?.url}`)) shellRecord.siteInfo.close();
-      const settingsId = active && isSettingsUrl(active.url) ? active.id : undefined;
-      if (settingsId && settingsId !== focusedSettingsId) {
+      const internalContext = active?.internalPage ? `${active.id}:${active.internalPage}` : undefined;
+      if (internalContext && internalContext !== focusedInternalContext) {
         this.dismissOmniboxPopup(shellRecord);
         win.webContents.focus();
       }
-      focusedSettingsId = settingsId;
+      focusedInternalContext = internalContext;
       win.webContents.send(IPC.TABS_CHANGED, list);
       const membership = JSON.stringify(list.map(({ id, pinned }) => [id, pinned]));
       if (membership !== previousMembership) win.webContents.send(IPC.PLUGINS_CHANGED, this.pluginView(shellRecord));
@@ -1097,19 +1139,31 @@ export class ShellApp {
     void target.tabs.navigateUrl(url);
   }
 
-  /** H6: open/show a finished download, or pause/resume/cancel a live one. */
-  private downloadAction(id: number, action: string): void {
-    const row = this.downloads.list().find((entry) => entry.id === id);
-    if (!row) return;
-    if (action === "open") {
-      void shell.openPath(row.savePath);
-      return;
+  private async downloadAction(id: number, action: string): Promise<void> {
+    const row = this.downloads.get(id);
+    if (!row) throw new Error("Download record not found");
+    switch (action) {
+      case "open":
+      case "show":
+        if (row.state !== "completed" || !row.savePath || !existsSync(row.savePath)) throw new Error("Downloaded file is unavailable");
+        if (action === "show") shell.showItemInFolder(row.savePath);
+        else if (await shell.openPath(row.savePath)) throw new Error("Could not open downloaded file");
+        break;
+      case "copyLink":
+        if (!/^https?:\/\//i.test(row.url)) throw new Error("Download link is unavailable");
+        await clipboard.writeText(row.url);
+        break;
+      case "remove":
+        this.downloads.remove(id);
+        break;
+      case "pause":
+      case "resume":
+      case "cancel":
+        this.downloads.control(id, action);
+        break;
+      default:
+        throw new Error("Unknown download action");
     }
-    if (action === "show") {
-      shell.showItemInFolder(row.savePath);
-      return;
-    }
-    this.downloads.control(id, action as "pause" | "resume" | "cancel");
   }
 
   private async settingsView(): Promise<AppSettingsView> {
@@ -1439,6 +1493,13 @@ export class ShellApp {
       this.bookmarks.add(String(title), String(url), favicon ? String(favicon) : null),
     );
     ipcMain.handle(IPC.BOOKMARKS_REMOVE, (_e, id: number) => this.bookmarks.remove(Number(id)));
+    ipcMain.handle(IPC.DOWNLOADS_OPEN_TAB, perWindow((s) => s.tabs.openInternalPage("downloads")));
+    ipcMain.handle(IPC.DOWNLOADS_OPEN_FOLDER, perWindow(async () => {
+      const folder = app.getPath("downloads");
+      mkdirSync(folder, { recursive: true });
+      if (await shell.openPath(folder)) throw new Error("Could not open downloads folder");
+    }));
+    ipcMain.handle(IPC.DOWNLOADS_CLEAR_FINISHED, perWindow(() => this.downloads.clearFinished()));
     ipcMain.handle(IPC.DOWNLOADS_LIST, () => this.downloads.list());
     ipcMain.handle(IPC.DOWNLOADS_ACTION, perWindow((_s, id, action) => this.downloadAction(Number(id), String(action))));
     ipcMain.handle(IPC.PERMISSION_RESPOND, (_e, id: number, decision: PermissionDecision) => {
@@ -1512,6 +1573,8 @@ export class ShellApp {
     ipcMain.handle(IPC.AGENT_SET_MODE, perWindow((s, mode) => s.agent.setMode(mode as AgentMode)));
     ipcMain.handle(IPC.AGENT_RESET, perWindow((s) => s.agent.reset()));
     ipcMain.handle(IPC.AGENT_PROMPT, async (event, text, options) => {
+      const { agent } = this.shellFor(event.sender.id);
+      const source = agent.captureSourceTab();
       const raw = (options ?? {}) as { conversation?: unknown; continued?: unknown; projectId?: unknown; images?: unknown; markup?: unknown; references?: unknown; htmlContent?: unknown; model?: unknown; mode?: unknown };
       if (raw.projectId !== undefined && raw.projectId !== null && typeof raw.projectId !== "string") throw new Error("无效的项目 ID");
       const conversation = typeof raw.conversation === "string" && raw.conversation ? raw.conversation : undefined;
@@ -1546,7 +1609,7 @@ export class ShellApp {
         // The conversation's sticky mode (F5), validated above.
         ...(promptMode ? { mode: promptMode } : {}),
       };
-      return this.shellFor(event.sender.id).agent.prompt(String(text), promptOptions);
+      return agent.prompt(String(text), { ...promptOptions, source });
     });
     ipcMain.handle(IPC.AGENT_CANCEL, perWindow((s, taskId) => s.agent.cancel(String(taskId))));
     ipcMain.handle(IPC.AGENT_REVEAL, perWindow((s, requested) => {
@@ -1569,7 +1632,7 @@ export class ShellApp {
     ipcMain.handle(IPC.HISTORY_FORK, perWindow((s, sessionFile, turnIndex) =>
       this.forkConversation(s.agent, String(sessionFile), typeof turnIndex === "number" ? turnIndex : undefined)));
 
-    ipcMain.handle(IPC.SETTINGS_OPEN, perWindow((s) => s.tabs.openSettings()));
+    ipcMain.handle(IPC.SETTINGS_OPEN, perWindow((s) => s.tabs.openInternalPage("settings")));
     ipcMain.handle(IPC.SETTINGS_GET, () => this.settingsView());
     ipcMain.handle(IPC.SETTINGS_SAVE, async (_e, next: unknown) => {
       // Persist first, commit after: a failed write leaves the previous settings fully in effect.

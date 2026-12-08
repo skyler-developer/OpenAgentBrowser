@@ -9,6 +9,11 @@ export interface ProductTab {
   readonly favicon: string | null;
   readonly audible: boolean;
   readonly muted: boolean;
+  /** Role the shell's task browser assigned this tab, when any: scratch is a temporary working
+   * tab, result carries the task's deliverable, login-handoff waits for the user to finish a
+   * terminal action, user-original is the page the user was on when the task started. Absent on
+   * plain tabs and on snapshots recorded before task roles existed. */
+  readonly taskRole?: "scratch" | "result" | "login-handoff" | "user-original";
 }
 
 /** Capabilities injected by the host into trusted product UI providers. */

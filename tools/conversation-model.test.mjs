@@ -17,9 +17,14 @@ const listeners = [];
 globalThis.window = { oab: { agent: { onEvent: (listener) => { listeners.push(listener); return () => {}; } } } };
 
 const { ConversationStore } = await import("../apps/desktop/src/renderer/src/conversations.ts");
-const { replayEntries } = await import("../apps/desktop/src/renderer/src/agent-entries.ts");
+const { browserPhaseLabel, replayEntries } = await import("../apps/desktop/src/renderer/src/agent-entries.ts");
 
 const emit = (taskId, event) => { for (const listener of listeners) listener(taskId, event); };
+const receipt = (requestId, status) => ({
+  kind: "browser-receipt", requestId, status, issues: [],
+  outcome: { url: "", urlChanged: false, openedPages: [], closedPages: [], pageRoles: [] },
+  recovery: { pageStillResponsive: null, retainedTabIds: [] },
+});
 
 const MODEL_X = { kind: "model", providerId: "deepseek", providerName: "DeepSeek", modelId: "deepseek-chat", modelName: "DeepSeek Chat" };
 const MODEL_Y = { kind: "model", providerId: "anthropic", providerName: "Anthropic", modelId: "claude-sonnet-4", modelName: "Claude Sonnet 4" };
@@ -66,6 +71,24 @@ test("a new prompt clears the previous model until the task announces its own", 
   store.attach(id, "task-2");
   emit("task-2", MODEL_Y);
   assert.equal(store.get(id).model.modelName, "Claude Sonnet 4");
+});
+
+test("browser phases belong to the current prompt and an older completion cannot hide queued work", () => {
+  const store = new ConversationStore();
+  const id = store.beginPrompt("第一轮");
+  store.attach(id, "task-1");
+  emit("task-1", receipt("old", "uncertain"));
+  emit("task-1", { kind: "done", id: 1, text: "完成", sessionFile: "", completion: "needs-review" });
+  store.beginPrompt("第二轮");
+  assert.equal(store.get(id).browserReceipts.size, 0);
+  assert.equal(browserPhaseLabel(store.get(id).browserReceipts.values()), null);
+  store.attach(id, "task-2");
+  emit("task-2", receipt("slow", "running"));
+  emit("task-2", receipt("next", "queued"));
+  emit("task-2", receipt("slow", "ok"));
+  assert.equal(browserPhaseLabel(store.get(id).browserReceipts.values()), "浏览器任务等待执行");
+  emit("task-2", receipt("next", "running"));
+  assert.equal(browserPhaseLabel(store.get(id).browserReceipts.values()), "浏览器任务运行中");
 });
 
 test("two tab-local snapshots cannot submit into the same running session file", () => {
@@ -141,6 +164,21 @@ test("history replay restores the model from turn metadata and shows it on the t
   // Old tasks recorded before model metadata existed fall back to the default placeholder.
   const legacy = replayEntries({ turns: [{ id: "t0", startedAt: "2026-11-01T00:00:00.000Z", text: "旧任务", mode: "chat", outcome: "failed", events: [] }] });
   assert.equal(legacy.model, null);
+});
+
+test("history replay folds browser receipts and preserves warning outcomes", () => {
+  const detail = {
+    sessionFile: "receipt-session.jsonl",
+    turns: [{
+      id: "receipt-turn", startedAt: "2026-12-08T01:00:00.000Z", text: "异常任务", mode: "local", outcome: "done-warnings",
+      events: [receipt("historic", "queued"), receipt("historic", "running"), receipt("historic", "ok")],
+    }],
+  };
+  const replayed = replayEntries(detail);
+  const browsers = replayed.entries.filter((entry) => entry.kind === "browser");
+  assert.equal(browsers.length, 1);
+  assert.equal(browsers[0].receiptStatus, "ok");
+  assert.ok(replayed.entries.some((entry) => entry.kind === "mode" && entry.text.includes("完成但有警告")));
 });
 
 test("dropSession removes every snapshot of a deleted conversation and falls back to a fresh draft", () => {

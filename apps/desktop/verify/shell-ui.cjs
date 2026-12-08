@@ -1,7 +1,8 @@
 // Verify the built desktop shell in Electron with a disposable profile and local pages.
 const assert = require("node:assert/strict");
 const { execFile } = require("node:child_process");
-const { copyFile, mkdtemp, mkdir, readFile, realpath, writeFile } = require("node:fs/promises");
+const { copyFile, mkdtemp, mkdir, readFile, realpath, unlink, writeFile } = require("node:fs/promises");
+const { createServer } = require("node:http");
 const { readFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
@@ -85,21 +86,28 @@ async function main() {
     const settingsFile = join(profile, "settings.json");
     await writeFile(settingsFile, JSON.stringify({ workspaceDir }));
     const { window, js } = await launchShell(profile);
-    await verifyBundledTopTabs(js);
-    await verifyBundledVerticalTabs(js);
-    await verifySettingsTab(window, js);
-    await verifyThemePreference(js, settingsFile);
-    await verifySettingsExperience(window, js, settingsFile);
-    await verifyModelSwitcher(window, js, settingsFile);
-    await verifyProjectSelection(window, js, profile);
-    await verifyShellUi(window, js);
-    await verifyOmniboxSuggestions(window, js);
-    await verifyThemeRestart(settingsFile);
-    await verifyNewTabWindow(window, js);
-    await verifyPagePopups(window, js);
-    await verifyServerAsks(window, js);
-    await verifyTabInteractions(window, js);
-    await verifyLastTabClosesWindow(window, js);
+    const only = process.env.OAB_VERIFY_ONLY;
+    if (only && only !== "model" && only !== "downloads") throw new Error(`Unknown OAB_VERIFY_ONLY: ${only}`);
+    if (only === "model") await verifyModelSwitcher(window, js, settingsFile);
+    else if (only === "downloads") await verifyDownloadsTab(window, js, profile);
+    else {
+      await verifyBundledTopTabs(js);
+      await verifyBundledVerticalTabs(js);
+      await verifySettingsTab(window, js);
+      await verifyDownloadsTab(window, js, profile);
+      await verifyThemePreference(js, settingsFile);
+      await verifySettingsExperience(window, js, settingsFile);
+      await verifyModelSwitcher(window, js, settingsFile);
+      await verifyProjectSelection(window, js, profile);
+      await verifyShellUi(window, js);
+      await verifyOmniboxSuggestions(window, js);
+      await verifyThemeRestart(settingsFile);
+      await verifyNewTabWindow(window, js);
+      await verifyPagePopups(window, js);
+      await verifyServerAsks(window, js);
+      await verifyTabInteractions(window, js);
+      await verifyLastTabClosesWindow(window, js);
+    }
   } finally {
     nativeTheme.themeSource = sourceTheme;
     for (const window of BrowserWindow.getAllWindows()) window.destroy();
@@ -109,6 +117,143 @@ async function main() {
 
 function closeSettingsTab(js) {
   return js(() => document.querySelector('[data-tab-id] button[title="关闭 设置"]')?.click());
+}
+
+async function verifyDownloadsTab(window, js, profile) {
+  const tabs = () => js(() => window.oab.tabs.list());
+  const visible = () => js(() => Boolean(document.querySelector('.downloads-page:not([hidden])')));
+  const menuItem = (menu, label) => Menu.getApplicationMenu().items.find((item) => item.label === menu).submenu.items.find((item) => item.label === label);
+  const search = '.downloads-search input';
+  const setSearch = (value) => js((selector, text) => {
+    const input = document.querySelector(selector);
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, text);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  }, search, value);
+  await until('shell startup has selected its first tab', async () => (await tabs()).some((tab) => tab.active && !tab.loading));
+  const original = (await tabs()).find((tab) => tab.active);
+  const page = await js(() => window.oab.tabs.create('data:text/html,<title>Download tab source</title><input id="source">'));
+  const native = window.contentView.children.find((view) => view.webContents?.id === page.webContentsId);
+  await until('downloads source is visible', () => native.getVisible() && !native.webContents.isLoading());
+  await native.webContents.executeJavaScript('document.querySelector("#source").value = "retained"');
+  const priorCount = (await tabs()).length;
+  const downloadsDir = app.getPath('downloads');
+  const fixtureDir = join(profile, 'downloads');
+  await mkdir(fixtureDir);
+  app.setPath('downloads', fixtureDir);
+  const oldTheme = (await js(() => window.oab.settings.get())).theme;
+  const oldSize = window.getContentSize();
+  const oldClipboard = await clipboard.readText();
+  const requested = [];
+  const server = createServer((request, response) => {
+    requested.push(request.url);
+    const filename = request.url === '/pending' ? '正在下载.txt' : `report-${request.url.slice(1)}.txt`;
+    response.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(filename)}`);
+    if (request.url === '/pending') {
+      response.setHeader('Content-Length', 1000000);
+      response.write(Buffer.alloc(65536, 'a'));
+    } else response.end('downloaded content');
+  });
+  try {
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    for (const name of ['one', 'two', 'three']) native.webContents.downloadURL(`${origin}/${name}`);
+    native.webContents.downloadURL(`${origin}/pending`);
+    const records = () => js(() => window.oab.downloads.list());
+    const priorDiagnostics = diagState;
+    diagState = async () => `${await priorDiagnostics()} requests=${JSON.stringify(requested)} downloads=${JSON.stringify(await records())}`;
+    try {
+      await until('real downloads reach completed and progressing states', async () => {
+        const rows = await records();
+        return rows.filter((row) => row.state === 'completed').length === 3 && rows.some((row) => row.state === 'progressing');
+      });
+    } finally { diagState = priorDiagnostics; }
+    assert.equal((await tabs()).length, priorCount, 'downloading does not take over the current tab');
+    await js(() => {
+      const button = document.querySelector('.downloads-indicator');
+      button.click();
+      button.click();
+    });
+    await until('download tab takes focus and hides the native page', async () => !native.getVisible() && await visible() &&
+      await js((selector) => document.activeElement?.matches(selector), search));
+    const download = (await tabs()).find((tab) => tab.active);
+    assert.equal(download.url, 'oab://downloads');
+    assert.equal(download.title, '下载记录');
+    assert.equal((await tabs()).length, priorCount + 1, 'rapid opens reuse a single downloads tab');
+    const placeholder = window.contentView.children.find((view) => view.webContents?.id === download.webContentsId);
+    assert.equal(placeholder.getVisible(), false);
+    assert.equal(await placeholder.webContents.executeJavaScript('typeof window.oab'), 'undefined');
+    assert(await js((id) => document.querySelector(`[role="tab"][data-tab-id="${id}"]`)?.getAttribute('aria-selected') === 'true' &&
+      document.querySelector('.omnibox input').value === 'oab://downloads' && document.querySelector('#agent-sidebar').hidden &&
+      document.querySelector('.downloads-page').getBoundingClientRect().right === innerWidth && !document.querySelector('.page-overlay'), download.id));
+    await until('rows are grouped by local date', () => js(() => document.querySelector('.downloads-group h2')?.textContent === '今天' &&
+      document.querySelectorAll('.downloads-row').length === 4));
+    await setSearch('NO SUCH FILE');
+    await until('a search without matches has its own empty state', () => js(() => document.querySelector('.downloads-empty')?.textContent.includes('未找到匹配')));
+    await setSearch('REPORT-ONE');
+    await until('download search matches filenames case-insensitively', () => js(() => document.querySelectorAll('.downloads-row').length === 1 &&
+      document.querySelector('.downloads-filename')?.textContent === 'report-one.txt'));
+    await js((id) => window.oab.tabs.activate(id), page.id);
+    await until('switching to the source restores the native page', () => native.getVisible());
+    assert.equal(await native.webContents.executeJavaScript('document.querySelector("#source").value'), 'retained');
+    menuItem('History', 'Downloads').click();
+    await until('the Downloads menu reuses the tab and keeps its search', async () => (await tabs()).find((tab) => tab.active)?.id === download.id &&
+      await js((selector) => document.querySelector(selector)?.value === 'REPORT-ONE', search));
+    await js(() => document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })));
+    assert(await visible(), 'Escape must not close the downloads tab');
+    await js(() => document.querySelector('button[aria-label="复制下载链接：report-one.txt"]').click());
+    await until('copy link uses the selected record URL', async () => await clipboard.readText() === `${origin}/one`);
+    await js(() => document.querySelector('button[aria-label="从记录中移除：report-one.txt"]').click());
+    await until('remove clears only the selected record', async () => !(await records()).some((row) => row.filename === 'report-one.txt'));
+    assert.equal(await readFile(join(fixtureDir, 'report-one.txt'), 'utf8'), 'downloaded content');
+    await setSearch('');
+    await until('remaining items reappear', () => js(() => document.querySelectorAll('.downloads-row').length === 3));
+    for (const theme of ['light', 'dark']) {
+      await js((theme) => window.oab.settings.setTheme(theme), theme);
+      await until(`downloads adopt ${theme} theme`, () => js((theme) => matchMedia(`(prefers-color-scheme: ${theme})`).matches, theme));
+      await writeWindowCapture(join(tmpdir(), `oab-downloads-${theme}.png`), window);
+    }
+    menuItem('View', 'Show Vertical Tabs').click();
+    window.setContentSize(730, 650);
+    await until('downloads fit beside the rail at a narrow width', () => js(() => {
+      const rail = document.querySelector('.rail-slot-fixed');
+      const surface = document.querySelector('.downloads-page').getBoundingClientRect();
+      const list = document.querySelector('.downloads-scroll');
+      return rail && surface.left === rail.getBoundingClientRect().right && surface.right === innerWidth && list.scrollWidth === list.clientWidth;
+    }));
+    await writeWindowCapture(join(tmpdir(), 'oab-downloads-narrow-dark.png'), window);
+    menuItem('View', 'Show Vertical Tabs').click();
+    await js(() => document.querySelector('.downloads-clear').click());
+    await until('clear all skips downloads still in progress', async () => {
+      const rows = await records();
+      return rows.length === 1 && rows[0].state === 'progressing';
+    });
+    assert.equal(await readFile(join(fixtureDir, 'report-two.txt'), 'utf8'), 'downloaded content');
+    await js(() => document.querySelector('button[title="取消下载"]').click());
+    await until('live download can still be cancelled', async () => (await records())[0]?.state === 'cancelled');
+    await js(() => document.querySelector('.downloads-clear').click());
+    await until('empty download history is shown', () => js(() => document.querySelector('.downloads-empty')?.textContent.includes('暂无下载记录')));
+    menuItem('File', 'Close Tab').click();
+    await until('closing the tab returns to the source', async () => (await tabs()).length === priorCount && native.getVisible());
+    await js(() => window.oab.tabs.navigate('chrome://downloads/'));
+    await until('Chrome address alias opens the internal page in place', async () => await visible() && (await tabs()).find((tab) => tab.active)?.url === 'oab://downloads');
+    await js(() => window.oab.tabs.back());
+    await until('Back from typed downloads returns to its native page', async () => !(await visible()) && native.getVisible());
+    await js(() => window.oab.tabs.forward());
+    await until('Forward restores the internal page', async () => await visible() && !native.getVisible());
+    console.log('PASS: downloads tab opens from toolbar, menu and address; reuses tabs, restores native page, groups and filters downloads, copies and removes records without deleting files, and fits both tab layouts');
+  } finally {
+    if (await js(() => Boolean(document.querySelector('.rail-slot-fixed')))) menuItem('View', 'Show Vertical Tabs').click();
+    window.setContentSize(...oldSize);
+    await js((theme) => window.oab.settings.setTheme(theme), oldTheme);
+    await clipboard.writeText(oldClipboard);
+    app.setPath('downloads', downloadsDir);
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+    const current = await tabs();
+    for (const row of current) if (row.id === page.id || row.internalPage === 'downloads') await js((id) => window.oab.tabs.close(id), row.id);
+    await js((id) => window.oab.tabs.activate(id), original.id);
+    await until('downloads test restores the original tab', async () => (await tabs()).find((tab) => tab.active)?.id === original.id && !(await visible()));
+  }
 }
 
 async function verifySettingsTab(window, js) {
@@ -528,6 +673,71 @@ async function verifyModelSwitcher(window, js, settingsFile) {
     const replies = await multiReplies();
     return replies.filter((el) => el.footer).length === 1 && replies[1].footer.includes("任务模型 multi");
   });
+
+  // Browser receipts stay visible across tab switches and render structured evidence as text.
+  const receiptTaskId = "browser-receipt-ui";
+  const sendReceipt = (event) => window.webContents.send("agent:event", receiptTaskId, event);
+  const evidence = {
+    issues: [],
+    outcome: { url: "", urlChanged: false, openedPages: [], closedPages: [], pageRoles: [] },
+    recovery: { pageStillResponsive: null, retainedTabIds: [] },
+  };
+  ipcMain.removeHandler("agent:prompt");
+  ipcMain.handle("agent:prompt", () => {
+    sendReceipt({ kind: "browser-receipt", requestId: "receipt-ui", status: "queued", ...evidence });
+    return Promise.resolve(receiptTaskId);
+  });
+  await submit("浏览器异常状态");
+  await until("queued receipt is visible", () => js(() => document.querySelector(".agent-status")?.textContent.includes("浏览器任务等待执行")));
+  sendReceipt({ kind: "browser-receipt", requestId: "receipt-ui", status: "running", ...evidence });
+  await until("running receipt is visible", () => js(() => document.querySelector(".agent-status")?.textContent.includes("浏览器任务运行中")));
+  await js(() => window.oab.tabs.create());
+  await until("another blank tab opens during the browser task", () => js(() => Boolean(document.querySelector(".agent-panel.new-tab.empty"))));
+  await js((id) => window.oab.tabs.activate(id), firstTab);
+  await until("switching back restores the stored running phase", () => js(() => document.querySelector(".agent-status")?.textContent.includes("浏览器任务运行中")));
+  sendReceipt({
+    kind: "browser-receipt", requestId: "receipt-ui", status: "ok",
+    issues: [{ code: "NAVIGATION_HTTP_ERROR", severity: "warning", recoverable: true, operation: "navigation", origin: "https://example.test", status: 404, timestamp: new Date().toISOString() }],
+    outcome: { url: "https://example.test/missing", urlChanged: true, openedPages: [], closedPages: [], pageRoles: [] },
+    recovery: { pageStillResponsive: true, retainedTabIds: [] },
+  });
+  sendReceipt({
+    kind: "browser-receipt", requestId: "receipt-review", status: "uncertain", issues: [], outcome: evidence.outcome,
+    recovery: { cancellation: { source: "deadline", phase: "running" }, pageStillResponsive: null, retainedTabIds: ["tab-result"] },
+  });
+  sendReceipt({ kind: "handoff", callId: "", category: "login", reason: "需要登录后继续。", tabIds: ["tab-result"] });
+  sendReceipt({ kind: "done", id: 100, text: "需要接管", sessionFile: "", completion: "needs-handoff" });
+  await until("browser evidence and handoff render as readable text", () => js(() => {
+    const log = document.querySelector(".agent-log");
+    const result = [...document.querySelectorAll(".entry.result")].at(-1);
+    return log?.textContent.includes("NAVIGATION_HTTP_ERROR") && log.textContent.includes("执行超时") &&
+      log.textContent.includes("保留 1 个标签") && log.textContent.includes("涉及 1 个标签页") &&
+      result?.textContent.includes("需要接管") && !log.textContent.includes("[object Object]");
+  }));
+  for (const width of [280, 360, 560]) {
+    await js(async (width) => {
+      document.querySelector(".sidebar").style.width = `${width}px`;
+      document.querySelector(".agent-panel").style.width = "100%";
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    }, width);
+    const layout = await js(() => {
+      const panel = document.querySelector(".agent-panel");
+      const bounds = panel.getBoundingClientRect();
+      const overflow = [...panel.querySelectorAll("*")].flatMap((element) => {
+        const rect = element.getBoundingClientRect();
+        return rect.width && (rect.right > bounds.right + 1 || rect.left < bounds.left - 1)
+          ? [{ className: String(element.className), left: Math.round(rect.left), right: Math.round(rect.right), width: Math.round(rect.width) }]
+          : [];
+      });
+      return { fits: panel.scrollWidth <= panel.clientWidth + 1, panel: { width: panel.clientWidth, scrollWidth: panel.scrollWidth, left: bounds.left, right: bounds.right }, overflow: overflow.slice(0, 12) };
+    });
+    assert(layout.fits, `browser receipts fit the ${width}px panel: ${JSON.stringify(layout)}`);
+  }
+  await js(() => {
+    document.querySelector(".sidebar").style.width = "";
+    document.querySelector(".agent-panel").style.width = "";
+  });
+  console.log("PASS: browser receipts preserve queued/running across tabs and render evidence, recovery and handoff at 280/360/560px");
 
   ipcMain.removeHandler("agent:prompt");
   ipcMain.handle("agent:prompt", respondWithModel);
@@ -1660,6 +1870,7 @@ async function verifyShellUi(window, js) {
     await page.webContents.loadFile(join(__dirname, "pages", "tab-a.html"));
   }
   await verifyNavigationError(page, js);
+  await verifyPendingAddress(page, js);
   const settings = 'button[title="设置"]';
   const verticalTabs = () => appItems("View").find((item) => item.label === "Show Vertical Tabs");
   const bookmarksBar = () => appItems("Bookmarks").find((item) => item.label === "Show Bookmarks Bar");
@@ -1804,10 +2015,7 @@ async function verifyShellUi(window, js) {
   await until("growing the window restores the preferred width", () => panelAligned(708, 708));
   await js(() => window.oab.shell.setPanelWidth(344));
   await until("sidebar returns to its working width", () => panelAligned(344, 708));
-  await click(".downloads-indicator");
-  await until("download surface", async () => !page.getVisible() && await focused('button[aria-label="Close downloads"]'));
-  await key("Escape");
-  await until("downloads restores focus", async () => page.getVisible() && await focused(".downloads-indicator"));
+  await focus(".downloads-indicator");
 
   appItems("Edit").find((item) => item.label === "Find").submenu.items.find((item) => item.label === "Find…").click();
   await until("find is focused", () => focused(".findbar input"));
@@ -1822,8 +2030,9 @@ async function verifyShellUi(window, js) {
     await window.webContents.debugger.sendCommand("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
     await until("reduced motion tokens", () => js(() => ["--motion-fast", "--motion-pop", "--motion-panel"].every((token) => getComputedStyle(document.documentElement).getPropertyValue(token).trim() === "0ms")));
     await verifyAgentScrolling(window, js);
+    await verifyMarkdownBlocks(window, js);
   } finally { window.webContents.debugger.detach(); }
-  console.log("PASS: omnibox site button and native popup stacking, shell focus, keyboard tab switch and resize, light/dark, both tab layouts, bookmarks bar, sidebar drag and 60% window clamp, native view alignment and visibility, downloads, Find IME guard, reduced motion and Agent Markdown/tool detail scrolling");
+  console.log("PASS: omnibox site button and native popup stacking, shell focus, keyboard tab switch and resize, light/dark, both tab layouts, bookmarks bar, sidebar drag and 60% window clamp, native view alignment and visibility, Find IME guard, reduced motion and Agent Markdown/tool detail scrolling");
   await verifyFullScreenLights(window, js);
   await verifyParallelConversations(window, js, until);
 }
@@ -1969,6 +2178,32 @@ async function verifyFullScreenLights(window, js) {
   console.log("PASS: native macOS fullscreen draws stand-in traffic lights and restores the window title");
 }
 
+/** A page that has not answered yet is still shown by its address, as Chrome does, instead of an empty
+ * bar left over from the about:blank the tab started on. */
+async function verifyPendingAddress(page, js) {
+  const protocol = page.webContents.session.protocol;
+  const url = "https://slow.example/article?page=2";
+  let answer;
+  protocol.handle("https", (request) => request.url === url
+    ? new Promise((resolve) => { answer = resolve; })
+    : new Response("<!doctype html><title>Recovered</title>", { headers: { "Content-Type": "text/html" } }));
+  const active = () => js(async () => (await window.oab.tabs.list()).find((tab) => tab.active));
+  try {
+    await js((url) => window.oab.tabs.navigate(url), url);
+    await until("a navigation that has not committed yet shows its address in the omnibox", async () =>
+      page.webContents.isLoading() && page.webContents.getURL().startsWith("file:") &&
+      (await active()).url === url && await js(() => document.querySelector(".omnibox input").value === "slow.example/article?page=2"));
+    assert.equal((await active()).loading, true);
+    answer(new Response("<!doctype html><title>Slow page</title>", { headers: { "Content-Type": "text/html" } }));
+    await until("the committed page keeps the same address", async () => !page.webContents.isLoading() &&
+      page.webContents.getURL() === url && (await active()).url === url);
+  } finally {
+    protocol.unhandle("https");
+    await page.webContents.loadFile(join(__dirname, "pages", "tab-a.html"));
+  }
+  console.log("PASS: a loading page shows its pending address before commit");
+}
+
 async function verifyNavigationError(page, js) {
   const protocol = page.webContents.session.protocol;
   const url = "https://unavailable.example/docs?q=one";
@@ -2106,6 +2341,121 @@ async function verifyAgentScrolling(window, js) {
       await until(`vertical wheel at the ${edge} of ${label} scrolls the Agent log`, async () => ((await position(selector)).log - before.log) * direction > 0);
     }
   }
+}
+
+// Markdown blocks carry their own actions the way the reference panel does: a code block shows its
+// language, downloads and folds; a table offers copy-as-Markdown, CSV download and an expanded view.
+async function verifyMarkdownBlocks(window, js) {
+  const code = 'def hello(name: str) -> str:\n    return f"hi {name}"';
+  const text = [
+    "Text with ~~gone~~ and bare https://example.com/path, plus [OpenAI](https://openai.com).", "",
+    "- [ ] todo one", "- [x] todo two", "",
+    "```python", code, "```", "",
+    "| Feature | OAB |", "| --- | --- |", "| Code copy | yes |",
+  ].join("\n");
+  const send = (event) => window.webContents.send("agent:event", null, event);
+  send({ kind: "message", text });
+  // The message is located by its code block's language label, independent of entry ordering.
+  const rootOf = (label) => `[...document.querySelectorAll(".md-code-lang")].find((el) => el.textContent === "${label}")?.closest(".md")`;
+  const conditions = (code) => js((code) => {
+    const root = [...document.querySelectorAll(".md-code-lang")].find((el) => el.textContent === "PYTHON")?.closest(".md");
+    const bare = root?.querySelector("a.md-link-bare");
+    const tasks = root?.querySelectorAll("li.md-task");
+    const cell = (index) => tasks?.[index]?.querySelector(".md-task-box");
+    return {
+      strike: root?.querySelector("del.md-del")?.textContent === "gone",
+      bareText: bare?.textContent === "https://example.com/path",
+      bareHref: bare?.getAttribute("href") === "https://example.com/path",
+      bareComma: root?.textContent.includes("path, plus"),
+      linkText: root?.querySelector("a.md-link:not(.md-link-bare)")?.textContent === "OpenAI",
+      taskCount: tasks?.length === 2,
+      taskStates: cell(0)?.getAttribute("aria-label") === "未完成" && cell(1)?.getAttribute("aria-label") === "已完成" &&
+        !cell(0)?.classList.contains("done") && Boolean(cell(1)?.classList.contains("done")),
+      taskText: tasks?.[0]?.textContent.includes("todo one") && tasks?.[1]?.textContent.includes("todo two"),
+      langLabel: root?.querySelector(".md-code-lang")?.textContent === "PYTHON",
+      codeText: root?.querySelector(".md-code-pre code")?.textContent === code &&
+        root?.querySelectorAll(".md-code-pre .tok-keyword").length === 2 &&
+        root?.querySelector(".md-code-pre .tok-string")?.textContent === '"hi {name}"' &&
+        [...root?.querySelectorAll(".md-code-pre .tok") ?? []].every((node) => node.closest("code") !== null),
+      noFold: !root?.querySelector('button[aria-label="收起代码"]'),
+    };
+  }, code);
+  await until("rich Markdown renders inline and block additions", async () => {
+    const results = await conditions(code);
+    const failed = Object.keys(results).filter((key) => !results[key]);
+    if (failed.length) console.log("MD-FAILED-CONDITIONS:", failed);
+    return failed.length === 0;
+  });
+
+  // Copies are captured at the renderer's clipboard API, the one copyText() writes through.
+  const captureCopies = () => js(() => {
+    window.__copied = [];
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: (text) => { window.__copied.push(text); return Promise.resolve(); } } });
+  });
+  await captureCopies();
+  await js(`() => (${rootOf("PYTHON")}).querySelector('button[aria-label="复制代码"]').click()`);
+  await until("code copy puts the raw code on the clipboard", () => js((code) => window.__copied[0] === code, code));
+
+  // The download goes through the shell's download manager into the system Downloads folder; an
+  // earlier run's file makes it add " (n)" before the extension.
+  const savedAs = (name) => {
+    const [stem, extension] = name.split(".");
+    const pattern = new RegExp(`(^|[\\\\/])${stem}( \\(\\d+\\))?\\.${extension}$`);
+    return (entry) => entry.state === "completed" && pattern.test(entry.savePath);
+  };
+  await js(`() => (${rootOf("PYTHON")}).querySelector('button[aria-label="下载代码"]').click()`);
+  let saved = null;
+  await until("code download reaches the download manager", async () => {
+    saved = (await js(() => window.oab.downloads.list())).find(savedAs("code.py"));
+    return Boolean(saved);
+  });
+  assert.equal(await readFile(saved.savePath, "utf8"), code, "the saved file holds the raw code");
+
+  await captureCopies();
+  await js(`() => (${rootOf("PYTHON")}).querySelector('button[aria-label="复制表格"]').click()`);
+  await until("copy table puts Markdown source on the clipboard", () => js((expected) => window.__copied[0] === expected,
+    "| Feature | OAB |\n| --- | --- |\n| Code copy | yes |"));
+
+  await js(`() => (${rootOf("PYTHON")}).querySelector('button[aria-label="下载表格为 CSV"]').click()`);
+  let csv = null;
+  await until("table CSV download reaches the download manager", async () => {
+    csv = (await js(() => window.oab.downloads.list())).find(savedAs("table.csv"));
+    return Boolean(csv);
+  });
+  assert.equal(await readFile(csv.savePath, "utf8"), '\uFEFF"Feature","OAB"\n"Code copy","yes"', "CSV has a byte-order mark and quoted cells");
+  await Promise.all([unlink(saved.savePath), unlink(csv.savePath)]);
+
+  await js(`() => (${rootOf("PYTHON")}).querySelector('button[aria-label="展开表格"]').click()`);
+  await until("expanded table dialog opens over the panel and takes focus", async () => {
+    const dialog = await js(() => {
+      const dialog = document.querySelector(".md-table-dialog[role=dialog]");
+      const panel = dialog?.closest(".sidebar");
+      const rect = dialog?.getBoundingClientRect();
+      return { label: dialog?.getAttribute("aria-label"), rows: dialog?.querySelectorAll("tbody tr").length,
+        covers: Boolean(rect && panel && rect.top <= panel.getBoundingClientRect().top + 1 && rect.height >= panel.getBoundingClientRect().height - 1),
+        focused: document.activeElement?.getAttribute("aria-label") };
+    });
+    return dialog.label === "展开表格" && dialog.rows === 1 && dialog.covers && dialog.focused === "关闭";
+  });
+  await js(() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab" })));
+  await until("Tab stays inside the dialog, wrapping from the close button to the first action", () =>
+    js(() => document.activeElement?.closest(".md-table-dialog") !== null && document.activeElement?.getAttribute("aria-label") === "下载表格为 CSV"));
+  await js(() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
+  await until("Escape closes the dialog and returns focus to its trigger", async () =>
+    !(await js(() => document.querySelector(".md-table-dialog"))) &&
+    (await js(() => document.activeElement?.getAttribute("aria-label"))) === "展开表格");
+
+  send({ kind: "message", text: "```text\n" + Array.from({ length: 30 }, (_, i) => `Line ${i + 1}`).join("\n") + "\n```" });
+  const lastTextRoot = `[...document.querySelectorAll(".md-code-lang")].filter((el) => el.textContent === "TEXT").at(-1)?.closest(".md")`;
+  await until("a long code block offers a fold toggle", () => js(`() => Boolean((${lastTextRoot})?.querySelector('button[aria-label="收起代码"]'))`));
+  await js(`() => (${lastTextRoot}).querySelector('button[aria-label="收起代码"]').click()`);
+  await until("a folded code block hides its body and keeps its text in the tree", () => js(() => {
+    const root = [...document.querySelectorAll(".md-code-lang")].filter((el) => el.textContent === "TEXT").at(-1)?.closest(".md");
+    return root.querySelector(".md-code-pre").hidden && root.querySelector(".md-code-pre").textContent.includes("Line 30") &&
+      root.querySelector('button[aria-label="展开代码"]').getAttribute("aria-expanded") === "false";
+  }));
+  assert(!(await js(() => document.querySelector('.downloads-page:not([hidden])'))), 'downloading an artifact leaves the current page in front');
+  console.log("PASS: Markdown code block header (language, download, fold), table actions (copy, CSV, expand dialog), bare links, strikethrough and task lists");
 }
 
 // The omnibox suggestions dropdown hangs into the page area, so it is drawn in its own native view stacked

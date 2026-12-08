@@ -19,6 +19,7 @@
     "verify:pi": "node packages/agent-core/verify/pi-integration.mjs",
     "verify:cdp": "pnpm --filter @oab/desktop verify:cdp",
     "verify:agent": "pnpm build && pnpm --filter @oab/desktop verify:agent",
+    "verify:task-browser": "pnpm build && pnpm --filter @oab/desktop verify:task-browser",
     "verify:ui": "pnpm build && pnpm --filter @oab/desktop verify:ui",
     "verify:plugins": "pnpm build && pnpm --filter @oab/desktop verify:plugins",
     "verify:extensions": "pnpm build && pnpm --filter @oab/desktop verify:extensions",

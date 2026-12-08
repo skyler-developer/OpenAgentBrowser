@@ -3,10 +3,11 @@
 
 import { dialog, WebContentsView, type Rectangle, type View, type WebContents } from "electron";
 import type { TabInfo } from "@oab/agent-core";
-import { isSettingsUrl, SETTINGS_URL, type FindResult, type NavigationError, type SearchEngine, type TabSummary } from "../shared/ipc";
+import { internalPageForUrl, INTERNAL_PAGES, type InternalPage, type FindResult, type NavigationError, type SearchEngine, type TabSummary, type TaskPageRole } from "../shared/ipc";
 import { externalProtocolOf, resolveInput } from "./address";
 import { describeNavigationError } from "./error-page";
 import type { NetworkLog, TabNetworkLog } from "./network-log";
+import { isTaskPageUrl } from "./task-browser";
 
 interface Tab {
   id: string;
@@ -17,6 +18,10 @@ interface Tab {
   targetId: string;
   /** True from navigation commit until the page finishes loading. */
   loading: boolean;
+  /** The address of a main-frame navigation that has not committed yet. Chromium's getURL() is the
+   * committed entry, which stays about:blank until the server answers; Chrome's address bar shows the
+   * pending address meanwhile. */
+  pendingUrl?: string;
   navigationError?: NavigationError;
   favicon: string | null;
   /** The tab is currently playing audio (drives the speaker indicator). */
@@ -26,6 +31,12 @@ interface Tab {
   fromPage: boolean;
   /** The tab that opened this one; Chrome returns to it when this tab closes. */
   openerId?: string;
+  /** Persistent display role; independent of whether the task still controls this tab. */
+  taskRole?: TaskPageRole;
+  releaseTask?: () => void;
+  borrowedForTask?: () => void;
+  revokeTaskBorrow?: () => void;
+  navigationVersion: number;
 }
 
 /** A closed tab, kept so Shift-Cmd-T can reopen it. */
@@ -58,7 +69,7 @@ export interface TabManagerOptions {
   onZoomChange: (host: string, level: number) => void;
   /** ⌘F match counter for the active tab (E2). */
   onFindResult: (result: FindResult) => void;
-  onReloadSettings: (tabId: string) => void;
+  onReloadInternalPage: (page: InternalPage, tabId: string) => void;
   /** Where each tab's API traffic is logged (ADR 0008). */
   networkLog: NetworkLog;
   /** Called when a tab's page is pressed or takes keyboard focus, so the shell can close what it shows over it. */
@@ -123,7 +134,7 @@ export class TabManager {
   private readonly selectionRechecks = new Map<string, NodeJS.Timeout>();
   /** Current find query on the active tab; equal text on the next call means "next match". */
   private findText = "";
-  private openingSettings: Promise<TabSummary> | null = null;
+  private readonly openingInternalPages = new Map<InternalPage, Promise<TabSummary>>();
 
   constructor(private readonly options: TabManagerOptions) {}
 
@@ -136,16 +147,101 @@ export class TabManager {
     await this.identify(tab);
     const loaded = this.loadUrl(tab, initialUrl);
     // Commit the internal URL before selecting it, so no blank tab is selected in between.
-    if (isSettingsUrl(initialUrl)) await loaded;
+    if (internalPageForUrl(initialUrl)) await loaded;
     if (options?.activate !== false) this.activate(tab.id);
     else this.notify();
     return this.summary(tab);
   }
 
-  /** The Settings command reuses an existing tab; typing an address still navigates normally. */
-  async openSettings(): Promise<string> {
-    if (this.openingSettings) return (await this.openingSettings).id;
-    const existing = this.order.find((id) => isSettingsUrl(this.tabs.get(id)?.view.webContents.getURL() ?? ""));
+  /** Task tabs join the normal rail without activating and share this window's partition. */
+  async createTaskTab(url: string, prepare: (contents: WebContents) => Promise<() => void>): Promise<TabSummary> {
+    const view = new WebContentsView({ webPreferences: { partition: this.options.partition, sandbox: true, backgroundThrottling: false } });
+    view.setVisible(false);
+    this.openingInBackground = true;
+    let tab: Tab;
+    try {
+      tab = this.register(view, HOME_URL, this.order.length, true);
+      tab.taskRole = "scratch";
+    } finally {
+      this.openingInBackground = false;
+    }
+    const contents = view.webContents;
+    tab.releaseTask = () => {};
+    contents.on("will-frame-navigate", (event) => {
+      if ((tab.releaseTask || tab.borrowedForTask) && !isTaskPageUrl(event.url)) event.preventDefault();
+    });
+    try {
+      // Start the renderer on an inert document before issuing renderer-scoped debugger commands.
+      await contents.loadURL("about:blank");
+      const release = await prepare(contents);
+      if (contents.isDestroyed()) {
+        release();
+        throw new Error("Task page closed during startup");
+      }
+      tab.releaseTask = release;
+      contents.once("destroyed", release);
+      await this.identify(tab);
+      if (!tab.targetId) throw new Error("Could not identify the task page");
+      this.applyVisibility();
+      if (url !== HOME_URL) void this.loadUrl(tab, url);
+      return this.summary(tab);
+    } catch (error) {
+      if (!contents.isDestroyed()) contents.close();
+      throw error;
+    }
+  }
+
+  releaseTaskTab(id: string): void {
+    const tab = this.tabs.get(id);
+    if (!tab?.releaseTask) return;
+    if (!tab.view.webContents.isDestroyed()) {
+      tab.view.webContents.stop();
+      tab.view.webContents.removeListener("destroyed", tab.releaseTask);
+    }
+    tab.releaseTask();
+    tab.releaseTask = undefined;
+    if (!tab.view.webContents.isDestroyed()) {
+      // Return it to the normal tab layer; once selected it must not stay below the renderer.
+      this.options.contentView.addChildView(tab.view);
+      this.applyVisibility();
+    }
+  }
+
+  /** Lends an ordinary tab without reloading or replacing its WebContents. */
+  borrowTaskTab(id: string, revoke: () => void): () => void {
+    const tab = this.tabs.get(id);
+    if (!tab || tab.releaseTask || tab.borrowedForTask || tab.view.webContents.isDestroyed()) throw new Error("The original tab is unavailable or in use by another task");
+    const release = () => {
+      tab.borrowedForTask = undefined;
+      tab.revokeTaskBorrow = undefined;
+      if (!tab.view.webContents.isDestroyed()) {
+        this.options.contentView.addChildView(tab.view);
+        this.applyVisibility();
+      }
+    };
+    tab.borrowedForTask = release;
+    tab.revokeTaskBorrow = revoke;
+    tab.taskRole = "user-original";
+    this.applyVisibility();
+    return release;
+  }
+
+  /** Updates the display role without changing task ownership or closing the tab. */
+  setTaskRole(id: string, role: TaskPageRole): void {
+    const tab = this.tabs.get(id);
+    if (!tab || tab.taskRole === role) return;
+    tab.taskRole = role;
+    this.notify();
+  }
+
+  /** Browser commands reuse their page tab; typing an address still navigates normally. */
+  async openInternalPage(page: InternalPage): Promise<string> {
+    const opening = this.openingInternalPages.get(page);
+    if (opening) return (await opening).id;
+    const existing = this.order.find((id) => {
+      const tab = this.tabs.get(id);
+      return tab && !tab.navigationError && !tab.pendingUrl && internalPageForUrl(tab.view.webContents.getURL()) === page;
+    });
     if (existing) {
       const tab = this.tabs.get(existing);
       if (tab && this.activeId && this.activeId !== existing) tab.openerId = this.activeId;
@@ -153,15 +249,16 @@ export class TabManager {
       return existing;
     }
     const openerId = this.activeId;
-    this.openingSettings = this.create(SETTINGS_URL, { activate: false });
+    const creation = this.create(INTERNAL_PAGES[page].url, { activate: false });
+    this.openingInternalPages.set(page, creation);
     try {
-      const { id } = await this.openingSettings;
+      const { id } = await creation;
       const tab = this.tabs.get(id);
       if (tab && openerId) tab.openerId = openerId;
       if (tab) this.activate(id);
       return id;
     } finally {
-      this.openingSettings = null;
+      this.openingInternalPages.delete(page);
     }
   }
 
@@ -169,13 +266,14 @@ export class TabManager {
    * a page-opened popup is already loading when its view arrives, so its first requests are not recorded. */
   private register(view: WebContentsView, initialUrl: string, atIndex: number, fromPage: boolean): Tab {
     const id = `tab-${++this.seq}`;
-    if (isSettingsUrl(initialUrl)) view.setVisible(false);
+    const page = internalPageForUrl(initialUrl);
+    if (page) view.setVisible(false);
     this.options.contentView.addChildView(view);
     view.setBounds(this.options.bounds());
     // Recording starts before the first load so that a page's startup requests are captured too.
     const log = this.options.networkLog.attach(view.webContents, id);
     log.start();
-    const tab: Tab = { id, view, targetId: "", log, loading: true, favicon: null, audible: false, pinned: false, fromPage };
+    const tab: Tab = { id, view, targetId: "", log, loading: true, pendingUrl: page ? INTERNAL_PAGES[page].url : undefined, favicon: null, audible: false, pinned: false, fromPage, navigationVersion: 0 };
     // Mute Site applies to tabs opened later on the same site, not just the ones open now.
     if (this.mutedSites.has(hostOf(initialUrl))) view.webContents.setAudioMuted(true);
     this.tabs.set(id, tab);
@@ -207,13 +305,23 @@ export class TabManager {
       tab.loading = true;
       this.notify();
     });
+    view.webContents.on("did-start-navigation", ({ url, isMainFrame, isSameDocument }) => {
+      if (!isMainFrame) return;
+      tab.navigationVersion++;
+      if (isSameDocument) return;
+      tab.pendingUrl = url;
+      this.notify();
+    });
     view.webContents.on("did-stop-loading", () => {
       tab.loading = false;
+      // A stopped navigation (Esc) never commits, so the address bar returns to the current page.
+      tab.pendingUrl = undefined;
       this.applyVisibility();
       this.onVisitIfLoaded(tab);
       this.notify();
     });
     view.webContents.on("did-navigate", () => {
+      tab.pendingUrl = undefined;
       tab.navigationError = undefined;
       this.applyStoredZoom(tab);
       this.applyVisibility();
@@ -285,6 +393,7 @@ export class TabManager {
     // Only the shell draws the error UI; no synthetic URL is added to navigation history.
     view.webContents.on("did-fail-load", (_e, code, description, failedUrl, isMainFrame) => {
       if (!isMainFrame || code === -3 || !failedUrl) return;
+      tab.pendingUrl = undefined;
       tab.navigationError = describeNavigationError(code, description, failedUrl);
       tab.favicon = null;
       this.applyVisibility();
@@ -305,7 +414,7 @@ export class TabManager {
     });
     // Chrome gives what a page launches with window.open / target=_blank a tab beside the opener.
     // With no handler Electron would create an unmanaged BrowserWindow instead.
-    view.webContents.setWindowOpenHandler((details) => this.openFromPage(tab, details));
+    view.webContents.setWindowOpenHandler((details) => (tab.releaseTask || tab.borrowedForTask) ? { action: "deny" } : this.openFromPage(tab, details));
     // With no handler Chromium cancels HTTP authentication, so a Basic-auth site could not open.
     // The id is read now: the webContents object is gone by the time the page is destroyed.
     const webContentsId = view.webContents.id;
@@ -319,10 +428,12 @@ export class TabManager {
     // A file dropped on the page opens as a tab of its own instead of replacing the page, as in Chrome;
     // links between local files stay in the tab.
     view.webContents.on("will-redirect", (event) => {
-      if (isSettingsUrl(event.url)) event.preventDefault();
+      if (internalPageForUrl(event.url) || ((tab.releaseTask || tab.borrowedForTask) && !isTaskPageUrl(event.url))) event.preventDefault();
     });
     view.webContents.on("will-navigate", (event, url) => {
-      if (isSettingsUrl(url)) {
+      if ((tab.releaseTask || tab.borrowedForTask) && !isTaskPageUrl(url)) {
+        event.preventDefault();
+      } else if (internalPageForUrl(url)) {
         event.preventDefault();
       } else if (externalProtocolOf(url)) {
         event.preventDefault();
@@ -352,7 +463,7 @@ export class TabManager {
    * `deny` plus create(url) loses: window.opener, window.close() from the popup, and POST form targets.
    * Chrome opens Shift-click in a new window; it gets a foreground tab here like the other kinds. */
   private openFromPage(opener: Tab, details: Electron.HandlerDetails): Electron.WindowOpenHandlerResponse {
-    if (isSettingsUrl(details.url)) return { action: "deny" };
+    if (internalPageForUrl(details.url)) return { action: "deny" };
     // window.open("mailto:…") has no page to show, so the application opens instead of a blank tab.
     if (externalProtocolOf(details.url)) {
       this.options.openExternal(details.url, true);
@@ -583,26 +694,27 @@ export class TabManager {
     if (tab) void this.loadUrl(tab, url);
   }
   private loadUrl(tab: Tab, url: string): Promise<void> | undefined {
+    tab.revokeTaskBorrow?.();
     // An address such as mailto:someone@example.com has no page to load; the system opens it, as in Chrome.
     if (externalProtocolOf(url)) {
       this.options.openExternal(url, false);
       return;
     }
-    return tab.view.webContents.loadURL(isSettingsUrl(url) ? SETTINGS_URL : url).catch(() => { /* Navigation errors are handled by did-fail-load. */ });
+    if (tab.releaseTask && !isTaskPageUrl(url)) return Promise.resolve();
+    const page = internalPageForUrl(url);
+    return tab.view.webContents.loadURL(page ? INTERNAL_PAGES[page].url : url).catch(() => { /* Navigation errors are handled by did-fail-load. */ });
   }
 
   /** Trackpad swipe between pages: fingers moving right go back, left go forward, as in Chrome. */
   swipe(direction: string): void {
-    const history = this.activeTab()?.view.webContents.navigationHistory;
+    const tab = this.activeTab();
+    const history = tab?.view.webContents.navigationHistory;
+    if (direction === "right" || direction === "left") tab?.revokeTaskBorrow?.();
     if (direction === "right") history?.goBack();
     else if (direction === "left") history?.goForward();
   }
-  back(): void {
-    this.activeTab()?.view.webContents.navigationHistory.goBack();
-  }
-  forward(): void {
-    this.activeTab()?.view.webContents.navigationHistory.goForward();
-  }
+  back(): void { this.swipe("right"); }
+  forward(): void { this.swipe("left"); }
   reload(): void {
     if (this.activeId) this.reloadTab(this.activeId);
   }
@@ -610,7 +722,9 @@ export class TabManager {
   reloadTab(id: string, hard = false): void {
     const tab = this.tabs.get(id);
     if (!tab) return;
-    if (isSettingsUrl(this.displayUrl(tab))) this.options.onReloadSettings(id);
+    tab.revokeTaskBorrow?.();
+    const page = internalPageForUrl(tab.view.webContents.getURL());
+    if (page && !tab.navigationError && !tab.pendingUrl) this.options.onReloadInternalPage(page, id);
     else if (hard) tab.view.webContents.reloadIgnoringCache();
     else tab.view.webContents.reload();
   }
@@ -688,21 +802,21 @@ export class TabManager {
   emptyCacheHardReload(): void {
     const active = this.activeTab();
     if (!active) return;
-    if (isSettingsUrl(this.displayUrl(active))) {
+    if (internalPageForUrl(this.displayUrl(active))) {
       this.reloadTab(active.id);
       return;
     }
-    void active.view.webContents.session.clearCache().then(() => active.view.webContents.reloadIgnoringCache());
+    void active.view.webContents.session.clearCache().then(() => this.reloadTab(active.id, true));
   }
 
   /** Tabs as the agent process sees them (with CDP target ids). */
   listForAgent(): TabInfo[] {
     // Extension documents can call privileged chrome.* APIs. They are browser UI, never Agent
-    // targets. Settings belong to the browser shell, not the Agent either.
+    // targets. Internal pages belong to the browser shell, not the Agent either.
     return this.order.filter((id) => {
       const tab = this.tabs.get(id)!;
       return tab.targetId !== "" && [this.displayUrl(tab), tab.view.webContents.getURL()]
-        .every((url) => !isSettingsUrl(url) && URL.parse(url)?.protocol !== "chrome-extension:");
+        .every((url) => !internalPageForUrl(url) && URL.parse(url)?.protocol !== "chrome-extension:");
     }).map((id) => {
       const tab = this.tabs.get(id)!;
       return { id, targetId: tab.targetId, url: this.displayUrl(tab), title: this.summary(tab).title };
@@ -735,19 +849,28 @@ export class TabManager {
     this.applyVisibility();
   }
 
-  /** Settings and the new-tab page are drawn by the shell; their native views stay hidden.
+  /** Internal pages and the new-tab page are drawn by the shell; their native views stay hidden.
    * A page-opened popup on about:blank is content the opener wrote, not the new-tab page. */
   private applyVisibility(): void {
     for (const [tabId, tab] of this.tabs) {
       const url = tab.view.webContents.getURL();
-      const visible = !this.hidden && tabId === this.activeId && !tab.navigationError && !isSettingsUrl(url) && (tab.fromPage || !isNewTabPage(url));
-      tab.view.setVisible(visible);
+      const visible = !this.hidden && tabId === this.activeId && !tab.navigationError && !internalPageForUrl(url) && (tab.fromPage || !isNewTabPage(url));
+      // Background task views need an in-window viewport for CDP actionability, but must be
+      // below the shell renderer and ordinary pages so they cannot cover them or intercept input.
+      const taskControlled = Boolean(tab.releaseTask || tab.borrowedForTask);
+      if (taskControlled) {
+        const children = this.options.contentView.children;
+        const current = children.indexOf(tab.view);
+        const index = visible ? children.length - 1 : 0;
+        if (current !== index) this.options.contentView.addChildView(tab.view, index);
+      }
+      tab.view.setVisible(visible || taskControlled);
     }
   }
 
   private onVisitIfLoaded(tab: Tab): void {
     const { webContents } = tab.view;
-    if (tab.navigationError || webContents.isLoading() || isSettingsUrl(webContents.getURL())) return;
+    if (tab.navigationError || webContents.isLoading() || internalPageForUrl(webContents.getURL())) return;
     this.options.onVisit(webContents.getURL(), webContents.getTitle());
   }
 
@@ -762,29 +885,32 @@ export class TabManager {
   }
 
   private displayUrl(tab: Tab): string {
-    return tab.navigationError?.url ?? tab.view.webContents.getURL();
+    return tab.navigationError?.url ?? tab.pendingUrl ?? tab.view.webContents.getURL();
   }
 
   private summary(tab: Tab): TabSummary {
     const { webContents } = tab.view;
     const history = webContents.navigationHistory;
     const url = this.displayUrl(tab);
-    const settings = isSettingsUrl(url) && !tab.navigationError;
+    const page = tab.navigationError ? undefined : internalPageForUrl(webContents.getURL());
+    const internal = page ? INTERNAL_PAGES[page] : undefined;
     const host = hostOf(url);
     return {
       id: tab.id,
       webContentsId: webContents.id,
-      url: settings ? SETTINGS_URL : url,
-      title: settings ? "设置" : tab.navigationError ? hostOf(tab.navigationError.url) || "无法访问此网站" : webContents.getTitle(),
+      url: internal && !tab.pendingUrl ? internal.url : url,
+      ...(page ? { internalPage: page } : {}),
+      title: internal?.title ?? (tab.navigationError ? hostOf(tab.navigationError.url) || "无法访问此网站" : webContents.getTitle()),
       active: tab.id === this.activeId,
       canGoBack: history.canGoBack(),
       canGoForward: history.canGoForward(),
       loading: tab.loading,
       navigationError: tab.navigationError,
-      favicon: settings ? SETTINGS_FAVICON : tab.favicon,
+      favicon: page ? INTERNAL_FAVICONS[page] : tab.favicon,
       audible: tab.audible,
       muted: this.mutedSites.has(host),
       pinned: tab.pinned,
+      ...(tab.taskRole ? { taskRole: tab.taskRole } : {}),
       fromPage: tab.fromPage,
       zoomPercent: Math.round(Math.pow(1.2, webContents.getZoomLevel()) * 100),
     };
@@ -805,6 +931,11 @@ export class TabManager {
 }
 
 const SETTINGS_FAVICON = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#707984" stroke-width="2" stroke-linejoin="round"><path d="m9 3-.7 2.4-2 .9L4 5.8l-2 3.4 1.7 1.8v2L2 14.8l2 3.4 2.3-.5 2 .9L9 21h6l.7-2.4 2-.9 2.3.5 2-3.4-1.7-1.8v-2L22 9.2l-2-3.4-2.3.5-2-.9L15 3Z"/><circle cx="12" cy="12" r="3"/></svg>')}`;
+
+const INTERNAL_FAVICONS: Record<InternalPage, string> = {
+  settings: SETTINGS_FAVICON,
+  downloads: `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#707984" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-4-4 4 4 4-4M4 16v4h16v-4"/></svg>')}`,
+};
 
 /** The new tab opens on the in-shell Agent page (matrix N1), drawn by the renderer. */
 export const HOME_URL = "about:blank";

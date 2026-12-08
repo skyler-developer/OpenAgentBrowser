@@ -94,9 +94,13 @@ const bookmarks: BookmarksApi = {
 };
 
 const downloads: DownloadsApi = {
+  openTab: () => ipcRenderer.invoke(IPC.DOWNLOADS_OPEN_TAB),
+  openFolder: () => ipcRenderer.invoke(IPC.DOWNLOADS_OPEN_FOLDER),
+  clearFinished: () => ipcRenderer.invoke(IPC.DOWNLOADS_CLEAR_FINISHED),
   list: () => ipcRenderer.invoke(IPC.DOWNLOADS_LIST),
   action: (id, action) => ipcRenderer.invoke(IPC.DOWNLOADS_ACTION, id, action),
   onChanged: (listener) => on(IPC.DOWNLOADS_CHANGED, listener),
+  onReload: (listener) => on(IPC.DOWNLOADS_RELOAD, listener),
 };
 
 const permissions: PermissionsApi = {

@@ -31,11 +31,18 @@ export type {
   ModelProviderSettings,
 };
 
-export const SETTINGS_URL = "oab://settings";
+export const INTERNAL_PAGES = {
+  settings: { url: "oab://settings", title: "设置" },
+  downloads: { url: "oab://downloads", title: "下载记录" },
+} as const;
+
+export type InternalPage = keyof typeof INTERNAL_PAGES;
 
 /** Chromium adds a trailing slash when the internal scheme commits. */
-export function isSettingsUrl(url: string): boolean {
-  return /^oab:\/\/settings\/?$/i.test(url);
+export function internalPageForUrl(url: string): InternalPage | undefined {
+  if (/^oab:\/\/settings\/?$/i.test(url)) return "settings";
+  if (/^(?:oab|chrome):\/\/downloads\/?$/i.test(url)) return "downloads";
+  return undefined;
 }
 
 export interface NavigationError {
@@ -44,11 +51,14 @@ export interface NavigationError {
   code: string;
 }
 
+export type TaskPageRole = "scratch" | "result" | "login-handoff" | "user-original";
+
 export interface TabSummary {
   id: string;
   /** Native id used only by the trusted shell's extension-action strip. Product plugins omit it. */
   webContentsId: number;
   url: string;
+  internalPage?: InternalPage;
   title: string;
   active: boolean;
   canGoBack: boolean;
@@ -65,6 +75,8 @@ export interface TabSummary {
   muted: boolean;
   /** Pinned tabs sit at the top of the rail and shrink to favicon width. */
   pinned: boolean;
+  /** Task-owned display role. Finishing a task releases control without clearing this marker. */
+  taskRole?: TaskPageRole;
   /** Opened by the page itself (window.open / target=_blank), so its about:blank is page content. */
   fromPage: boolean;
   /** Zoom as a percentage (100 = default); Chrome shows it in the omnibox when it differs. */
@@ -233,7 +245,7 @@ export interface BookmarksApi {
 
 export type DownloadState = "progressing" | "paused" | "completed" | "cancelled" | "interrupted";
 
-/** A download row (H6): the bubble and the ⌘⇧J list share this shape. */
+/** A download row shared by the toolbar indicator and the downloads tab. */
 export interface DownloadEntry {
   id: number;
   filename: string;
@@ -245,10 +257,20 @@ export interface DownloadEntry {
   startedAt: string;
 }
 
+export function isActiveDownload(state: DownloadState): boolean {
+  return state === "progressing" || state === "paused";
+}
+
+export type DownloadAction = "pause" | "resume" | "cancel" | "open" | "show" | "copyLink" | "remove";
+
 export interface DownloadsApi {
+  openTab(): Promise<string>;
+  openFolder(): Promise<void>;
+  clearFinished(): Promise<void>;
   list(): Promise<DownloadEntry[]>;
-  action(id: number, action: "pause" | "resume" | "cancel" | "open" | "show"): Promise<void>;
+  action(id: number, action: DownloadAction): Promise<void>;
   onChanged(listener: (downloads: DownloadEntry[]) => void): () => void;
+  onReload(listener: (tabId: string) => void): () => void;
 }
 
 /** A pending permission prompt (E4): the renderer shows the dialog and answers with one of these. */
@@ -364,7 +386,7 @@ export interface AgentApi {
   reveal(path: string): Promise<void>;
 }
 
-export type TaskOutcome = "done" | "cancelled" | "failed";
+export type TaskOutcome = "done" | "done-warnings" | "needs-handoff" | "needs-review" | "cancelled" | "failed";
 
 export interface TaskMeta {
   id: string;
@@ -608,7 +630,7 @@ export interface SiteInfoPopupState {
 }
 
 export interface ShellApi {
-  /** Hides or shows the page views for browser history and downloads overlays. */
+  /** Hides or shows the page views for the browser history overlay. */
   setPageHidden(hidden: boolean): Promise<void>;
   newTemporaryWindow(): Promise<void>;
   /** Opens the native tab context menu, optionally including bounded product-provider items. */
@@ -649,7 +671,7 @@ export interface ShellApi {
   onOpenSettings(listener: () => void): () => void;
   /** ⌘Y: open the browser history page. */
   onOpenHistory(listener: () => void): () => void;
-  /** ⌘⇧J: open the downloads list. */
+  /** ⌘⇧J: open the downloads tab. */
   onOpenDownloads(listener: () => void): () => void;
   /** ⌘D: toggle a bookmark for the active page. */
   onToggleBookmark(listener: () => void): () => void;
@@ -775,6 +797,10 @@ export const IPC = {
   BOOKMARKS_ADD: "bookmarks:add",
   BOOKMARKS_REMOVE: "bookmarks:remove",
   BOOKMARKS_CHANGED: "bookmarks:changed",
+  DOWNLOADS_OPEN_TAB: "downloads:open-tab",
+  DOWNLOADS_OPEN_FOLDER: "downloads:open-folder",
+  DOWNLOADS_CLEAR_FINISHED: "downloads:clear-finished",
+  DOWNLOADS_RELOAD: "downloads:reload",
   DOWNLOADS_LIST: "downloads:list",
   DOWNLOADS_ACTION: "downloads:action",
   DOWNLOADS_CHANGED: "downloads:changed",

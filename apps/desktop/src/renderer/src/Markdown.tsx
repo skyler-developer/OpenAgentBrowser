@@ -1,34 +1,67 @@
 // Lightweight Markdown renderer for agent/user messages (panel UI v1 spec §5).
-// Supported subset, deliberately small: headings h1–h3, paragraphs, unordered/ordered lists,
-// fenced code blocks, blockquotes, horizontal rules and simple tables; inline code, bold,
-// italic and links. Everything becomes React nodes, so text is escaped by React itself:
-// no dangerouslySetInnerHTML, no HTML pass-through, no third-party parser.
+// Supported subset, deliberately small: headings h1–h3, paragraphs, unordered/ordered/task lists,
+// fenced code blocks, blockquotes, horizontal rules and simple tables; inline code, bold, italic,
+// strikethrough, links and bare URLs. Everything becomes React nodes, so text is escaped by React
+// itself: no dangerouslySetInnerHTML, no HTML pass-through, no third-party parser.
 // Each block ends with a "\n" text node so the row's textContent keeps paragraph breaks
 // (the capability bench asserts on that text).
+// Code blocks and tables carry their own actions (download, copy, fold or expand) the way the
+// reference panel does: the action sits on the block, separate from the message-level footer.
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { PanelIcon } from "./PanelIcon";
+import { highlightCode } from "./highlight";
+
+type ListItem = { text: string; checked?: boolean };
 
 type Block =
   | { type: "heading"; level: 1 | 2 | 3; text: string }
   | { type: "paragraph"; lines: string[] }
   | { type: "code"; lang: string; code: string }
-  | { type: "list"; ordered: boolean; items: string[] }
+  | { type: "list"; ordered: boolean; items: ListItem[] }
   | { type: "quote"; lines: string[] }
   | { type: "hr" }
   | { type: "table"; header: string[]; rows: string[][] };
 
+type TableBlock = Extract<Block, { type: "table" }>;
+
+/** A code block longer than this gets a fold toggle; short blocks never need one. */
+const CODE_FOLD_LINES = 10;
+
+const CODE_EXTENSIONS: Record<string, string> = {
+  js: "js", javascript: "js", mjs: "js", cjs: "js", ts: "ts", typescript: "ts", jsx: "jsx", tsx: "tsx",
+  python: "py", py: "py", bash: "sh", sh: "sh", shell: "sh", zsh: "sh", console: "sh",
+  json: "json", html: "html", css: "css", md: "md", markdown: "md", yaml: "yaml", yml: "yaml",
+  toml: "toml", rust: "rs", go: "go", java: "java", c: "c", cpp: "cpp", sql: "sql", xml: "xml",
+};
+
 export function Markdown({ text }: { text: string }) {
   const blocks = useMemo(() => parseBlocks(text), [text]);
+  // The table shown in the expanded dialog, kept as the block itself: streaming re-parses the text and
+  // would move an index onto another block, while the opened table stays what the user expanded.
+  const [expandedTable, setExpandedTable] = useState<TableBlock | null>(null);
+  const expandTrigger = useRef<HTMLElement | null>(null);
+
+  const expandTable = (block: TableBlock, trigger: HTMLElement) => {
+    expandTrigger.current = trigger;
+    setExpandedTable(block);
+  };
+  const closeTable = () => {
+    setExpandedTable(null);
+    expandTrigger.current?.focus({ preventScroll: true });
+  };
+
   return (
     <div className="md">
       {blocks.map((block, index) => (
-        <MdBlock key={index} block={block} />
+        <MdBlock key={index} block={block} onExpandTable={expandTable} />
       ))}
+      {expandedTable ? <MdTableDialog block={expandedTable} onClose={closeTable} /> : null}
     </div>
   );
 }
 
-function MdBlock({ block }: { block: Block }) {
+function MdBlock({ block, onExpandTable }: { block: Block; onExpandTable: (block: TableBlock, trigger: HTMLElement) => void }) {
   switch (block.type) {
     case "heading": {
       const Tag = (`h${block.level}`) as "h1" | "h2" | "h3";
@@ -54,12 +87,25 @@ function MdBlock({ block }: { block: Block }) {
         </>
       );
     case "code":
-      return <MdCode code={block.code} />;
+      return <MdCode lang={block.lang} code={block.code} />;
     case "list": {
-      const items = block.items.map((item, index) => <li key={index}>{parseInline(item)}</li>);
+      const items = block.items.map((item, index) =>
+        item.checked === undefined ? (
+          <li key={index}>{parseInline(item.text)}</li>
+        ) : (
+          <li key={index} className="md-task">
+            <span className={`md-task-box${item.checked ? " done" : ""}`} role="img" aria-label={item.checked ? "已完成" : "未完成"}>
+              {item.checked ? <PanelIcon name="check" /> : null}
+            </span>
+            <span>{parseInline(item.text)}</span>
+          </li>
+        ),
+      );
+      // A task item is a flex row, so it shows its checkbox instead of the list marker.
+      const Tag = block.ordered ? "ol" : "ul";
       return (
         <>
-          {block.ordered ? <ol className="md-list">{items}</ol> : <ul className="md-list">{items}</ul>}
+          <Tag className="md-list">{items}</Tag>
           {"\n"}
         </>
       );
@@ -85,54 +131,207 @@ function MdBlock({ block }: { block: Block }) {
     case "table":
       return (
         <>
-          <div className="md-table-wrap" tabIndex={0}>
-            <table className="md-table">
-              <thead>
-                <tr>
-                  {block.header.map((cell, index) => (
-                    <th key={index}>{parseInline(cell)}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {block.rows.map((row, rowIndex) => (
-                  <tr key={rowIndex}>
-                    {row.map((cell, cellIndex) => (
-                      <td key={cellIndex}>{parseInline(cell)}</td>
-                    ))}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <MdTable block={block} onExpand={onExpandTable} />
           {"\n"}
         </>
       );
   }
 }
 
-function MdCode({ code }: { code: string }) {
+function MdCode({ lang, code }: { lang: string; code: string }) {
   const [copied, setCopied] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
+  const foldable = code.split("\n").length > CODE_FOLD_LINES;
+  // Streaming re-renders the block on every token, so colouring is keyed to the code it colours.
+  const tokens = useMemo(() => highlightCode(lang, code), [lang, code]);
+  const copy = () => {
+    void copyText(code).then((ok) => {
+      if (!ok) return;
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1200);
+    });
+  };
   return (
     <div className="md-code">
-      <pre className="md-code-pre" tabIndex={0}>
-        <code>{code}</code>
+      <div className="md-code-head">
+        <span className="md-code-lang">{lang.toUpperCase() || "CODE"}</span>
+        <div className="md-code-actions">
+          <button
+            className="md-code-action"
+            title="下载代码"
+            aria-label="下载代码"
+            onClick={() => downloadText(codeFileName(lang), code)}
+          >
+            <PanelIcon name="download" />
+            下载
+          </button>
+          <button className="md-code-action" title="复制代码" aria-label="复制代码" onClick={copy}>
+            <PanelIcon name={copied ? "check" : "copy"} />
+            {copied ? "已复制" : "复制"}
+          </button>
+          {foldable ? (
+            <button
+              className="md-code-action"
+              title={collapsed ? "展开代码" : "收起代码"}
+              aria-label={collapsed ? "展开代码" : "收起代码"}
+              aria-expanded={!collapsed}
+              onClick={() => setCollapsed((value) => !value)}
+            >
+              <PanelIcon name={collapsed ? "down" : "up"} />
+            </button>
+          ) : null}
+        </div>
+      </div>
+      {/* A folded block keeps its text in the tree so copying the conversation still includes it. */}
+      <pre className="md-code-pre" tabIndex={0} hidden={collapsed}>
+        <code>
+          {tokens
+            ? tokens.map((token, index) => token.kind === "text" ? token.text : (
+                <span className={`tok tok-${token.kind}`} key={index}>{token.text}</span>
+              ))
+            : code}
+        </code>
       </pre>
-      <button
-        className="md-copy"
-        aria-label="复制代码"
-        onClick={() => {
-          void copyText(code).then((ok) => {
-            if (!ok) return;
-            setCopied(true);
-            window.setTimeout(() => setCopied(false), 1200);
-          });
-        }}
-      >
-        {copied ? "已复制" : "复制"}
-      </button>
     </div>
   );
+}
+
+function MdTable({ block, onExpand }: { block: TableBlock; onExpand: (block: TableBlock, trigger: HTMLElement) => void }) {
+  const [copied, setCopied] = useState(false);
+  const copy = () => {
+    void copyText(tableMarkdown(block)).then((ok) => {
+      if (!ok) return;
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1200);
+    });
+  };
+  return (
+    <div className="md-table-box">
+      <div className="md-table-actions" role="toolbar" aria-label="表格操作">
+        <button className="md-table-action" title="展开表格" aria-label="展开表格" onClick={(event) => onExpand(block, event.currentTarget)}>
+          <PanelIcon name="expand" />
+        </button>
+        <button className="md-table-action" title="下载表格为 CSV" aria-label="下载表格为 CSV" onClick={() => downloadText("table.csv", tableCsv(block))}>
+          <PanelIcon name="download" />
+        </button>
+        <button className="md-table-action" title="复制表格" aria-label="复制表格" onClick={copy}>
+          <PanelIcon name={copied ? "check" : "copy"} />
+        </button>
+      </div>
+      <div className="md-table-wrap" tabIndex={0}>
+        <MdTableBody block={block} />
+      </div>
+    </div>
+  );
+}
+
+function MdTableBody({ block }: { block: TableBlock }) {
+  return (
+    <table className="md-table">
+      <thead>
+        <tr>
+          {block.header.map((cell, index) => (
+            <th key={index}>{parseInline(cell)}</th>
+          ))}
+        </tr>
+      </thead>
+      <tbody>
+        {block.rows.map((row, rowIndex) => (
+          <tr key={rowIndex}>
+            {row.map((cell, cellIndex) => (
+              <td key={cellIndex}>{parseInline(cell)}</td>
+            ))}
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+function MdTableDialog({ block, onClose }: { block: TableBlock; onClose: () => void }) {
+  const dialog = useRef<HTMLDivElement | null>(null);
+  const closeButton = useRef<HTMLButtonElement | null>(null);
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    closeButton.current?.focus({ preventScroll: true });
+  }, []);
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        onClose();
+      } else if (event.key === "Tab") {
+        // The dialog is modal for the panel: Tab cycles its buttons instead of reaching the panel behind it.
+        const focusable = Array.from(dialog.current?.querySelectorAll<HTMLElement>("button:not([disabled])") ?? []);
+        const current = focusable.indexOf(document.activeElement as HTMLElement);
+        const next = event.shiftKey ? (current <= 0 ? focusable.length - 1 : current - 1) : (current + 1) % focusable.length;
+        event.preventDefault();
+        focusable[next]?.focus();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
+  const copy = () => {
+    void copyText(tableMarkdown(block)).then((ok) => {
+      if (!ok) return;
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1200);
+    });
+  };
+  return (
+    <div ref={dialog} className="md-table-dialog" role="dialog" aria-modal="true" aria-label="展开表格" onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+      <div className="md-table-dialog-body">
+        <div className="md-table-dialog-head">
+          <span className="md-table-dialog-title">展开表格</span>
+          <div className="md-code-actions">
+            <button className="md-code-action" title="下载表格为 CSV" aria-label="下载表格为 CSV" onClick={() => downloadText("table.csv", tableCsv(block))}>
+              <PanelIcon name="download" />
+              下载
+            </button>
+            <button className="md-code-action" title="复制表格" aria-label="复制表格" onClick={copy}>
+              <PanelIcon name={copied ? "check" : "copy"} />
+              {copied ? "已复制" : "复制表格"}
+            </button>
+            <button ref={closeButton} className="md-code-action" title="关闭" aria-label="关闭" onClick={onClose}>
+              <PanelIcon name="close" />
+            </button>
+          </div>
+        </div>
+        <div className="md-table-dialog-scroll">
+          <MdTableBody block={block} />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Saves text as a file through the shell's download manager: the anchor starts a download on the
+ * panel's own session, which the shell already tracks and lists on the Downloads page. */
+function downloadText(name: string, text: string): void {
+  const url = URL.createObjectURL(new Blob([text], { type: "text/plain;charset=utf-8" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function codeFileName(lang: string): string {
+  return `code.${CODE_EXTENSIONS[lang.toLowerCase()] ?? "txt"}`;
+}
+
+/** The table as Markdown source: what "copy table" puts on the clipboard. */
+function tableMarkdown(block: TableBlock): string {
+  const line = (cells: string[]) => `| ${cells.join(" | ")} |`;
+  return [line(block.header), `| ${block.header.map(() => "---").join(" | ")} |`, ...block.rows.map(line)].join("\n");
+}
+
+/** The table as CSV with a byte-order mark, so spreadsheet apps read non-ASCII cells. */
+function tableCsv(block: TableBlock): string {
+  const line = (cells: string[]) => cells.map((cell) => `"${cell.replace(/"/g, '""')}"`).join(",");
+  return `\uFEFF${[line(block.header), ...block.rows.map(line)].join("\n")}`;
 }
 
 /** Clipboard without IPC: the async API needs a secure context, so fall back to the legacy path
@@ -163,6 +362,7 @@ const HEADING = /^(#{1,3})\s+(.*)$/;
 const HR = /^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/;
 const UL = /^\s*[-*+]\s+(.*)$/;
 const OL = /^\s*(\d+)[.)]\s+(.*)$/;
+const TASK = /^\[([ xX])\]\s+(.*)$/;
 const QUOTE = /^\s*>\s?(.*)$/;
 const TABLE_ROW = /^\s*\|(.+)\|\s*$/;
 const TABLE_SEP = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
@@ -224,13 +424,17 @@ function parseBlocks(text: string): Block[] {
     }
 
     if (UL.test(line)) {
-      const items = takeWhile((candidate) => UL.test(candidate)).map((row) => UL.exec(row)![1] ?? "");
+      const items = takeWhile((candidate) => UL.test(candidate)).map((row) => {
+        const text = UL.exec(row)![1] ?? "";
+        const task = TASK.exec(text);
+        return task ? { text: task[2] ?? "", checked: task[1] !== " " } : { text };
+      });
       blocks.push({ type: "list", ordered: false, items });
       continue;
     }
 
     if (OL.test(line)) {
-      const items = takeWhile((candidate) => OL.test(candidate)).map((row) => OL.exec(row)![2] ?? "");
+      const items = takeWhile((candidate) => OL.test(candidate)).map((row) => ({ text: OL.exec(row)![2] ?? "" }));
       blocks.push({ type: "list", ordered: true, items });
       continue;
     }
@@ -254,15 +458,17 @@ function splitRow(line: string): string[] {
   return inner.split("|").map((cell) => cell.trim());
 }
 
-/** Inline pass: code spans win over everything (their content is literal), then bold, italic and
- * links. Anything else stays text; React escapes it. Only http(s)/mailto links become anchors. */
+/** Inline pass: code spans win over everything (their content is literal), then bold, italic,
+ * strikethrough, links and bare URLs. Anything else stays text; React escapes it. Only
+ * http(s)/mailto links become anchors; a bare URL is the same anchor in a monospace chip. */
 function parseInline(text: string): React.ReactNode[] {
   const nodes: React.ReactNode[] = [];
-  const pattern = /(`[^`]+`)|(\*\*[^*]+\*\*)|(\*[^*\n]+\*)|(\[[^\]]+\]\(([^)\s]+)\))/g;
+  const pattern = /(`[^`]+`)|(\*\*[^*]+\*\*)|(\*[^*\n]+\*)|(~~[^~\n]+~~)|(\[[^\]]+\]\(([^)\s]+)\))|(https?:\/\/[^\s<>()[\]`'“”‘’，。；：！？、]+)/g;
   let last = 0;
   for (let match = pattern.exec(text); match; match = pattern.exec(text)) {
+    const raw = match[0]!;
+    const token = trimUrlEnd(raw);
     if (match.index > last) nodes.push(text.slice(last, match.index));
-    const token = match[0];
     if (token.startsWith("`")) {
       nodes.push(
         <code className="md-inline-code" key={nodes.length}>
@@ -273,31 +479,42 @@ function parseInline(text: string): React.ReactNode[] {
       nodes.push(<strong key={nodes.length}>{parseInline(token.slice(2, -2))}</strong>);
     } else if (token.startsWith("*")) {
       nodes.push(<em key={nodes.length}>{parseInline(token.slice(1, -1))}</em>);
-    } else {
+    } else if (token.startsWith("~~")) {
+      nodes.push(<del className="md-del" key={nodes.length}>{parseInline(token.slice(2, -2))}</del>);
+    } else if (token.startsWith("[")) {
       const label = /\[([^\]]+)\]/.exec(token)?.[1] ?? token;
-      const href = match[5] ?? "";
-      nodes.push(
-        /^(https?:|mailto:)/i.test(href) ? (
-          <a
-            className="md-link"
-            key={nodes.length}
-            href={href}
-            rel="noopener noreferrer"
-            onClick={(event) => {
-              // Links open in a new tab (not the current page): the panel is a reading surface.
-              event.preventDefault();
-              void window.oab.tabs.create(href);
-            }}
-          >
-            {label}
-          </a>
-        ) : (
-          <span key={nodes.length}>{label}</span>
-        ),
-      );
+      nodes.push(linkNode(match[6] ?? "", label, nodes.length));
+    } else {
+      nodes.push(linkNode(token, token, nodes.length, true));
     }
-    last = match.index + token.length;
+    if (raw.length > token.length) nodes.push(raw.slice(token.length));
+    last = match.index + raw.length;
   }
   if (last < text.length) nodes.push(text.slice(last));
   return nodes;
+}
+
+/** Sentence punctuation right after a bare URL belongs to the sentence, not the address. */
+function trimUrlEnd(token: string): string {
+  return /^https?:\/\//.test(token) ? token.replace(/[.,;:!?]+$/, "") : token;
+}
+
+function linkNode(href: string, label: string, key: number, bare = false): React.ReactNode {
+  if (!/^(https?:|mailto:)/i.test(href)) return <span key={key}>{label}</span>;
+  return (
+    <a
+      className={bare ? "md-link md-link-bare" : "md-link"}
+      key={key}
+      href={href}
+      title={href}
+      rel="noopener noreferrer"
+      onClick={(event) => {
+        // Links open in a new tab (not the current page): the panel is a reading surface.
+        event.preventDefault();
+        void window.oab.tabs.create(href);
+      }}
+    >
+      {label}
+    </a>
+  );
 }

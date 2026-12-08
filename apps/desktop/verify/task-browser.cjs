@@ -1,0 +1,417 @@
+// Real Electron shell + utility + pi + REPL over the task-scoped transport, using only loopback fixtures.
+const assert = require("node:assert/strict");
+const { createServer } = require("node:http");
+const { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } = require("node:fs");
+const { tmpdir } = require("node:os");
+const { join } = require("node:path");
+const { setTimeout: delay } = require("node:timers/promises");
+const { app, BrowserWindow, webContents } = require("electron");
+const { removeProfile } = require("./cleanup-profile.cjs");
+
+const profile = mkdtempSync(join(tmpdir(), "oab-task-browser-"));
+const workspaceDir = join(profile, "workspace");
+mkdirSync(workspaceDir);
+writeFileSync(join(profile, "settings.json"), JSON.stringify({ workspaceDir }));
+app.setPath("userData", profile);
+app.on("before-quit", (event) => event.preventDefault());
+require("../out/main/index.js");
+
+async function waitFor(label, predicate) {
+  const end = Date.now() + 15_000;
+  while (Date.now() < end) {
+    const value = await predicate();
+    if (value) return value;
+    await delay(25);
+  }
+  assert.fail(`Timed out: ${label}`);
+}
+
+function stream(res, delta, finish_reason) {
+  const base = { id: "chatcmpl-task-test", object: "chat.completion.chunk" };
+  const usage = { prompt_tokens: 20, completion_tokens: 10, total_tokens: 30 };
+  const chunks = [{ ...base, choices: [{ index: 0, delta: { role: "assistant", ...delta }, finish_reason: null }] }, { ...base, choices: [{ index: 0, delta: {}, finish_reason }], usage }];
+  res.writeHead(200, { "content-type": "text/event-stream" }).end(chunks.map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join("") + "data: [DONE]\n\n");
+}
+
+const requests = [];
+const hits = [];
+let base;
+let denied;
+let switched = false;
+let navigated = false;
+const script = () => `
+  assert.equal(context.pages().length, 0);
+  assert.equal(pages().length, 0);
+  assert.equal(page, undefined);
+  assert.equal(browser.contexts().length, 1);
+  usePage(await context.newPage());
+  await page.goto(${JSON.stringify(base + "/work")});
+  await page.locator('#count').waitFor({ state: 'attached', timeout: 5000 });
+  const geometry = await page.evaluate(() => ({ w: innerWidth, h: innerHeight, box: document.querySelector('button').getBoundingClientRect().toJSON() }));
+  assert.ok(geometry.box.width && geometry.box.height, JSON.stringify(geometry));
+  assert.match(await page.title(), /Task fixture/);
+  assert.throws(() => page.request.get(page.url()), /Use page.evaluate/);
+  await assert.rejects(browser.newBrowserCDPSession(), /unavailable/);
+  await assert.rejects(context.newCDPSession(page), /unavailable/);
+  await assert.rejects(browser.newContext(), /unavailable/);
+  assert.equal(await page.evaluate(() => navigator.serviceWorker.register('/task-sw.js').then(() => false, () => true)), true, 'task documents cannot register Service Workers');
+  const initial = page;
+  const extra = await context.newPage();
+  assert.equal(await extra.evaluate(() => location.href), 'about:blank');
+  await extra.goto(${JSON.stringify(base + "/extra")});
+  assert.equal(await extra.locator('body').innerText(), 'cookie present');
+  await extra.goto(${JSON.stringify(base + "/document-with-frame")});
+  assert.equal(await extra.frameLocator('iframe').locator('body').innerText(), 'nested content');
+  const shot = await extra.screenshot({ timeout: 5000 });
+  assert.ok(shot.length > 100);
+  await extra.goto(${JSON.stringify(base + "/extra")});
+  assert.equal(pages().length, 2);
+  usePage(initial);
+  await page.getByRole('button', { name: 'Apply' }).click({ timeout: 5000 });
+  assert.equal(await page.locator('#count').innerText(), '1');
+  assert.equal(await page.evaluate(url => fetch(url).then(() => false, () => true), ${JSON.stringify(base + "/redirect")}), true);
+  assert.equal(await page.evaluate(url => window.open(url) === null, ${JSON.stringify(denied + "/popup")}), true);
+  globalThis.firstPage = page;
+  return { outcome: 'dedicated-ok', count: 1 };
+`;
+const server = createServer(async (req, res) => {
+  if (req.url === "/v1/chat/completions") {
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    const body = JSON.parse(raw);
+    const userContent = body.messages.find((message) => message.role === "user")?.content;
+    const text = typeof userContent === "string" ? userContent : userContent?.find((part) => part.type === "text")?.text;
+    const intent = text?.split("\n", 1)[0];
+    const turn = body.messages.filter((message) => message.role === "tool").length;
+    requests.push({ intent, tools: body.tools?.map(({ function: tool }) => tool.name) ?? [], result: body.messages.findLast((message) => message.role === "tool")?.content });
+    const request = (name, args) => stream(res, { tool_calls: [{ index: 0, id: `call-${requests.length}`, type: "function", function: { name, arguments: JSON.stringify(args) } }] }, "tool_calls");
+    if (intent === "chat-mode") return stream(res, { content: "chat-ok" }, "stop");
+    if (intent === "read-mode") return turn === 0 ? request("browser_js", { action: "read_source" }) : stream(res, { content: "read-ok" }, "stop");
+    if (intent === "blocked-source") return turn === 0 ? request("browser_js", { scope: "source", effect: "read", code: "return await page.title();" }) : stream(res, { content: "blocked-ok" }, "stop");
+    if (intent === "scope-switch") {
+      if (turn === 0) return request("browser_js", { scope: "source", effect: "read", code: `await page.goto(${JSON.stringify(base + "/source-result")}); return 'navigated';` });
+      if (turn === 1) return request("browser_js", { effect: "read", code: "assert.equal(pages().length, 0); return 'dedicated-empty';" });
+      if (turn === 2) return request("browser_js", { scope: "source", effect: "read", code: `assert.equal(page.url(), ${JSON.stringify(base + "/source-result")}); return 'original-retained';` });
+      return stream(res, { content: "scope-ok" }, "stop");
+    }
+    if (intent === "source-takeover") {
+      if (turn === 0) return request("browser_js", { scope: "source", effect: "read", code: "assert.equal(pages().length, 1); return 'attached';" });
+      if (turn === 1) {
+        await waitFor("user navigates original tab", () => navigated);
+        return request("browser_js", { scope: "source", effect: "read", code: "assert.equal(pages().length, 0); return 'released';" });
+      }
+      return stream(res, { content: "takeover-ok" }, "stop");
+    }
+    if (intent === "source-mode") {
+      if (turn > 0) return stream(res, { content: "source-ok" }, "stop");
+      await waitFor("user switches tabs", () => switched);
+      return request("browser_js", { scope: "source", effect: "mutate", request_id: "fill-original", code: `
+        assert.equal(pages().length, 1);
+        assert.equal(page.url(), ${JSON.stringify(base + "/original")});
+        assert.equal(await page.locator('#draft').inputValue(), 'user typed');
+        assert.equal(await page.evaluate(() => sessionStorage.getItem('draft')), 'original session');
+        await assert.rejects(context.newPage(), /task scope/);
+        assert.equal(await page.evaluate(url => fetch(url).then(() => false, () => true), ${JSON.stringify(base + "/redirect")}), true);
+        await page.locator('#draft').fill('agent filled', { timeout: 5000 });
+        await page.getByRole('button', { name: 'Apply' }).click({ timeout: 5000 });
+        return await page.locator('#count').innerText();
+      ` });
+    }
+    if (intent === "http-errors") return turn === 0 ? request("browser_js", { effect: "read", request_id: "http-errors", code: `
+      const p = await context.newPage(); usePage(p);
+      const statuses = {};
+      for (const path of ['/404', '/500', '/429', '/503-retry', '/503-plain']) {
+        statuses[path] = (await p.goto(${JSON.stringify(base)} + path + '?secret=do-not-record')).status();
+      }
+      await p.goto(${JSON.stringify(base + "/empty")});
+      const failedPage = await context.newPage();
+      try { await failedPage.goto(${JSON.stringify(base + "/nav-abort")}); } catch {}
+      await failedPage.close();
+      await p.goto(${JSON.stringify(base + "/empty")});
+      const api = await p.evaluate(async (origin) => {
+        const http = await fetch(origin + '/api-500?token=do-not-record').then(r => r.status);
+        const post = await fetch(origin + '/api-post-500?token=do-not-record', { method: 'POST', body: 'fixture' }).then(r => r.status);
+        const auth = await fetch(origin + '/api-401').then(r => r.status);
+        const failed = await fetch(origin + '/api-abort').then(() => false, () => true);
+        const image = document.createElement('img');
+        image.src = origin + '/missing-image?secret=do-not-record';
+        const imageDone = new Promise(resolve => { image.onload = () => resolve(false); image.onerror = () => resolve(true); });
+        document.body.appendChild(image);
+        return { http, post, auth, failed, imageFailed: await imageDone };
+      }, ${JSON.stringify(base)});
+      return { statuses, api };
+    ` }) : stream(res, { content: "http-errors-ok" }, "stop");
+    if (intent === "auth-handoff" || intent === "access-handoff") {
+      const path = intent === "auth-handoff" ? "/401" : "/403";
+      return turn === 0 ? request("browser_js", { effect: "read", request_id: intent, code: `const p = await context.newPage(); usePage(p); const response = await p.goto(${JSON.stringify(base + path)}); return response.status();` }) : stream(res, { content: "handoff-ok" }, "stop");
+    }
+    if (intent === "timeout-catch") return turn === 0 ? request("browser_js", { effect: "read", request_id: "timeout-catch", deadline_ms: 5000, code: `
+      const p = await context.newPage(); usePage(p);
+      try { await p.goto(${JSON.stringify(base + "/slow-nav?secret=do-not-record")}, { timeout: 100 }); }
+      catch (error) { if (error.name !== 'TimeoutError') throw error; }
+      try { await p.waitForURL(${JSON.stringify(base + "/never-ready")}, { timeout: 100 }); }
+      catch (error) { if (error.name !== 'TimeoutError') throw error; }
+      return 'caught-and-returned';
+    ` }) : stream(res, { content: "timeout-ok" }, "stop");
+    if (intent === "missing-content") return turn === 0 ? request("browser_js", { effect: "read", request_id: "missing-content", code: `
+      const p = await context.newPage(); usePage(p); await p.goto(${JSON.stringify(base + "/empty")});
+      if (await p.locator('#required-result').count() === 0) reportIssue('TARGET_NOT_READY');
+      return 'missing-reported';
+    ` }) : stream(res, { content: "missing-ok" }, "stop");
+    if (intent === "async-receipt") {
+      const code = "await new Promise(resolve => setTimeout(resolve, 600)); return 'async-finished';";
+      if (turn === 0) return request("browser_js", { effect: "read", request_id: "async-job", wait_ms: 30, deadline_ms: 5000, code });
+      if (turn === 1) return request("browser_js", { effect: "read", request_id: "async-job", wait_ms: 0, deadline_ms: 5000, code });
+      if (turn === 2) return request("browser_js", { action: "query_receipt", request_id: "async-job", wait_ms: 5000 });
+      return stream(res, { content: "async-ok" }, "stop");
+    }
+    if (intent === "deadline-mode") return turn === 0 ? request("browser_js", { effect: "read", request_id: "deadline-job", wait_ms: 5000, deadline_ms: 1500, code: `
+      const p = await context.newPage(); usePage(p); await p.goto(${JSON.stringify(base + "/work")}); while (true) {}
+    ` }) : stream(res, { content: "deadline-ok" }, "stop");
+    if (intent === "worker-exit-mode") return turn === 0 ? request("browser_js", { effect: "read", request_id: "worker-exit-job", code: `
+      const p = await context.newPage(); usePage(p); await p.goto(${JSON.stringify(base + "/work")}); process.exit(7);
+    ` }) : stream(res, { content: "worker-exit-ok" }, "stop");
+    if (intent === "role-mode") return turn === 0 ? request("browser_js", { effect: "read", request_id: "role-job", code: `
+      const resultPage = await context.newPage(); await resultPage.goto(${JSON.stringify(base + "/work")}); usePage(resultPage); setPageRole('result');
+      const scratch = await context.newPage(); await scratch.goto(${JSON.stringify(base + "/extra")});
+      try { return { opened: pages().length, resultUrl: resultPage.url() }; }
+      finally { await scratch.close(); }
+    ` }) : stream(res, { content: "roles-ok" }, "stop");
+    if (intent === "page-events") return turn === 0 ? request("browser_js", { effect: "read", request_id: "page-events", code: `
+      const p = await context.newPage(); usePage(p); await p.goto(${JSON.stringify(base + "/unstable")}); await p.waitForTimeout(250); return 'events-collected';
+    ` }) : stream(res, { content: "events-ok" }, "stop");
+    if (intent === "crash-mode") return turn === 0 ? request("browser_js", { effect: "read", request_id: "crash-job", code: `
+      const p = await context.newPage(); usePage(p); await p.goto(${JSON.stringify(base + "/crash-ready")}); await p.waitForTimeout(1500); return 'crash-observed';
+    ` }) : stream(res, { content: "crash-ok" }, "stop");
+    if (intent === "stop-mode") return turn === 0 ? request("browser_js", { effect: "read", code: `const p = await context.newPage(); await p.goto(${JSON.stringify(base + "/stop-ready")}); while (true) {}` }) : stream(res, { content: "unexpected completion" }, "stop");
+    if (turn < 2) return request("browser_js", { effect: "mutate", request_id: "apply-once", code: script() });
+    if (turn === 2) return request("browser_js", { effect: "read", code: "assert.equal(await firstPage.locator('#count').innerText(), '1'); return 'retained';" });
+    if (turn === 3) return request("browser_js", { action: "finish" });
+    return stream(res, { content: "local-ok" }, "stop");
+  }
+  hits.push(req.url);
+  const headers = { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "access-control-allow-origin": "*" };
+  if (req.url === "/redirect") return res.writeHead(302, { location: `${denied}/deny-target` }).end();
+  const path = new URL(req.url, base).pathname;
+  if (path === "/404" || path === "/500" || path === "/503-plain") return res.writeHead(path === "/404" ? 404 : path === "/500" ? 500 : 503, headers).end(`fixture ${path}`);
+  if (path === "/401" || path === "/403" || path === "/429") return res.writeHead(Number(path.slice(1)), headers).end(`fixture ${path}`);
+  if (path === "/503-retry") return res.writeHead(503, { ...headers, "retry-after": "1" }).end("fixture rate limit");
+  if (path === "/api-500" || path === "/api-post-500") return res.writeHead(500, { ...headers, "content-type": "application/json" }).end('{"error":"fixture"}');
+  if (path === "/api-401") return res.writeHead(401, { ...headers, "content-type": "application/json" }).end('{"error":"signed out"}');
+  if (path === "/api-abort" || path === "/nav-abort") { req.socket.destroy(); return; }
+  if (path === "/missing-image") return res.writeHead(404, headers).end("missing");
+  if (path === "/slow-nav") { setTimeout(() => res.writeHead(200, headers).end("slow fixture"), 800); return; }
+  if (path === "/unstable") return res.writeHead(200, headers).end("<!doctype html><title>Unstable</title><script>setTimeout(() => alert('fixture dialog'), 0); setTimeout(() => { throw new Error('fixture page error') }, 20)</script>");
+  if (req.url === "/task-sw.js") return res.writeHead(200, { ...headers, "content-type": "text/javascript" }).end("self.addEventListener('install', () => self.skipWaiting());");
+  if (req.url === "/sign-in") headers["set-cookie"] = "demo=present; HttpOnly; SameSite=Lax; Path=/";
+  if (req.url === "/extra") return res.writeHead(200, headers).end(req.headers.cookie?.includes("demo=present") ? "cookie present" : "missing cookie");
+  if (req.url === "/document-with-frame") return res.writeHead(200, headers).end('<iframe src="/nested"></iframe>');
+  if (req.url === "/nested") return res.writeHead(200, headers).end("nested content");
+  return res.writeHead(200, headers).end(`<!doctype html><title>Task fixture</title><button onclick="count.textContent=Number(count.textContent)+1">Apply</button><div id=count>0</div><input id=draft><p>${req.url === "/original" ? "Original-only content" : "Fixture content"}</p>`);
+});
+
+async function main() {
+  await new Promise((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
+  base = `http://127.0.0.1:${server.address().port}`;
+  denied = `http://localhost:${server.address().port}`;
+  const window = await waitFor("shell window", () => BrowserWindow.getAllWindows()[0]);
+  const js = (fn, ...args) => window.webContents.executeJavaScript(`(${fn})(...${JSON.stringify(args)})`);
+  await waitFor("shell preload", () => js(() => Boolean(window.oab?.settings)));
+  await js((baseUrl) => window.oab.settings.save({ blockedSites: ["localhost"], selectedModel: { providerId: "custom-task-test", modelId: "test" }, customProviders: [{ id: "custom-task-test", name: "Fixture", api: "openai-completions", baseUrl, models: [{ id: "test" }] }] }), `${base}/v1`);
+  const original = await js((url) => window.oab.tabs.create(url), `${base}/sign-in`);
+  const other = await js((url) => window.oab.tabs.create(url), `${denied}/ordinary`);
+  const origContents = await waitFor("signed-in ordinary page", () => webContents.getAllWebContents().find((contents) => contents.getURL() === `${base}/sign-in` && !contents.isLoading()));
+  await origContents.loadURL(`${base}/original`);
+  await waitFor("ordinary blocked-domain page", () => webContents.getAllWebContents().find((contents) => contents.getURL() === `${denied}/ordinary`));
+  await js((id) => window.oab.tabs.activate(id), original.id);
+  const run = (text, mode) => js((text, mode) => window.oab.agent.prompt(text, { mode }), text, mode);
+  const readTask = (id) => JSON.parse(readFileSync(join(profile, "tasks", id, "task.json"), "utf8"));
+  const outcome = (id) => waitFor(`terminal task ${id}`, () => readTask(id).outcome);
+  const readLog = (id, file) => readFileSync(join(profile, "tasks", id, file), "utf8").trim().split("\n").map(JSON.parse);
+  const list = () => js(() => window.oab.tabs.list());
+  const originalTabs = (await list()).map(({ id }) => id);
+  const read = await run("read-mode", "local");
+  assert.equal(await outcome(read), "done");
+  assert.match(JSON.stringify(requests.find(({ intent, result }) => intent === "read-mode" && result)?.result), /Original-only content/);
+  assert.deepEqual((await list()).map(({ id }) => id), originalTabs);
+  await origContents.executeJavaScript("document.querySelector('#draft').value='user typed'; sessionStorage.setItem('draft', 'original session');");
+  const source = await run("source-mode", "local");
+  await js((id) => window.oab.tabs.activate(id), other.id);
+  switched = true;
+  assert.equal(await outcome(source), "done-warnings");
+  const sourceResult = readLog(source, "browser-receipts.jsonl").find(({ result }) => result)?.result;
+  assert.equal(sourceResult.status, "ok");
+  assert.equal(sourceResult.value, "1");
+  assert.equal(await origContents.executeJavaScript("document.querySelector('#draft').value"), "agent filled");
+  assert.deepEqual((await list()).map(({ id }) => id), originalTabs);
+  assert.equal((await list()).find(({ active }) => active).id, other.id);
+  const blocked = await run("blocked-source", "local");
+  assert.equal(await outcome(blocked), "done-warnings");
+  assert.match(readLog(blocked, "browser-receipts.jsonl").find(({ result }) => result)?.result?.message, /localhost.*blocklist/);
+  assert.deepEqual((await list()).map(({ id }) => id), originalTabs);
+  await js((id) => window.oab.tabs.activate(id), original.id);
+  const task = await run("local-mode", "local");
+  try { assert.equal(await outcome(task), "done-warnings"); } catch (error) {
+    for (const name of ["task.jsonl", "browser-receipts.jsonl"]) {
+      const file = join(profile, "tasks", task, name);
+      if (existsSync(file)) console.error(readFileSync(file, "utf8"));
+    }
+    console.error({ requests, hits });
+    throw error;
+  }
+  const receipts = readLog(task, "browser-receipts.jsonl");
+  const applyResult = receipts.find(({ id, result }) => id === "apply-once" && result)?.result;
+  assert.equal(applyResult.status, "ok");
+  assert.equal(applyResult.value, '{"outcome":"dedicated-ok","count":1}');
+  assert.equal(receipts.filter(({ id }) => id === "apply-once").length, 3, "queued, running and final are appended in order");
+  assert.deepEqual(receipts.filter(({ id }) => id === "apply-once").map((entry) => entry.result?.status ?? entry.phase), ["queued", "running", "ok"]);
+  assert.ok(receipts.some(({ result }) => result?.value === "retained"));
+  assert.ok(requests.filter(({ intent }) => intent === "local-mode").every(({ tools }) => tools.includes("browser_js") && !tools.some((name) => name.startsWith("page_"))));
+  assert.equal(await origContents.executeJavaScript("document.querySelector('#count').textContent"), "1");
+  assert.ok(hits.includes("/ordinary") && !hits.includes("/deny-target") && !hits.includes("/popup") && !hits.includes("/task-sw.js"));
+  const tabs = await js(() => window.oab.tabs.list());
+  assert.equal(tabs.find(({ active }) => active).id, original.id);
+  assert.ok(!tabs.some(({ url, id }) => url === `${base}/original` && id !== original.id), "the original URL is not cloned");
+  assert.ok(tabs.some(({ url }) => url === `${base}/work`));
+  assert.ok(tabs.some(({ url }) => url === `${base}/extra`));
+  assert.ok(tabs.some(({ id }) => id === other.id));
+  const scopeSwitch = await run("scope-switch", "local");
+  assert.equal(await outcome(scopeSwitch), "done");
+  assert.deepEqual(readLog(scopeSwitch, "browser-receipts.jsonl").flatMap(({ result }) => result ? [result.value] : []), ["navigated", "dedicated-empty", "original-retained"]);
+  assert.deepEqual((await list()).map(({ id }) => id), tabs.map(({ id }) => id));
+  const takeover = await run("source-takeover", "local");
+  await waitFor("model received attach result", () => requests.filter(({ intent }) => intent === "source-takeover").length >= 2);
+  await js((url) => window.oab.tabs.navigate(url), `${base}/user-navigates`);
+  await waitFor("user navigation commits", () => origContents.getURL() === `${base}/user-navigates`);
+  navigated = true;
+  assert.equal(await outcome(takeover), "done");
+  assert.deepEqual(readLog(takeover, "browser-receipts.jsonl").flatMap(({ result }) => result ? [result.value] : []), ["attached", "released"]);
+  const kept = await waitFor("retained task page", () => webContents.getAllWebContents().find((contents) => contents.getURL() === `${base}/extra`));
+  await kept.loadURL(`${denied}/user-takeover`);
+  assert.ok(hits.includes("/user-takeover"), "after finish the tab is released for ordinary browsing");
+  const finalReceipt = (taskId, requestId) => readLog(taskId, "browser-receipts.jsonl").find((entry) => entry.id === requestId && entry.result)?.result;
+  const taskEvents = (taskId) => readLog(taskId, "task.jsonl");
+
+  const httpTask = await run("http-errors", "local");
+  assert.equal(await outcome(httpTask), "done-warnings");
+  const httpReceipt = finalReceipt(httpTask, "http-errors");
+  assert.equal(httpReceipt.status, "ok", httpReceipt.message);
+  const httpIssues = httpReceipt.issues;
+  for (const [code, statuses] of [["NAVIGATION_HTTP_ERROR", [404, 500, 503]], ["SITE_RATE_LIMITED", [429, 503]], ["REQUEST_HTTP_ERROR", [401, 500, 500]]]) {
+    assert.deepEqual(httpIssues.filter((issue) => issue.code === code).map((issue) => issue.status).sort(), statuses.sort(), code);
+  }
+  assert.ok(httpIssues.some((issue) => issue.code === "REQUEST_FAILED" && issue.url.endsWith("/api-abort")));
+  assert.ok(httpIssues.some((issue) => issue.code === "REQUEST_HTTP_ERROR" && issue.method === "POST" && issue.status === 500 && issue.url.endsWith("/api-post-500")));
+  assert.ok(httpIssues.some((issue) => issue.code === "NAVIGATION_FAILED" && issue.url.endsWith("/nav-abort")));
+  assert.ok(!httpIssues.some((issue) => issue.code === "AUTHENTICATION_REQUIRED" && issue.url?.endsWith("/api-401")));
+  assert.ok(!httpIssues.some((issue) => issue.url?.includes("missing-image")), "non-API resources are not API issues");
+  assert.equal(httpIssues.find((issue) => issue.code === "NAVIGATION_HTTP_ERROR" && issue.status === 404)?.severity, "warning");
+  assert.equal(httpIssues.find((issue) => issue.code === "NAVIGATION_HTTP_ERROR" && issue.status === 500)?.severity, "error");
+  assert.ok(httpReceipt.outcome.pageRoles.every((entry) => !entry.pageUrl.includes("?")));
+  assert.equal(httpReceipt.outcome.urlChanged, true);
+  assert.equal(httpReceipt.outcome.url, `${base}/empty`);
+  assert.ok(!JSON.stringify(httpReceipt).includes("do-not-record"), "queries never become durable evidence");
+
+  const auth = await run("auth-handoff", "local");
+  assert.equal(await outcome(auth), "needs-handoff");
+  assert.equal(taskEvents(auth).find((event) => event.kind === "done")?.completion, "needs-handoff");
+  assert.ok(finalReceipt(auth, "auth-handoff").issues.some((issue) => issue.code === "AUTHENTICATION_REQUIRED"));
+  const authTab = (await list()).find((tab) => tab.url === `${base}/401`);
+  assert.equal(authTab?.taskRole, "login-handoff");
+  await waitFor("visible login handoff badge", () => js((id) => document.querySelector(`[data-tab-id="${id}"] [data-role="login-handoff"]`)?.textContent === "待接管", authTab.id));
+  const access = await run("access-handoff", "local");
+  assert.equal(await outcome(access), "needs-handoff");
+  assert.ok(finalReceipt(access, "access-handoff").issues.some((issue) => issue.code === "SITE_ACCESS_BLOCKED"));
+  assert.equal((await list()).find((tab) => tab.url === `${base}/403`)?.taskRole, "login-handoff");
+
+  const timeout = await run("timeout-catch", "local");
+  assert.equal(await outcome(timeout), "done-warnings");
+  const timeoutReceipt = finalReceipt(timeout, "timeout-catch");
+  assert.equal(timeoutReceipt.status, "ok");
+  assert.equal(timeoutReceipt.value, "caught-and-returned");
+  assert.ok(timeoutReceipt.issues.some((issue) => issue.code === "NAVIGATION_TIMEOUT" && issue.operation === "goto"));
+  assert.ok(timeoutReceipt.issues.some((issue) => issue.code === "NAVIGATION_TIMEOUT" && issue.operation === "waitForURL"));
+  assert.ok(!JSON.stringify(timeoutReceipt).includes("do-not-record"));
+
+  const missing = await run("missing-content", "local");
+  assert.equal(await outcome(missing), "needs-review");
+  assert.ok(finalReceipt(missing, "missing-content").issues.some((issue) => issue.code === "TARGET_NOT_READY"));
+
+  const asyncTask = await run("async-receipt", "local");
+  assert.equal(await outcome(asyncTask), "done");
+  const asyncResults = requests.filter((entry) => entry.intent === "async-receipt" && entry.result).map((entry) => JSON.parse(entry.result));
+  assert.ok(asyncResults.some((receipt) => receipt.status === "running"), "short wait and duplicate in-flight submission return running without replay");
+  assert.equal(asyncResults.filter((receipt) => receipt.status === "running").length, 2);
+  assert.equal(asyncResults.at(-1).status, "ok");
+  assert.equal(asyncResults.at(-1).value, "async-finished");
+  assert.equal(readLog(asyncTask, "browser-receipts.jsonl").filter((entry) => entry.id === "async-job").length, 3, "query does not replay or append new work");
+  const asyncEvents = taskEvents(asyncTask).filter((event) => event.kind === "browser-receipt" && event.requestId === "async-job");
+  assert.deepEqual(asyncEvents.map((event) => event.status), ["queued", "running", "ok"], "each state is emitted exactly once, including the background final receipt");
+
+  const deadline = await run("deadline-mode", "local");
+  assert.equal(await outcome(deadline), "needs-review");
+  const deadlineReceipt = finalReceipt(deadline, "deadline-job");
+  assert.equal(deadlineReceipt.status, "uncertain");
+  assert.deepEqual(deadlineReceipt.recovery.cancellation, { source: "deadline", phase: "running" });
+  assert.equal(deadlineReceipt.recovery.pageStillResponsive, null);
+  assert.ok(deadlineReceipt.recovery.retainedTabIds.length > 0);
+
+  const workerExit = await run("worker-exit-mode", "local");
+  assert.equal(await outcome(workerExit), "needs-review");
+  const workerExitReceipt = finalReceipt(workerExit, "worker-exit-job");
+  assert.equal(workerExitReceipt.status, "uncertain");
+  assert.deepEqual(workerExitReceipt.recovery.cancellation, { source: "worker_exit", phase: "running" });
+  assert.ok(workerExitReceipt.recovery.retainedTabIds.length > 0);
+
+  const roles = await run("role-mode", "local");
+  assert.equal(await outcome(roles), "done");
+  const roleReceipt = finalReceipt(roles, "role-job");
+  assert.equal(roleReceipt.outcome.openedPages.length, 2);
+  assert.ok(roleReceipt.outcome.closedPages.some((url) => url === `${base}/extra`));
+  const resultTab = (await list()).find((tab) => tab.taskRole === "result" && tab.url === `${base}/work`);
+  assert.ok(resultTab, "result role survives finish");
+  await waitFor("visible result badge", () => js((id) => document.querySelector(`[data-tab-id="${id}"] [data-role="result"]`)?.textContent === "结果", resultTab.id));
+  assert.ok((await list()).some((tab) => tab.id === original.id && tab.taskRole === "user-original"));
+
+  const pageEvents = await run("page-events", "local");
+  assert.equal(await outcome(pageEvents), "done-warnings");
+  const pageEventCodes = finalReceipt(pageEvents, "page-events").issues.map((issue) => issue.code);
+  assert.ok(pageEventCodes.includes("PAGE_SCRIPT_ERROR"));
+  assert.ok(pageEventCodes.includes("BLOCKING_DIALOG"));
+
+  const crash = await run("crash-mode", "local");
+  let crashContents;
+  await waitFor("crash fixture page", () => {
+    crashContents = webContents.getAllWebContents().find((contents) => contents.getURL() === `${base}/crash-ready`);
+    return hits.includes("/crash-ready") && crashContents !== undefined;
+  });
+  crashContents.forcefullyCrashRenderer();
+  assert.equal(await outcome(crash), "done-warnings");
+  const crashReceipt = finalReceipt(crash, "crash-job");
+  assert.ok(crashReceipt.issues.some((issue) => issue.code === "RENDERER_CRASH"));
+  assert.equal(crashReceipt.recovery.pageStillResponsive, false);
+  assert.ok(crashReceipt.recovery.retainedTabIds.length > 0);
+
+  const stopped = await run("stop-mode", "local");
+  await waitFor("busy REPL", () => hits.includes("/stop-ready"));
+  await js((id) => window.oab.agent.cancel(id), stopped);
+  assert.equal(await outcome(stopped), "cancelled");
+  const stoppedReceipt = readLog(stopped, "browser-receipts.jsonl").find(({ result }) => result?.status === "uncertain")?.result;
+  assert.ok(stoppedReceipt);
+  assert.deepEqual(stoppedReceipt.recovery.cancellation, { source: "stop", phase: "running" });
+  assert.equal(stoppedReceipt.recovery.pageStillResponsive, null);
+  assert.ok(stoppedReceipt.recovery.retainedTabIds.length > 0);
+  assert.ok((await list()).some((tab) => tab.id === original.id), "Stop never closes the user's original tab");
+  const chat = await run("chat-mode", "chat");
+  assert.equal(await outcome(chat), "done");
+  const chatTools = requests.find(({ intent }) => intent === "chat-mode").tools;
+  assert.deepEqual([...chatTools].sort(), ["list_tabs", "page_goto", "page_click_link", "page_scroll", "page_scroll_into_view", "page_inner_text", "page_read", "page_markdown", "page_wait_for", "page_screenshot", "page_evaluate", "read"].sort());
+  console.log("PASS real task browser: scoped source/task tabs, HTTP/API/navigation issues, handoff/review/warning outcomes, async receipts, deadline/Stop recovery, persistent roles, idempotency and unchanged chat tools");
+}
+
+main().then(() => 0, (error) => { console.error(error); return 1; }).then(async (code) => {
+  server.close();
+  server.closeAllConnections();
+  for (const window of BrowserWindow.getAllWindows()) window.destroy();
+  try { await removeProfile(profile); } finally { app.exit(code); }
+});

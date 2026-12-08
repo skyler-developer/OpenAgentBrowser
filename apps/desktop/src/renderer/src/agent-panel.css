@@ -164,9 +164,23 @@
 .entry.agent.error, .entry.result.error, .entry.tool.error .tool-block { color: var(--danger); }
 .entry.mode { align-self: center; color: var(--muted); font-size: 11px; line-height: 16px; text-align: center; }
 .entry.result { display: flex; align-items: center; justify-content: center; gap: 7px; color: var(--muted); font-size: 11px; line-height: 16px; font-variant-numeric: tabular-nums; }
+.entry.result.warn { color: var(--warning); }
 .result-dot { flex: none; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
 .entry.handoff, .entry.blocked { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; padding: 10px 12px; border-left: 2px solid var(--warning); border-radius: 10px; background: var(--agent-inset); color: var(--warning); font-size: 12px; line-height: 19px; }
 .entry-tag { flex: none; font-weight: 600; }
+
+/* Task-browser receipts (P1): one compact row per browser request, updated in place while the
+ * status changes; issues are single-line summaries, full context lives in the tooltip. */
+.entry.browser { display: flex; flex-direction: column; gap: 3px; padding: 8px 12px; border-radius: 10px; background: var(--agent-inset); color: var(--muted); font-size: 12px; line-height: 18px; }
+.browser-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.browser-text { min-width: 0; overflow-wrap: anywhere; }
+.entry.browser[data-receipt-status="error"] .browser-text { color: var(--danger); }
+.entry.browser[data-receipt-status="uncertain"] .browser-text { color: var(--warning); }
+.browser-issues { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 0; list-style: none; }
+.browser-issues li { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: default; }
+.browser-issues li[data-severity="error"] { color: var(--danger); }
+.browser-issues li[data-severity="warning"] { color: var(--warning); }
+.browser-note { margin: 0; overflow-wrap: anywhere; }
 .entry.file { padding: 0; }
 .file-card { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; width: 100%; padding: 12px; border: 1px solid var(--agent-control-line); border-radius: 14px; background: var(--agent-surface); color: var(--fg); font-size: 12px; line-height: 18px; text-align: left; }
 .file-card:hover { background: var(--agent-hover); }
@@ -211,14 +225,55 @@
 .md-hr { margin: 14px 0; border: 0; border-top: 1px solid var(--agent-line); }
 .md-inline-code { padding: 1px 5px; border-radius: 5px; background: var(--agent-accent-soft); color: var(--agent-accent); font-family: ui-monospace, monospace; font-size: 12px; line-height: 18px; }
 .md-link { color: var(--agent-accent); text-decoration: underline; text-underline-offset: 2px; overflow-wrap: anywhere; }
-.md-code { position: relative; margin: 9px 0 0; border: 1px solid var(--agent-line); border-radius: 12px; background: var(--agent-code); }
-.md-code-pre { margin: 0; max-height: 320px; padding: 38px 12px 12px; overflow: auto; overscroll-behavior: contain auto; font-family: ui-monospace, monospace; font-size: 12px; line-height: 20px; white-space: pre; }
-.md-copy { position: absolute; top: 7px; right: 7px; height: 24px; padding: 0 8px; border: 1px solid var(--agent-line); border-radius: 7px; background: var(--agent-surface); color: var(--muted); font-size: 11px; }
-.md-copy:hover { background: var(--agent-hover); color: var(--fg); }
+.md-link-bare { padding: 1px 5px; border-radius: 5px; background: var(--agent-inset); font-family: ui-monospace, monospace; font-size: 12px; line-height: 18px; text-decoration: none; }
+.md-del { color: var(--muted); }
+
+/* Code block: a language label and the block's own actions sit in a header row; the code follows in
+   a horizontally scrolling pre. Long blocks fold, keeping the header and its actions in place. */
+.md-code { position: relative; margin: 9px 0 0; border: 1px solid var(--agent-line); border-radius: 12px; background: var(--agent-code); overflow: hidden; }
+.md-code-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 36px; padding: 0 6px 0 12px; }
+.md-code-lang { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-family: ui-monospace, monospace; font-size: 11px; line-height: 16px; text-transform: uppercase; letter-spacing: 0.04em; }
+.md-code-actions { display: flex; flex: none; align-items: center; gap: 2px; }
+.md-code-action { display: inline-flex; align-items: center; justify-content: center; gap: 4px; height: 24px; padding: 0 7px; border-radius: 7px; color: var(--muted); font-size: 11px; line-height: 16px; }
+.md-code-action:hover, .md-code-action:focus-visible { background: var(--agent-hover); color: var(--fg); }
+.md-code-action:focus-visible { outline: 2px solid var(--agent-accent); outline-offset: 1px; }
+.md-code-action .panel-icon { width: 14px; height: 14px; }
+.md-code-pre { margin: 0; max-height: 320px; padding: 10px 12px 12px; overflow: auto; overscroll-behavior: contain auto; font-family: ui-monospace, monospace; font-size: 12px; line-height: 20px; white-space: pre; }
+.md-code-pre[hidden] { display: none; }
+.tok-comment { color: light-dark(#5c5c57, #9c9c95); }
+.tok-string { color: light-dark(#0a6b2d, #8fd18f); }
+.tok-number { color: light-dark(#9a4a00, #f0a35e); }
+.tok-keyword { color: light-dark(#6d2fb5, #c792ea); }
+.tok-tag { color: light-dark(#6d2fb5, #c792ea); }
+
+/* Table: a card with its own action pill, shown on hover or keyboard focus. */
+.md-table-box { position: relative; border: 1px solid var(--agent-line); border-radius: 12px; overflow: hidden; }
+.md-table-actions { position: absolute; top: 6px; right: 6px; z-index: 1; display: flex; align-items: center; gap: 2px; padding: 2px; border: 1px solid var(--agent-line); border-radius: 9px; background: var(--agent-surface); opacity: 0; transition: opacity 120ms; }
+.md-table-box:hover .md-table-actions, .md-table-actions:focus-within { opacity: 1; }
+.md-table-action { display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border-radius: 6px; color: var(--muted); }
+.md-table-action:hover, .md-table-action:focus-visible { background: var(--agent-hover); color: var(--fg); }
+.md-table-action:focus-visible { outline: 2px solid var(--agent-accent); outline-offset: 1px; }
+.md-table-action .panel-icon { width: 14px; height: 14px; }
 .md-table-wrap { overflow-x: auto; overscroll-behavior: contain auto; }
 .md-table { width: 100%; table-layout: auto; border-collapse: collapse; font-size: 12px; line-height: 19px; }
-.md-table th, .md-table td { padding: 8px; border: 1px solid var(--agent-line); text-align: left; white-space: normal; overflow-wrap: anywhere; }
+.md-table th, .md-table td { padding: 8px; border-bottom: 1px solid var(--agent-line); border-right: 1px solid var(--agent-line); text-align: left; white-space: normal; overflow-wrap: anywhere; }
+.md-table tr:last-child td { border-bottom: 0; }
+.md-table th:last-child, .md-table td:last-child { border-right: 0; }
 .md-table th { background: var(--agent-inset); font-weight: 600; }
+
+/* Expanded table: a modal over the panel, the table laid out at full width. */
+.md-table-dialog { position: fixed; inset: 0; z-index: 60; display: flex; align-items: center; justify-content: center; padding: 24px; background: rgb(0 0 0 / 0.55); }
+.md-table-dialog-body { display: flex; flex-direction: column; width: min(100%, 960px); max-height: 100%; border: 1px solid var(--agent-line); border-radius: 12px; background: var(--agent-surface); color: var(--fg); overflow: hidden; }
+.md-table-dialog-head { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 8px; min-height: 48px; padding: 0 8px 0 16px; border-bottom: 1px solid var(--agent-line); }
+.md-table-dialog-title { font-size: 14px; font-weight: 600; }
+.md-table-dialog-scroll { overflow: auto; overscroll-behavior: contain; }
+
+/* Task list items: a read-only checkbox glyph, since the state is the model's output. The flex row
+   drops the list marker for the task item only; plain items in the same list keep theirs. */
+.md-task { display: flex; align-items: flex-start; gap: 7px; }
+.md-task-box { flex: none; display: grid; place-items: center; box-sizing: border-box; width: 16px; height: 16px; margin-top: 4px; border: 1.5px solid var(--agent-control-line); border-radius: 4px; color: var(--agent-on-accent); }
+.md-task-box.done { border-color: var(--agent-accent); background: var(--agent-accent); }
+.md-task-box .panel-icon { width: 12px; height: 12px; stroke-width: 2.6; }
 .agent-tail { flex: none; height: 16px; }
 
 /* Execution steps are lightweight disclosure rows, not another stack of cards. */
@@ -232,6 +287,8 @@
 .tool-group.collapsed .tool-group-body { display: none; }
 .dot { flex: none; width: 8px; height: 8px; margin: 0; border-radius: 50%; background: var(--muted); }
 .dot.fail { background: var(--danger); }
+.dot.ok { background: var(--success); }
+.dot.review { background: var(--warning); }
 .dot.spin { border: 2px solid var(--agent-accent); border-top-color: transparent; background: none; animation: panel-spin .8s linear infinite; }
 @keyframes panel-spin { to { transform: rotate(360deg); } }
 .caret { flex: none; color: var(--muted); transform: rotate(-90deg); transition: transform var(--motion-fast) ease-out; }
@@ -396,6 +453,7 @@ open upward (forceUp) like the mode menu and share the panel's surface tokens. *
 .history-dot.failed { background: var(--danger); }
 .history-dot.cancelled { background: var(--muted); }
 .history-dot.unfinished { background: var(--warning); }
+.history-dot.done-warnings, .history-dot.needs-handoff, .history-dot.needs-review { background: var(--warning); }
 .history-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; line-height: 20px; }
 .history-project { flex: 0 1 auto; max-width: 88px; overflow: hidden; color: var(--muted); font-size: 11px; line-height: 16px; text-overflow: ellipsis; white-space: nowrap; }
 .history-time { flex: none; color: var(--muted); font-size: 11px; line-height: 16px; font-variant-numeric: tabular-nums; }
@@ -444,13 +502,14 @@ open upward (forceUp) like the mode menu and share the panel's surface tokens. *
 @keyframes mode-menu-enter { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 @keyframes mode-menu-exit { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateY(4px); } }
 @container panel (max-width: 340px) {
-  /* Keep every control usable in the 280px sidebar: project stays beside mode/send, while model and
-     token metadata take a full second row instead of overflowing or shrinking to unreadable text. */
-  .agent-panel:not(.new-tab) .agent-bar { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 4px 6px; }
-  .agent-panel:not(.new-tab) .project-switcher { grid-column: 2; grid-row: 1; width: 100%; max-width: 100%; }
-  .agent-panel:not(.new-tab) .project-switcher .settings-select-trigger { max-width: 100%; }
-  .agent-panel:not(.new-tab) .agent-foot { grid-column: 1 / -1; grid-row: 2; justify-content: flex-start; margin-left: 0; }
-  .agent-panel:not(.new-tab) .send, .agent-panel:not(.new-tab) .stop { grid-column: 3; grid-row: 1; }
+  /* Keep every control usable in both 280px conversation surfaces: project stays beside mode/send,
+     model and token metadata take a second row, and the duplicate sticky-mode badge yields space. */
+  .agent-panel .agent-bar { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 4px 6px; }
+  .agent-panel .project-switcher { grid-column: 2; grid-row: 1; width: 100%; max-width: 100%; }
+  .agent-panel .project-switcher .settings-select-trigger { max-width: 100%; }
+  .agent-panel .agent-foot { grid-column: 1 / -1; grid-row: 2; justify-content: flex-start; margin-left: 0; }
+  .agent-panel .send, .agent-panel .stop { grid-column: 3; grid-row: 1; }
+  .agent-panel .mode-locked { display: none; }
 }
 @container panel (min-width: 440px) {
   .agent-panel, .history { --panel-gutter: 16px; }

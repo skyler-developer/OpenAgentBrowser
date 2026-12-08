@@ -1,5 +1,9 @@
 // Phase 2 verification: control Electron tabs with Playwright from a utility process over CDP.
 //   cd apps/desktop && pnpm verify:cdp
+//   after pnpm build: pnpm verify:cdp --repl (runs the production REPL components)
+//   pnpm verify:cdp --routes probes the ADR 0018 route-only policy; intentionally reports failure
+//   when shared-context routing cannot isolate shell navigation or block redirected destinations.
+//   pnpm verify:cdp --isolated-routes checks WebContents-scoped request blocking and shared cookies.
 // Phase 4 verification (real model, real agent code) adds --agent:
 //   cd apps/desktop && pnpm verify:agent
 //
@@ -15,10 +19,25 @@
 
 const { BrowserWindow, MessageChannelMain, WebContentsView, app, nativeTheme, utilityProcess } = require("electron");
 const http = require("node:http");
-const { existsSync } = require("node:fs");
+const { existsSync, mkdtempSync } = require("node:fs");
+const { tmpdir } = require("node:os");
 const path = require("node:path");
+const { removeProfile } = require("./cleanup-profile.cjs");
 
 const AGENT = process.argv.includes("--agent");
+const VERIFY_REPL = process.argv.includes("--repl");
+const VERIFY_ROUTES = process.argv.includes("--routes");
+const VERIFY_ISOLATED_ROUTES = process.argv.includes("--isolated-routes");
+if (VERIFY_ROUTES && VERIFY_ISOLATED_ROUTES) throw new Error("Run the shared and isolated route probes separately.");
+const profile = VERIFY_ISOLATED_ROUTES ? mkdtempSync(path.join(tmpdir(), "oab-isolated-routes-")) : undefined;
+if (profile) app.setPath("userData", profile);
+
+function exit(code) {
+  if (profile) {
+    for (const window of BrowserWindow.getAllWindows()) window.destroy();
+    void removeProfile(profile).finally(() => app.exit(code));
+  } else app.exit(code);
+}
 const WORKER = path.resolve(
   __dirname,
   AGENT ? "../../../packages/agent-core/verify/agent-worker.mjs" : "../../../packages/browser-adapter/verify/cdp-worker.mjs",
@@ -42,6 +61,43 @@ async function main() {
   const envFile = path.resolve(__dirname, "../../../.env");
   if (AGENT && existsSync(envFile)) process.loadEnvFile(envFile);
   const debuggingPort = await freeLoopbackPort();
+  let routeServer;
+  let routeFixture;
+  const hits = [];
+  if (VERIFY_ROUTES || VERIFY_ISOLATED_ROUTES) {
+    routeServer = http.createServer((req, res) => {
+      const url = new URL(req.url, `http://${req.headers.host}`);
+      hits.push({ origin: url.origin, path: url.pathname });
+      const headers = { "content-type": "text/plain", "access-control-allow-origin": "*", "cache-control": "no-store" };
+      switch (url.pathname) {
+        case "/redirect":
+          res.writeHead(302, { location: `${routeFixture.blocked}/redirect-target` }).end();
+          break;
+        case "/chain":
+          res.writeHead(302, { location: "/redirect-hop" }).end();
+          break;
+        case "/redirect-hop":
+          res.writeHead(307, { location: `${routeFixture.blocked}/chain-target` }).end();
+          break;
+        case "/fixture-login":
+          res.writeHead(200, { ...headers, "set-cookie": "oab_fixture_session=present; HttpOnly; SameSite=Lax; Path=/" }).end("signed in");
+          break;
+        case "/fixture-account": {
+          const signedIn = req.headers.cookie?.split(/;\s*/).includes("oab_fixture_session=present");
+          res.writeHead(signedIn ? 200 : 401, headers).end(signedIn ? "fixture account" : "signed out");
+          break;
+        }
+        default:
+          res.writeHead(200, headers).end("fixture");
+      }
+    });
+    await new Promise((resolve, reject) => {
+      routeServer.once("error", reject);
+      routeServer.listen(0, "127.0.0.1", resolve);
+    });
+    const port = routeServer.address().port;
+    routeFixture = { allowed: `http://127.0.0.1:${port}`, blocked: `http://localhost:${port}` };
+  }
   // Must be set before the app is ready.
   app.commandLine.appendSwitch("remote-debugging-port", String(debuggingPort));
   app.commandLine.appendSwitch("remote-debugging-address", "127.0.0.1");
@@ -49,6 +105,8 @@ async function main() {
 
   const win = new BrowserWindow({ width: 900, height: 600, title: "OAB CDP spike" });
   const tabs = new Map();
+  const agentContents = new Set();
+  const blockedRequests = [];
   let seq = 0;
 
   async function targetIdOf(webContents) {
@@ -63,9 +121,17 @@ async function main() {
     }
   }
 
-  async function createTab(file) {
+  async function createTab(file, agentOnly = false) {
     const id = `tab-${++seq}`;
-    const view = new WebContentsView();
+    // Both kinds of pages use the same browser partition (and its cookie jar) in the isolated test.
+    const view = new WebContentsView({ webPreferences: VERIFY_ISOLATED_ROUTES ? { partition: "persist:oab-isolated-routes" } : {} });
+    if (agentOnly) {
+      const contentsId = view.webContents.id;
+      agentContents.add(contentsId);
+      view.webContents.once("destroyed", () => agentContents.delete(contentsId));
+      // A just-opened popup would have no registered owner when its first request starts.
+      view.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    }
     win.contentView.addChildView(view);
     view.setBounds(win.getContentBounds());
     view.webContents.loadFile(file);
@@ -94,6 +160,20 @@ async function main() {
   const a = await createTab(PAGE_A);
   const b = await createTab(PAGE_B);
   activate(a.id);
+  let agentTab;
+  const routeSession = tabs.get(a.id).view.webContents.session;
+  if (VERIFY_ISOLATED_ROUTES) {
+    const blockedHostname = new URL(routeFixture.blocked).hostname;
+    routeSession.webRequest.onBeforeRequest({ urls: ["http://*/*", "https://*/*"] }, (details, callback) => {
+      const url = new URL(details.url);
+      const cancel = agentContents.has(details.webContentsId) && url.hostname === blockedHostname;
+      if (cancel) blockedRequests.push({ path: url.pathname, resourceType: details.resourceType });
+      callback({ cancel });
+    });
+    // Attach the policy before creating/loading the agent page; its first HTTP request must be covered.
+    agentTab = await createTab(PAGE_A, true);
+    activate(a.id);
+  }
 
   const child = utilityProcess.fork(WORKER, [], { stdio: "pipe" });
   child.stdout.on("data", (d) => process.stdout.write(`[worker] ${d}`));
@@ -111,7 +191,12 @@ async function main() {
       const failed = msg.results.filter((r) => !r.ok).length;
       console.log(`[main] ${msg.results.length - failed}/${msg.results.length} checks passed`);
       clearTimeout(watchdog);
-      app.exit(failed ? 1 : 0);
+      routeServer?.close();
+      if (VERIFY_ISOLATED_ROUTES) {
+        for (const { view } of tabs.values()) view.webContents.close();
+        routeSession.webRequest.onBeforeRequest(null);
+      }
+      exit(failed ? 1 : 0);
       return;
     }
     if (msg.type === "rpc") {
@@ -119,7 +204,10 @@ async function main() {
         let result;
         if (msg.method === "tabs.list") result = listTabs();
         else if (msg.method === "tabs.activate") result = void activate(msg.params.id);
-        else if (msg.method === "tabs.create") {
+        else if (VERIFY_ISOLATED_ROUTES && msg.method === "routes.evidence") result = { hits: [...hits], blocked: [...blockedRequests] };
+        else if ((VERIFY_ROUTES || VERIFY_ISOLATED_ROUTES) && msg.method === "tabs.navigate") {
+          result = await tabs.get(msg.params.id).view.webContents.loadURL(msg.params.url).then(() => "loaded", (error) => error.code);
+        } else if (msg.method === "tabs.create") {
           result = await createTab(msg.params.file);
           if (!AGENT) activate(result.id);
         } else throw new Error(`unknown method ${msg.method}`);
@@ -133,21 +221,21 @@ async function main() {
 
   const watchdog = setTimeout(() => {
     console.error(`[main] watchdog: no result after ${WATCHDOG_MS} ms`);
-    app.exit(3);
+    exit(3);
   }, WATCHDOG_MS);
 
-  child.postMessage({ type: "init", debuggingPort, files: { a: PAGE_A, b: PAGE_B }, dark: nativeTheme.shouldUseDarkColors, reducedMotion: nativeTheme.shouldUseReducedMotion ?? false }, [port2]);
+  child.postMessage({ type: "init", debuggingPort, verifyRepl: VERIFY_REPL, verifyRoutes: VERIFY_ROUTES, agentTab, routeFixture, files: { a: PAGE_A, b: PAGE_B }, dark: nativeTheme.shouldUseDarkColors, reducedMotion: nativeTheme.shouldUseReducedMotion ?? false }, [port2]);
   // A worker that dies before reporting (e.g. a syntax error at load) must fail fast, not hit the watchdog.
   child.on("exit", (code) => {
     if (finished) return;
     console.error(`[main] worker exited early with code ${code}`);
     clearTimeout(watchdog);
-    app.exit(4);
+    exit(4);
   });
   console.log(`[main] worker started, pid=${child.pid}`);
 }
 
 main().catch((error) => {
   console.error(error);
-  app.exit(2);
+  exit(2);
 });

@@ -84,6 +84,28 @@
   white-space: nowrap;
 }
 
+/* Task-browser role badge: text-first (临时 / 结果 / 待接管), color only reinforces it. The
+   badge never shrinks the close button; the title truncates instead. */
+.strip-tab .role {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 5px;
+  font-size: 11px;
+  line-height: 16px;
+  background: var(--tab-hover);
+  color: var(--tab-muted);
+}
+
+.strip-tab .role[data-role="result"] {
+  background: var(--tab-accent-soft);
+  color: var(--tab-accent);
+}
+
+.strip-tab .role[data-role="login-handoff"] {
+  background: color-mix(in srgb, var(--tab-warning) 14%, var(--tab-panel));
+  color: var(--tab-warning);
+}
+
 .strip-tab .close {
   flex: none;
   opacity: 0;
@@ -99,7 +121,7 @@
 }
 
 @container (max-width: 54px) {
-  .strip-tab .title, .strip-tab .audio { display: none; }
+  .strip-tab .title, .strip-tab .audio, .strip-tab .role { display: none; }
   .strip-tab:not(.active) .favicon, .strip-tab:not(.active) .spinner { margin-inline: auto; }
   .strip-tab .close { margin-left: auto; }
   .strip-tab.active .favicon, .strip-tab.active .spinner { display: none; }

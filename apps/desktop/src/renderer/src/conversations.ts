@@ -3,10 +3,10 @@
 // recording background conversations while the panel is hidden or another one is active.
 // Each tab shows its own conversation (ADR 0014): switching tabs swaps the conversation on screen,
 // and a tab that never sent one starts on a fresh draft instead of another tab's conversation.
-import type { AgentEvent, AgentMode, ConversationDetail, ProjectRef } from "../../shared/ipc";
-import { entriesFor, replayEntries, type Entry, type TaskCounters, type TaskModelInfo } from "./agent-entries";
+import type { AgentEvent, AgentMode, ConversationDetail, ProjectRef, TaskOutcome } from "../../shared/ipc";
+import { applyBrowserReceipt, entriesFor, replayEntries, type BrowserReceiptStatus, type Entry, type TaskCounters, type TaskModelInfo } from "./agent-entries";
 
-export type Outcome = "done" | "cancelled" | "failed";
+export type Outcome = TaskOutcome;
 
 export interface Snapshot {
   entries: Entry[];
@@ -16,6 +16,8 @@ export interface Snapshot {
   pendingStarts: Map<string, number>;
   /** Key of the agent row that streamed text is accumulating into, or null before the first delta. */
   streamingKey: number | null;
+  /** Browser request phases for this prompt only; reset before every new user task. */
+  browserReceipts: Map<string, BrowserReceiptStatus>;
   task: TaskCounters;
   usage: { input: number; output: number };
   sessionFile: string | null;
@@ -49,6 +51,7 @@ const fresh = (project: ProjectRef | null = null, projectReady = false, projectE
   lastKey: 0,
   pendingStarts: new Map(),
   streamingKey: null,
+  browserReceipts: new Map(),
   task: { startedAt: 0, tools: 0, files: 0 },
   usage: { input: 0, output: 0 },
   sessionFile: null,
@@ -67,7 +70,7 @@ const fresh = (project: ProjectRef | null = null, projectReady = false, projectE
 
 /** Snapshots are replaced, never mutated: React compares the snapshot to decide what to re-render. */
 function revise(snapshot: Snapshot): Snapshot {
-  return { ...snapshot, task: { ...snapshot.task }, pendingStarts: new Map(snapshot.pendingStarts) };
+  return { ...snapshot, task: { ...snapshot.task }, pendingStarts: new Map(snapshot.pendingStarts), browserReceipts: new Map(snapshot.browserReceipts) };
 }
 
 /** Applies one agent event to a conversation and returns the revised snapshot, mirroring what the
@@ -131,10 +134,16 @@ function reduce(current: Snapshot, event: AgentEvent): Snapshot {
       snapshot.entries = [...snapshot.entries, ...entriesFor(event, key, snapshot.task)];
       if (event.phase === "start") snapshot.pendingStarts.set(event.callId, key.current);
       break;
+    case "browser-receipt":
+      // One row per request id, updated in place; the terminal done/cancelled/error cases below
+      // then mark any still-running row incomplete, like they do for tool rows.
+      snapshot.browserReceipts.set(event.requestId, event.status);
+      snapshot.entries = applyBrowserReceipt(snapshot.entries, event, key);
+      break;
     case "done":
     case "cancelled":
     case "error": {
-      snapshot.outcome = event.kind === "done" ? "done" : event.kind === "cancelled" ? "cancelled" : "failed";
+      snapshot.outcome = event.kind === "done" ? (event.completion ?? "done") : event.kind === "cancelled" ? "cancelled" : "failed";
       snapshot.running = false;
       snapshot.taskId = null;
       snapshot.pendingStarts.clear();
@@ -353,6 +362,7 @@ export class ConversationStore {
     snapshot.task = { startedAt: Date.now(), tools: 0, files: 0 };
     snapshot.pendingStarts.clear();
     snapshot.streamingKey = null;
+    snapshot.browserReceipts.clear();
     snapshot.outcome = null;
     snapshot.running = true;
     snapshot.taskId = null;

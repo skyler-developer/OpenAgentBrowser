@@ -10,7 +10,6 @@ import { resolve } from "node:path";
 import { SessionManager, createCodemodeExtension, type AgentSession } from "@earendil-works/pi-coding-agent";
 import { BrowserAdapter } from "@oab/browser-adapter";
 import {
-  BROWSER_TOOL_NAMES,
   CHAT_PROMPT,
   CHAT_TOOL_NAMES,
   COMPUTER_TOOL_NAMES,
@@ -27,6 +26,8 @@ import {
   withNetworkLog,
 } from "./index.js";
 import { assertConversationProject, conversationCwd } from "./working-directory.js";
+import { BROWSER_JS_TOOL, createBrowserJsTool } from "./browser-js-tool.js";
+import { BrowserRepl } from "./browser-repl.js";
 import { forkSessionFile, sessionDirFor } from "./fork-session.js";
 import { renderReferences, resolveReferences } from "./references.js";
 import type { AgentEvent, AgentMode, AgentSettings, AgentToHost, DiscoverModelsRequest, HostToAgent, ModelProviderSettings } from "./protocol.js";
@@ -89,6 +90,10 @@ async function run(port: PortLike, debuggingPort: number, initialSettings: Agent
   // Args of tool calls by call id, for the file events of the write tool.
   const starts = new Map<string, unknown>();
   const cancelled = new Set<number>();
+  const replays = new Map<number, BrowserRepl>();
+  const localTaskDirs = new Map<number, string>();
+  const pendingSourceReads = new Map<number, (text: string) => void>();
+  let nextSourceRead = 1;
   const cancelSignals = new Map<number, AbortController>();
   // Bumped on every settings push; running prompts keep their snapshot, the next prompt uses the new one.
   let configVersion = 0;
@@ -105,21 +110,59 @@ async function run(port: PortLike, debuggingPort: number, initialSettings: Agent
 
   const event = (e: AgentEvent, promptId: number | null = null) => send({ type: "event", id: promptId, event: e });
 
-  function extensions(mode: AgentMode, cwd: string, emit: (e: AgentEvent) => void) {
+  function extensions(mode: AgentMode, cwd: string, emit: (e: AgentEvent) => void, promptId: () => number | null) {
     const tools = createBrowserTools({ adapter, refreshTabs: requestTabs });
     const blocklist = createSiteBlocklist({ blockedSites: () => settings.blockedSites, onBlocked: ({ host }) => emit({ kind: "blocked", callId: "", host }) });
     if (mode === "chat") return [tools, blocklist];
     return [
-      tools,
-      blocklist,
+      createBrowserJsTool(() => {
+        const id = promptId();
+        const taskDir = id === null ? undefined : localTaskDirs.get(id);
+        if (id === null || !taskDir || cancelled.has(id)) throw new Error("No active local browser task");
+        let repl = replays.get(id);
+        if (!repl) {
+          repl = new BrowserRepl({ taskDir, signal: cancelSignals.get(id)?.signal, onFinish: () => send({ type: "task.browser.finish", id }), taskTransport: {
+            send: (connection, scope, message) => send({ type: "task.browser.command", id, connection, scope, message }),
+            close: (connection) => send({ type: "task.browser.close", id, connection }),
+          } });
+          replays.set(id, repl);
+        }
+        return repl;
+      }, async (signal) => {
+        const id = promptId();
+        if (id === null || cancelled.has(id)) return "No original web page is available for this task.";
+        const taskSignal = cancelSignals.get(id)?.signal;
+        const readSignal = taskSignal && signal ? AbortSignal.any([taskSignal, signal]) : taskSignal ?? signal;
+        return readOriginal(id, readSignal);
+      }, (receipt) => {
+        emit({ kind: "browser-receipt", requestId: receipt.request_id, status: receipt.status, issues: receipt.issues, outcome: receipt.outcome, recovery: receipt.recovery });
+      }),
       createDeliverableTools({ workspaceDir: cwd, onFile: (path) => emit({ kind: "file", path }) }),
-      createTerminalActionGate({ adapter, onHandoff: (info) => emit({ kind: "handoff", callId: "", ...info }) }),
+      createTerminalActionGate({ onHandoff: (info) => emit({ kind: "handoff", callId: "", ...info }) }),
       createCodemodeExtension({ mode: "on" }),
     ];
   }
 
+  function readOriginal(id: number, signal?: AbortSignal): Promise<string> {
+    if (signal?.aborted) return Promise.resolve("Original page read cancelled.");
+    return new Promise((resolve) => {
+      const requestId = nextSourceRead++;
+      const finish = (text: string) => {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", abort);
+        pendingSourceReads.delete(requestId);
+        resolve(text);
+      };
+      const abort = () => finish("Original page read cancelled.");
+      const timer = setTimeout(() => finish("Original page read timed out."), 10_000);
+      pendingSourceReads.set(requestId, finish);
+      signal?.addEventListener("abort", abort, { once: true });
+      send({ type: "task.browser.readSource", id, requestId });
+    });
+  }
+
   function toolNames(mode: AgentMode) {
-    return mode === "local" ? [...BROWSER_TOOL_NAMES, ...COMPUTER_TOOL_NAMES, ...DELIVERABLE_TOOL_NAMES, "codemode"] : [...CHAT_TOOL_NAMES];
+    return mode === "local" ? [BROWSER_JS_TOOL, ...COMPUTER_TOOL_NAMES, ...DELIVERABLE_TOOL_NAMES, "codemode"] : [...CHAT_TOOL_NAMES];
   }
 
   function dispose(conversation: Conversation) {
@@ -199,7 +242,7 @@ async function run(port: PortLike, debuggingPort: number, initialSettings: Agent
         provider: conversation.providerOverride?.provider ?? settings.provider,
         apiKey: conversation.providerOverride?.apiKey ?? settings.apiKey,
         systemPrompt: withNetworkLog(mode === "local" ? LOCAL_PROMPT : CHAT_PROMPT, networkDir),
-        extensions: extensions(mode, cwd, emit),
+        extensions: extensions(mode, cwd, emit, () => conversation.promptId),
         tools: toolNames(mode),
         sessionManager,
       });
@@ -273,7 +316,13 @@ async function run(port: PortLike, debuggingPort: number, initialSettings: Agent
 
   port.on("message", (message: { data: unknown }) => {
     const msg = message.data as HostToAgent;
-    if (msg.type === "tabs") {
+    if (msg.type === "task.browser.response") {
+      replays.get(msg.id)?.receive(msg.connection, msg.message);
+    } else if (msg.type === "task.browser.targets") {
+      replays.get(msg.id)?.updateTargets(msg.targets);
+    } else if (msg.type === "task.browser.sourceResult") {
+      pendingSourceReads.get(msg.requestId)?.(msg.text);
+    } else if (msg.type === "tabs") {
       adapter.setTabs(msg.tabs, msg.activeTabId);
       tabsArrived?.();
       tabsArrived = null;
@@ -303,6 +352,7 @@ async function run(port: PortLike, debuggingPort: number, initialSettings: Agent
     } else if (msg.type === "prompt") {
       const cancelSignal = new AbortController();
       cancelSignals.set(msg.id, cancelSignal);
+      if (msg.mode === "local" && msg.taskDir) localTaskDirs.set(msg.id, msg.taskDir);
       void (async () => {
         let conversation: Conversation | null = null;
         try {
@@ -313,17 +363,23 @@ async function run(port: PortLike, debuggingPort: number, initialSettings: Agent
           if (conversation.sessionFile) event({ kind: "session", sessionFile: conversation.sessionFile, mode: msg.mode }, msg.id);
           // pi drops stopped replies from the next request's context; put the partial text back.
           await salvageInterruptedReply(conversation.session);
-          const promptText = msg.continued ? `${msg.text}\n\n(Note: this continues an earlier conversation. Page state may have changed; call list_tabs before acting on a tab.)` : msg.text;
+          const continuation = msg.mode === "chat" ? "Page state may have changed; call list_tabs before acting on a tab." : "This turn has its own task browser. Check the site before repeating earlier mutations.";
+          const promptText = msg.continued ? `${msg.text}\n\n(Note: this continues an earlier conversation. ${continuation})` : msg.text;
           // Referenced pages are read here and inlined, so the model has their content without a tool call.
           const references = msg.references?.length ? await resolveReferences(adapter, msg.references, { blockedSites: settings.blockedSites, signal: cancelSignal.signal }) : [];
           if (cancelled.has(msg.id)) {
+            // The terminal event is sent only after the REPL has appended every final receipt and
+            // released its channel; main uses that event as the point where tab ownership can end.
+            await replays.get(msg.id)?.finish();
             event({ kind: "cancelled", id: msg.id, sessionFile: conversation.sessionFile }, msg.id);
           } else {
             const referenceBlock = renderReferences(references);
-            const fullText = referenceBlock ? `${promptText}\n\n${referenceBlock}` : promptText;
+            const sourceBlock = msg.sourcePage ? `Original tab for this turn (metadata only): ${JSON.stringify({ title: msg.sourcePage.title, url: msg.sourcePage.url })}` : "";
+            const fullText = [promptText, sourceBlock, referenceBlock].filter(Boolean).join("\n\n");
             // pi converts unsupported formats, downscales oversized images and appends the size note to the text.
             const images = msg.images?.map((image) => ({ type: "image" as const, data: image.data, mimeType: image.mimeType }));
             await conversation.session.prompt(fullText, images?.length ? { images } : undefined);
+            await replays.get(msg.id)?.finish();
             flushDeltas(conversation);
             // pi resolves prompt() even when the model call failed; surface that instead of an empty "done".
             const last = conversation.session.messages.findLast((m) => m.role === "assistant");
@@ -333,8 +389,12 @@ async function run(port: PortLike, debuggingPort: number, initialSettings: Agent
             else event({ kind: "done", id: msg.id, text: (conversation.session.getLastAssistantText() ?? "").trim(), sessionFile: conversation.sessionFile }, msg.id);
           }
         } catch (error) {
+          await replays.get(msg.id)?.finish().catch(() => {});
           event({ kind: "error", id: msg.id, message: String((error as Error)?.message ?? error) }, msg.id);
         } finally {
+          await replays.get(msg.id)?.finish().catch(() => {});
+          replays.delete(msg.id);
+          localTaskDirs.delete(msg.id);
           // The cancel marker only matters while the prompt runs; prompt ids are never reused.
           cancelled.delete(msg.id);
           cancelSignals.delete(msg.id);

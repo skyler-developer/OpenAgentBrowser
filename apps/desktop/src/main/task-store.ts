@@ -4,6 +4,7 @@
 
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync, appendFileSync } from "node:fs";
 import { join } from "node:path";
+import { randomUUID } from "node:crypto";
 import type { AgentEvent, AgentMode, ConversationDetail, ConversationSummary, ProjectRef, PromptImage, TaskMeta, TaskOutcome } from "../shared/ipc";
 import { attachmentFor } from "./prompt-images";
 
@@ -30,9 +31,13 @@ export class TaskStore {
     return join(this.userData, "tasks", id);
   }
 
+  receiptDirectory(id: string): string {
+    return this.dir(id);
+  }
+
   begin(input: { text: string; mode: AgentMode; providerId?: string; providerName?: string; modelId?: string; modelName?: string; projectId?: string; projectName?: string; projectPath?: string; images?: PromptImage[]; markup?: string; htmlContent?: string }): TaskMeta {
     const startedAt = new Date();
-    const id = `${startedAt.toISOString().replace(/[:.]/g, "-")}-${process.pid.toString(36)}`;
+    const id = `${startedAt.toISOString().replace(/[:.]/g, "-")}-${randomUUID()}`;
     mkdirSync(this.dir(id), { recursive: true });
     // Pasted images are stored as files beside task.json, never inside it: every history listing
     // parses all task.json files, and image bytes would make that expensive.

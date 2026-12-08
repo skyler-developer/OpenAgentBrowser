@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { clampPanelWidth, isSettingsUrl, LAYOUT, maxPanelWidth } from "../../shared/ipc";
+import { clampPanelWidth, LAYOUT, maxPanelWidth } from "../../shared/ipc";
 import { useSyncExternalStore, type CSSProperties } from "react";
 import { conversations } from "./conversations";
 import type { BookmarkEntry, LayoutState, ModelSelectionUpdate, TabLayout, TabSummary } from "../../shared/ipc";
@@ -23,8 +23,7 @@ import type { ProductUiPlugin } from "@oab/plugin-sdk";
 import { bindProductTabs } from "./product-plugin-host/tabs";
 
 /** Page-area overlays hide the native page views while they are open. */
-type Overlay = "none" | "taskHistory" | "browserHistory" | "downloads";
-const PAGE_OVERLAYS: Overlay[] = ["browserHistory", "downloads"];
+type Overlay = "none" | "taskHistory" | "browserHistory";
 const PANEL_RESIZER_WIDTH = 12;
 const HISTORY_EXIT_MS = 160;
 function ToolbarIcon({ kind }: { kind: "window" | "settings" | "chat" | "close" | "puzzle" }) {
@@ -57,7 +56,7 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
       return next;
     });
   };
-  const [{ tabs, settingsTabId }, setTabState] = useState<{ tabs: TabSummary[]; settingsTabId?: string }>({ tabs: [] });
+  const [{ tabs, settingsTabId, downloadsTabId }, setTabState] = useState<{ tabs: TabSummary[]; settingsTabId?: string; downloadsTabId?: string }>({ tabs: [] });
   const [overlay, setOverlay] = useState<Overlay>("none");
   const [tabLayout, setTabLayout] = useState<TabLayout>("horizontal");
   const [railCollapsed, setRailCollapsed] = useState(false);
@@ -147,10 +146,19 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
       if (showPlugins) setPluginsRequest((request) => ({ tabId, sequence: (request?.sequence ?? 0) + 1 }));
     }).catch(() => setPluginError("无法打开设置，请重试"));
   }, [closeOverlay]);
+  const openDownloads = useCallback(() => {
+    closeOverlay(false);
+    setFindOpen(false);
+    void window.oab.downloads.openTab().catch(() => setPluginError("无法打开下载记录，请重试"));
+  }, [closeOverlay]);
   const active = tabs.find((t) => t.active);
-  const settingsActive = Boolean(active && isSettingsUrl(active.url));
-  const settingsVisible = settingsActive && !PAGE_OVERLAYS.includes(overlay);
-  const sidebarVisible = panelVisible && !settingsActive;
+  const settingsActive = active?.internalPage === "settings";
+  const downloadsActive = active?.internalPage === "downloads";
+  const internalActive = settingsActive || downloadsActive;
+  const pageHidden = overlay === "browserHistory";
+  const settingsVisible = settingsActive && !pageHidden;
+  const downloadsVisible = downloadsActive && !pageHidden;
+  const sidebarVisible = panelVisible && !internalActive;
   // Horizontal Chrome-like strip by default; the vertical rail stays available from the View menu.
   const vertical = tabLayout === "vertical";
   const railWidth = vertical ? (railCollapsed ? LAYOUT.railCollapsedWidth : LAYOUT.railWidth) : 0;
@@ -172,8 +180,10 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
     const setTabs = (next: TabSummary[]) => setTabState((current) => ({
       tabs: next,
       // Keep the surface mounted when switching to a website, but only mount one copy of its form.
-      settingsTabId: next.find((tab) => tab.active && isSettingsUrl(tab.url))?.id ??
-        next.find((tab) => tab.id === current.settingsTabId && isSettingsUrl(tab.url))?.id,
+      settingsTabId: next.find((tab) => tab.active && tab.internalPage === "settings")?.id ??
+        next.find((tab) => tab.id === current.settingsTabId && tab.internalPage === "settings")?.id,
+      downloadsTabId: next.find((tab) => tab.active && tab.internalPage === "downloads")?.id ??
+        next.find((tab) => tab.id === current.downloadsTabId && tab.internalPage === "downloads")?.id,
     }));
     const off = window.oab.tabs.onChanged((next) => { useInitial = false; setTabs(next); });
     void window.oab.tabs.list().then((initial) => { if (useInitial) setTabs(initial); }).catch(() => undefined);
@@ -279,7 +289,6 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
     style.setProperty("--topbar-right", vertical ? `${sidebarVisible ? panelWidth : 0}px` : "0px");
   }, [sidebarVisible, panelWidth, railWidth, stripTop, pageTop, band, vertical]);
 
-  const pageHidden = PAGE_OVERLAYS.includes(overlay);
   useEffect(() => {
     // Switching shell pages must not send an intermediate show/hide.
     visibilityRequest.current++;
@@ -293,20 +302,18 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
     const focusSurface = () => {
       frame = requestAnimationFrame(() => {
         if (cancelled || generation !== visibilityRequest.current || overlayRef.current !== overlay || document.querySelector(".permission-pop")) return;
-        if (PAGE_OVERLAYS.includes(overlay)) {
+        if (overlay === "browserHistory") {
           const surface = document.querySelector<HTMLElement>(".page-overlay");
           // The visibility round-trip can resolve after the user has already focused a field.
           // Only choose the initial target while focus is still outside this surface.
           if (surface?.contains(document.activeElement)) return;
-          const target = overlay === "browserHistory"
-            ? surface?.querySelector<HTMLElement>(".page-overlay-search")
-            : surface?.querySelector<HTMLElement>(".page-overlay-head button");
+          const target = surface?.querySelector<HTMLElement>(".page-overlay-search");
           (target ?? surface)?.focus({ preventScroll: true });
         } else if (overlay === "none" && restoreFocus.current) {
           restoreFocus.current = false;
           const target = returnFocus.current;
           if (target?.isConnected && !target.closest("[inert]") && !target.matches(":disabled")) target.focus({ preventScroll: true });
-          else if (settingsActive) document.querySelector<HTMLInputElement>(".settings-search-field input")?.focus({ preventScroll: true });
+          else if (settingsActive || downloadsActive) document.querySelector<HTMLInputElement>(settingsActive ? ".settings-search-field input" : ".downloads-search input")?.focus({ preventScroll: true });
           else if (panelVisibleRef.current || isNewTab) panel.current?.focusComposer();
           else (settingsTrigger.current ?? chatTrigger.current)?.focus({ preventScroll: true });
         }
@@ -314,13 +321,13 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
     };
     void pageVisibility.current.then(focusSurface, () => { /* Never focus a page still covered by a native view. */ });
     return () => { cancelled = true; cancelAnimationFrame(frame); };
-  }, [overlay, isNewTab, settingsActive]);
+  }, [overlay, isNewTab, settingsActive, downloadsActive]);
 
   useEffect(() => {
     const onEscape = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.keyCode === 229 || document.querySelector(".permission-pop")) return;
       // Child popovers and HistoryDrawer get first refusal through normal bubbling.
-      if (PAGE_OVERLAYS.includes(overlayRef.current)) {
+      if (overlayRef.current === "browserHistory") {
         event.preventDefault();
         closeOverlay();
       }
@@ -333,13 +340,13 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
   useEffect(() => {
     const offSettings = window.oab.shell.onOpenSettings(() => openSettings());
     const offHistory = window.oab.shell.onOpenHistory(() => openOverlay("browserHistory"));
-    const offDownloads = window.oab.shell.onOpenDownloads(() => openOverlay("downloads"));
+    const offDownloads = window.oab.shell.onOpenDownloads(openDownloads);
     const offFind = window.oab.shell.onOpenFind(() => {
       const existing = document.querySelector<HTMLInputElement>(".findbar input");
       if (existing) { existing.focus(); existing.select(); return; }
       if (overlayRef.current !== "none") return;
-      if (settingsActive) {
-        document.querySelector<HTMLInputElement>(".settings-search-field input")?.focus();
+      if (settingsActive || downloadsActive) {
+        document.querySelector<HTMLInputElement>(settingsActive ? ".settings-search-field input" : ".downloads-search input")?.focus();
         return;
       }
       findTrigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -351,7 +358,7 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
       offDownloads();
       offFind();
     };
-  }, [openOverlay, openSettings, settingsActive]);
+  }, [openOverlay, openSettings, openDownloads, settingsActive, downloadsActive]);
 
   // ⌘D: toggle a bookmark for the current page. The star button does the same.
   const toggleBookmark = () => {
@@ -440,11 +447,11 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
           <button type="button" className="nav" title="新临时窗口（关闭后不保留登录状态）" aria-label="新建临时窗口，关闭后不保留登录状态" onClick={() => void window.oab.shell.newTemporaryWindow()}>
             <ToolbarIcon kind="window" />
           </button>
-          <DownloadsIndicator open={overlay === "downloads"} onToggle={(trigger) => overlay === "downloads" ? closeOverlay() : openOverlay("downloads", trigger)} />
+          <DownloadsIndicator active={downloadsVisible} onOpen={openDownloads} />
           <button ref={settingsTrigger} type="button" className="nav" title="设置" aria-label="设置" onClick={() => openSettings()}>
             <ToolbarIcon kind="settings" />
           </button>
-          {!newTabSurface && !settingsActive ? <button
+          {!newTabSurface && !internalActive ? <button
             ref={chatTrigger}
             type="button"
             className={`chat-toggle ${panelVisible ? "on" : ""}`}
@@ -519,7 +526,7 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
       ) : null}
       {/* Keep the task subscription alive even when the user collapses the panel. */}
       <aside id="agent-sidebar" className={`sidebar ${newTabSurface ? "new-tab-surface" : ""}`} hidden={!sidebarVisible && !newTabSurface} aria-label="AI 助手" style={newTabSurface ? { "--history-column-width": `${historyColumnWidth}px` } as CSSProperties : { width: panelWidth }}>
-        <AgentPanel ref={panel} variant={newTabSurface ? "newTab" : "sidebar"} inert={(!sidebarVisible && !newTabSurface) || (overlay === "taskHistory" && !newTabSurface)} modelView={modelView} onModelSave={saveModelSelection} onOpenSettings={() => openSettings()} activeTab={settingsActive ? undefined : active} panelWidth={panelWidth} panelMaxWidth={panelMaxWidth} onPanelWidthChange={(width) => { const next = clampPanelWidth(width, panelMaxWidth); setPanelWidth(next); void window.oab.shell.setPanelWidth(next); }} historyOpen={overlay === "taskHistory"} onToggleHistory={(trigger) => { if (overlayRef.current === "taskHistory") closeOverlay(); else openOverlay("taskHistory", trigger); }} onPromptSent={() => { if (overlayRef.current === "taskHistory" && !newTabSurface) closeOverlay(false); }} />
+        <AgentPanel ref={panel} variant={newTabSurface ? "newTab" : "sidebar"} inert={(!sidebarVisible && !newTabSurface) || (overlay === "taskHistory" && !newTabSurface)} modelView={modelView} onModelSave={saveModelSelection} onOpenSettings={() => openSettings()} activeTab={internalActive ? undefined : active} panelWidth={panelWidth} panelMaxWidth={panelMaxWidth} onPanelWidthChange={(width) => { const next = clampPanelWidth(width, panelMaxWidth); setPanelWidth(next); void window.oab.shell.setPanelWidth(next); }} historyOpen={overlay === "taskHistory"} onToggleHistory={(trigger) => { if (overlayRef.current === "taskHistory") closeOverlay(); else openOverlay("taskHistory", trigger); }} onPromptSent={() => { if (overlayRef.current === "taskHistory" && !newTabSurface) closeOverlay(false); }} />
         {(sidebarVisible || newTabSurface) && (overlay === "taskHistory" || historyLeaving) ? (
           <HistoryDrawer
             variant={newTabSurface ? "column" : "overlay"}
@@ -537,7 +544,7 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
           />
         ) : null}
       </aside>
-      {findOpen && !settingsActive && overlay === "none" ? (
+      {findOpen && !internalActive && overlay === "none" ? (
         <FindBar
           top={stripTop + 3}
           onClose={() => {
@@ -571,7 +578,7 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
           }] : [])} />
       ) : null}
       {overlay === "browserHistory" ? <HistoryPage railWidth={railWidth} onClose={() => closeOverlay()} /> : null}
-      {overlay === "downloads" ? <DownloadsPage railWidth={railWidth} onClose={() => closeOverlay()} /> : null}
+      {downloadsTabId ? <DownloadsPage key={downloadsTabId} tabId={downloadsTabId} visible={downloadsVisible} /> : null}
       <PermissionPrompt railWidth={railWidth} top={stripTop} />
       <AuthPrompt railWidth={railWidth} top={stripTop} />
     </>

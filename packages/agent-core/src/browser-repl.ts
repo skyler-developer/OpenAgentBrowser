@@ -1,0 +1,400 @@
+import { createHash, randomUUID } from "node:crypto";
+import { appendFileSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { Worker } from "node:worker_threads";
+import type { TabInfo } from "@oab/browser-adapter";
+import type { TaskBrowserScope } from "./protocol.js";
+import {
+  emptyBrowserEvidence,
+  type BrowserCancellationSource,
+  type BrowserEvidence,
+  type BrowserTargetSnapshot,
+} from "./browser-evidence.js";
+
+export type ReplResult = BrowserEvidence & (
+  | { status: "ok"; value?: string; image?: { data: string; mimeType: "image/png" | "image/jpeg" } }
+  | { status: "error" | "uncertain"; message: string }
+);
+
+export type ReplReceipt = BrowserEvidence & { request_id: string } & (
+  | { status: "ok"; value?: string; image?: { data: string; mimeType: "image/png" | "image/jpeg" } }
+  | { status: "error" | "uncertain"; message: string }
+  | { status: "queued" | "running" }
+);
+
+interface JournalEntry {
+  id: string;
+  fingerprint: string;
+  at: string;
+  phase?: "queued" | "running";
+  result?: ReplResult;
+}
+
+interface ReplOptions {
+  /** Legacy loopback is only used by the stand-alone adapter verification. */
+  debuggingPort?: number;
+  taskDir: string;
+  tabs?(): { tabs: TabInfo[]; activeTabId: string | null };
+  taskTransport?: {
+    send(connection: number, scope: TaskBrowserScope, message: unknown): void;
+    close(connection: number): void;
+  };
+  deadlineMs?: number;
+  idleMs?: number;
+  signal?: AbortSignal;
+  onFinish?(): void;
+}
+
+export interface BrowserRun {
+  code: string;
+  effect: "read" | "mutate";
+  request_id?: string;
+  scope?: TaskBrowserScope;
+  /** How long this tool call waits for a receipt. It never limits script execution. */
+  wait_ms?: number;
+  /** Execution deadline, started only when this call leaves the serial queue. */
+  deadline_ms?: number;
+}
+
+export interface BrowserQuery {
+  request_id: string;
+  wait_ms?: number;
+}
+
+interface ActiveCall {
+  id: string;
+  fingerprint: string;
+  phase: "queued" | "running";
+  evidence: BrowserEvidence;
+  result?: ReplResult;
+  promise: Promise<ReplResult>;
+}
+
+const DEFAULT_WAIT_MS = 20_000;
+const MAX_WAIT_MS = 200_000;
+const DEFAULT_DEADLINE_MS = 120_000;
+const MAX_DEADLINE_MS = 600_000;
+
+function recoveredTransportResult(phase: "queued" | "running" = "running"): ReplResult {
+  return {
+    ...emptyBrowserEvidence(),
+    status: "uncertain",
+    message: "The request was started but its final receipt is missing. Do not repeat a possible side effect; inspect the site or ask the user first.",
+    recovery: {
+      cancellation: { source: "transport_closed", phase },
+      pageStillResponsive: null,
+      retainedTabIds: [],
+    },
+  };
+}
+
+function validateWait(value: number | undefined): number {
+  const wait = value ?? DEFAULT_WAIT_MS;
+  if (!Number.isInteger(wait) || wait < 0 || wait > MAX_WAIT_MS) throw new Error(`wait_ms must be an integer from 0 to ${MAX_WAIT_MS}.`);
+  return wait;
+}
+
+function validateDeadline(value: number | undefined, fallback: number | undefined): number {
+  const deadline = value ?? fallback ?? DEFAULT_DEADLINE_MS;
+  if (!Number.isInteger(deadline) || deadline < 1 || deadline > MAX_DEADLINE_MS) throw new Error(`deadline_ms must be an integer from 1 to ${MAX_DEADLINE_MS}.`);
+  return deadline;
+}
+
+function validateRequestId(value: unknown): asserts value is string {
+  if (typeof value !== "string" || !/^[a-zA-Z0-9._-]{1,128}$/.test(value)) throw new Error("Invalid request_id (use 1–128 letters, digits, dots, underscores or hyphens).");
+}
+
+/** Owns one prompt's serial execution thread and on-disk idempotency journal. Waiting, execution and
+ * worker lifetime are separate: an aborted wait or idle worker can never terminate or replay a call. */
+export class BrowserRepl {
+  private readonly file: string;
+  private readonly options: ReplOptions;
+  private readonly journal = new Map<string, JournalEntry>();
+  private readonly active = new Map<string, ActiveCall>();
+  private queue: Promise<unknown> = Promise.resolve();
+  private worker?: Worker;
+  private workerScope?: TaskBrowserScope;
+  private idle?: NodeJS.Timeout;
+  private closed = false;
+  private finishing?: Promise<void>;
+  private terminating?: Promise<void>;
+  private connection = 0;
+  private receiptHandler?: (receipt: ReplReceipt) => void;
+  private targets: BrowserTargetSnapshot[] = [];
+
+  receive(connection: number, message: object): void {
+    if (connection === this.connection) this.worker?.postMessage({ type: "cdp", message });
+  }
+
+  constructor(options: ReplOptions) {
+    this.options = options;
+    this.file = join(options.taskDir, "browser-receipts.jsonl");
+    try {
+      for (const line of readFileSync(this.file, "utf8").split("\n")) {
+        if (!line) continue;
+        // Malformed/truncated journals fail closed instead of accidentally repeating an action.
+        const entry = JSON.parse(line) as JournalEntry;
+        if (typeof entry.id !== "string" || typeof entry.fingerprint !== "string") throw new Error("Invalid browser receipt journal");
+        this.journal.set(entry.id, entry);
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    // A process can die between the start and final append. Normalize every such entry in memory and
+    // on disk; no phase inference and no automatic replay are safe after a transport interruption.
+    for (const entry of [...this.journal.values()]) {
+      if (!entry.result) this.append({ ...entry, at: new Date().toISOString(), result: recoveredTransportResult(entry.phase ?? "running") });
+    }
+  }
+
+  setReceiptHandler(handler: (receipt: ReplReceipt) => void): void {
+    this.receiptHandler = handler;
+  }
+
+  updateTargets(targets: readonly BrowserTargetSnapshot[]): void {
+    this.targets = [...targets];
+  }
+
+  run(input: BrowserRun, signal?: AbortSignal): Promise<ReplReceipt> {
+    const { code, effect, request_id, scope = "task" } = input;
+    const waitMs = validateWait(input.wait_ms);
+    const deadlineMs = validateDeadline(input.deadline_ms, this.options.deadlineMs);
+    if (scope !== "task" && scope !== "source") throw new Error("Unknown browser scope.");
+    if (scope === "source" && !this.options.taskTransport) throw new Error("No original tab is available.");
+    if (effect !== "read" && effect !== "mutate") throw new Error("Declare effect as read or mutate.");
+    if (effect === "mutate" && !request_id) throw new Error("Mutating scripts require an explicit request_id.");
+    if (request_id !== undefined) validateRequestId(request_id);
+    if (typeof code !== "string" || !code.trim() || code.length > 128_000) throw new Error("Provide a non-empty JavaScript script of at most 128,000 characters.");
+    const id = request_id ?? randomUUID();
+    const fingerprint = createHash("sha256").update((scope === "source" ? "source\0" : "") + effect + "\0" + code).digest("hex");
+    const previous = this.journal.get(id);
+    if (previous) {
+      if (previous.fingerprint !== fingerprint) throw new Error("This request_id already names a different script, effect or browser scope; use a new ID for new work.");
+      const current = this.active.get(id);
+      if (current) return this.wait(current, waitMs, signal);
+      const receipt = { request_id: id, ...(previous.result ?? recoveredTransportResult()) } as ReplReceipt;
+      this.emit(receipt);
+      return Promise.resolve(receipt);
+    }
+    if (this.closed || this.options.signal?.aborted) throw new Error("The browser task has finished or was stopped.");
+    const start: JournalEntry = { id, fingerprint, at: new Date().toISOString(), phase: "queued" };
+    this.append(start);
+    clearTimeout(this.idle);
+    const call = { id, fingerprint, phase: "queued", evidence: emptyBrowserEvidence(), promise: undefined as unknown as Promise<ReplResult> } as ActiveCall;
+    this.active.set(id, call);
+    call.promise = this.queue.then(() => this.executeCall(call, start, code, effect, scope, deadlineMs));
+    this.queue = call.promise.catch(() => {}).finally(() => {
+      this.active.delete(id);
+      this.scheduleIdle();
+    });
+    this.publish(call);
+    return this.wait(call, waitMs, signal);
+  }
+
+  query(input: BrowserQuery, signal?: AbortSignal): Promise<ReplReceipt> {
+    validateRequestId(input.request_id);
+    const waitMs = validateWait(input.wait_ms);
+    const call = this.active.get(input.request_id);
+    if (call) return this.wait(call, waitMs, signal);
+    const entry = this.journal.get(input.request_id);
+    if (!entry) throw new Error("Unknown request_id for this browser task.");
+    const receipt = { request_id: input.request_id, ...(entry.result ?? recoveredTransportResult()) } as ReplReceipt;
+    this.emit(receipt);
+    return Promise.resolve(receipt);
+  }
+
+  /** Releases the thread and all JS state, not user tabs or receipts. Existing IDs remain queryable. */
+  finish(): Promise<void> {
+    this.closed = true;
+    clearTimeout(this.idle);
+    return this.finishing ??= (async () => {
+      try {
+        await this.stopWorker();
+        await this.queue;
+      } finally {
+        this.options.onFinish?.();
+      }
+    })();
+  }
+
+  private append(entry: JournalEntry): void {
+    // Flush before dispatch and before replying. The journal contains results, not raw scripts.
+    appendFileSync(this.file, JSON.stringify(entry) + "\n", { mode: 0o600, flush: true });
+    this.journal.set(entry.id, entry);
+  }
+
+  private scheduleIdle(): void {
+    clearTimeout(this.idle);
+    if (this.closed || this.active.size || !this.worker) return;
+    this.idle = setTimeout(() => {
+      if (!this.active.size && !this.closed) void this.stopWorker();
+    }, this.options.idleMs ?? 90_000).unref();
+  }
+
+  private publish(call: ActiveCall): void {
+    this.emit(call.result
+      ? { request_id: call.id, ...call.result }
+      : { request_id: call.id, status: call.phase, ...call.evidence });
+  }
+
+  private emit(receipt: ReplReceipt): void {
+    try {
+      this.receiptHandler?.(receipt);
+    } catch {
+      // Event transport failures cannot change execution or prevent the durable final append.
+    }
+  }
+
+  private async wait(call: ActiveCall, waitMs: number, signal?: AbortSignal): Promise<ReplReceipt> {
+    const current = (): ReplReceipt => call.result
+      ? { request_id: call.id, ...call.result }
+      : { request_id: call.id, status: call.phase, ...call.evidence };
+    if (call.result || waitMs === 0 || signal?.aborted) return current();
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (receipt: ReplReceipt) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", aborted);
+        resolve(receipt);
+      };
+      const aborted = () => finish(current());
+      const timer = setTimeout(() => finish(current()), waitMs);
+      timer.unref();
+      signal?.addEventListener("abort", aborted, { once: true });
+      void call.promise.then((result) => finish({ request_id: call.id, ...result }), () => finish(current()));
+    });
+  }
+
+  private async executeCall(call: ActiveCall, start: JournalEntry, code: string, effect: BrowserRun["effect"], scope: TaskBrowserScope, deadlineMs: number): Promise<ReplResult> {
+    if (this.closed || this.options.signal?.aborted) {
+      return this.complete(call, start, {
+        ...emptyBrowserEvidence(),
+        status: "error",
+        message: "Task was stopped before this script started.",
+        recovery: {
+          cancellation: { source: this.closed ? "finish" : "stop", phase: "queued" },
+          pageStillResponsive: null,
+          retainedTabIds: [],
+        },
+      });
+    }
+    call.phase = "running";
+    this.append({ ...start, at: new Date().toISOString(), phase: "running" });
+    this.publish(call);
+    const execution = await this.execute(code, scope, deadlineMs);
+    const result = execution.status === "error" && effect === "mutate"
+      ? { ...execution, message: `${execution.message}\nA failed script may have applied some changes; inspect the page before retrying.` }
+      : execution;
+    return this.complete(call, start, result);
+  }
+
+  private complete(call: ActiveCall, start: JournalEntry, result: ReplResult): ReplResult {
+    const retainedTabIds = this.targets.map((target) => target.tabId);
+    const pageStillResponsive = result.recovery.cancellation
+      ? null
+      : result.recovery.pageStillResponsive === false
+        ? false
+        : this.targets.length
+          ? this.targets.some((target) => target.pageStillResponsive)
+          : result.recovery.pageStillResponsive;
+    const final = { ...result, recovery: { ...result.recovery, pageStillResponsive, retainedTabIds } };
+    call.result = final;
+    call.evidence = { issues: final.issues, outcome: final.outcome, recovery: final.recovery };
+    this.append({ ...start, at: new Date().toISOString(), result: final });
+    this.publish(call);
+    return final;
+  }
+
+  private async execute(code: string, scope: TaskBrowserScope, deadlineMs: number): Promise<ReplResult> {
+    const taskSignal = this.options.signal;
+    clearTimeout(this.idle);
+    try {
+      if (this.worker && this.workerScope !== scope) this.stopWorker();
+      await this.terminating;
+      if (this.closed || taskSignal?.aborted) {
+        return {
+          ...emptyBrowserEvidence(),
+          status: "error",
+          message: "Task was stopped before this script started.",
+          recovery: { cancellation: { source: this.closed ? "finish" : "stop", phase: "running" }, pageStillResponsive: null, retainedTabIds: [] },
+        };
+      }
+      const tabs = this.options.tabs?.();
+      const worker = this.worker ??= this.startWorker(scope);
+      return await new Promise<ReplResult>((resolve) => {
+        const settle = (result: ReplResult) => {
+          clearTimeout(timer);
+          taskSignal?.removeEventListener("abort", abort);
+          worker.off("message", completed);
+          worker.off("error", failed);
+          worker.off("exit", exited);
+          resolve(result);
+        };
+        let stopReason: { message: string; source: BrowserCancellationSource } | undefined;
+        const uncertain = (message: string, source: BrowserCancellationSource): ReplResult => ({
+          ...emptyBrowserEvidence(),
+          status: "uncertain",
+          message,
+          recovery: { cancellation: { source, phase: "running" }, pageStillResponsive: null, retainedTabIds: [] },
+        });
+        const terminate = (message: string, source: BrowserCancellationSource) => {
+          if (stopReason) return;
+          stopReason = { message, source };
+          void worker.terminate().catch(() => settle(uncertain(message, source)));
+        };
+        const abort = () => terminate("Browser script stopped; an already-issued action may have completed. Verify before retrying.", "stop");
+        const timedOut = () => terminate("Browser script exceeded its deadline; an already-issued action may have completed. Verify before retrying.", "deadline");
+        const failed = (error: Error) => terminate(`Browser worker failed (${error.message.slice(0, 500)}); verify page state before retrying.`, "worker_exit");
+        const exited = () => settle(stopReason
+          ? uncertain(stopReason.message, stopReason.source)
+          : uncertain("Browser worker exited; verify page state before retrying.", this.closed ? "finish" : "worker_exit"));
+        const timer = setTimeout(timedOut, deadlineMs);
+        const completed = (message: { type: string; result?: ReplResult }) => {
+          if (!stopReason && message.type === "result" && message.result) settle(message.result);
+        };
+        worker.on("message", completed);
+        worker.once("error", failed);
+        worker.once("exit", exited);
+        taskSignal?.addEventListener("abort", abort, { once: true });
+        try {
+          worker.postMessage({ type: "run", ...tabs, code });
+        } catch (error) {
+          failed(error as Error);
+        }
+      });
+    } catch (error) {
+      return { ...emptyBrowserEvidence(), status: "error", message: (error as Error).message };
+    }
+  }
+
+  private startWorker(scope: TaskBrowserScope): Worker {
+    this.workerScope = scope;
+    const connection = ++this.connection;
+    const transport = this.options.taskTransport;
+    const worker = new Worker(new URL("./browser-repl-worker.js", import.meta.url), {
+      workerData: { debuggingPort: transport ? undefined : this.options.debuggingPort, scoped: Boolean(transport), scope, taskDir: this.options.taskDir },
+    });
+    if (transport) {
+      worker.on("message", (message: { type: string; message: unknown }) => {
+        if (message.type === "cdp") transport.send(connection, scope, message.message);
+        else if (message.type === "cdp.close") transport.close(connection);
+      });
+      worker.once("exit", () => transport.close(connection));
+    }
+    // A detached script callback can still fail while the worker is idle; do not crash its host.
+    worker.on("error", () => {});
+    worker.once("exit", () => { if (this.worker === worker) this.worker = undefined; });
+    return worker;
+  }
+
+  private stopWorker(): Promise<void> | undefined {
+    clearTimeout(this.idle);
+    const worker = this.worker;
+    this.worker = undefined;
+    // An explicit finish can also interrupt a running worker. Its exit listener settles that call.
+    if (worker) this.terminating = worker.terminate().then(() => {});
+    return this.terminating;
+  }
+}

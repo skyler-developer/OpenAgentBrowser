@@ -4,7 +4,14 @@ import { HISTORY_COLUMN_WIDTH } from "../../shared/history-column";
 import type { AgentMode, ConversationDetail, ConversationSummary, TaskOutcome } from "../../shared/ipc";
 import productLogo from "./assets/product-logo.png";
 
-const OUTCOME: Record<TaskOutcome, string> = { done: "完成", cancelled: "已停止", failed: "失败" };
+const OUTCOME: Record<TaskOutcome, string> = {
+  done: "完成",
+  "done-warnings": "完成但有警告",
+  "needs-handoff": "需要接管",
+  "needs-review": "结果待核对",
+  cancelled: "已停止",
+  failed: "失败",
+};
 
 type ModeFilter = "all" | AgentMode;
 

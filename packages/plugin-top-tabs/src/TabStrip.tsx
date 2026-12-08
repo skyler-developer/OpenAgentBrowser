@@ -60,15 +60,16 @@ export function TopTabs({ tabs }: ProductUiRegions["window.topTabs"]) {
         const dropStyle = tab.id !== dragId
           ? dropTarget === index ? "drop-before" : dropTarget === tabs.items.length && index === tabs.items.length - 1 ? "drop-after" : ""
           : "";
+        const role = tab.taskRole ? ROLE_LABEL[tab.taskRole] : "";
         return <div
           key={tab.id}
           data-tab-id={tab.id}
           className={`strip-tab ${tab.active ? "active" : ""} ${tab.pinned ? "pinned" : ""} ${dragId === tab.id ? "dragging" : ""} ${dropStyle}`}
-          title={tab.title || tab.url}
+          title={`${tab.title || tab.url}${role ? `（${role}）` : ""}`}
           role="tab"
           tabIndex={0}
           aria-selected={tab.active}
-          aria-label={`${tabLabel(tab)}${tab.pinned ? "，已固定" : ""}${tab.muted ? "，已静音" : tab.audible ? "，正在播放音频" : ""}`}
+          aria-label={`${tabLabel(tab)}${tab.pinned ? "，已固定" : ""}${tab.muted ? "，已静音" : tab.audible ? "，正在播放音频" : ""}${role ? `，${role}` : ""}`}
           onKeyDown={(event) => {
             if (event.target !== event.currentTarget || event.nativeEvent.isComposing || event.keyCode === 229) return;
             if (event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey)) {
@@ -130,6 +131,7 @@ export function TopTabs({ tabs }: ProductUiRegions["window.topTabs"]) {
           {!tab.pinned && (
             <>
               <span className="title">{tabLabel(tab)}</span>
+              {role ? <span className="role" data-role={tab.taskRole} aria-hidden="true">{role}</span> : null}
               {tab.audible || tab.muted ? (
                 <span className={`audio ${tab.muted ? "muted" : ""}`} aria-hidden>
                   <TabIcon name={tab.muted ? "muted" : "audio"} />
@@ -182,3 +184,11 @@ function tabLabel(tab: ProductTabs["items"][number]): string {
   if (tab.url === "about:blank" || tab.url === "") return "新标签页";
   return tab.title || tab.url;
 }
+
+/** Task-browser roles a tab carries, in the user's vocabulary; user-original stays unlabelled. */
+const ROLE_LABEL: Record<NonNullable<ProductTabs["items"][number]["taskRole"]>, string> = {
+  scratch: "临时",
+  result: "结果",
+  "login-handoff": "待接管",
+  "user-original": "",
+};

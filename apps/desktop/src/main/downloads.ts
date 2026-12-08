@@ -1,10 +1,10 @@
 // Download tracking (matrix H6): wraps DownloadItems into plain rows the renderer can show.
-// Electron has no download UI at all, so the bubble and the Cmd-Shift-J list read from here.
+// The toolbar indicator and downloads tab read from here.
 
 import { app, type Session } from "electron";
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
-import type { DownloadEntry, DownloadState } from "../shared/ipc";
+import { isActiveDownload, type DownloadEntry, type DownloadState } from "../shared/ipc";
 
 const MAX_ROWS = 50;
 
@@ -32,9 +32,9 @@ export class DownloadManager {
       // localised folder names) instead of assuming ~/Downloads exists.
       const downloadDir = app.getPath("downloads");
       mkdirSync(downloadDir, { recursive: true });
-      // Avoid clobbering: Electron appends " (1)" itself when the path exists at save time.
+      // Avoid clobbering: a file already in the folder makes the new one "name (n).ext", extension kept.
       let target = join(downloadDir, row.filename);
-      for (let n = 1; existsSync(target); n++) target = join(downloadDir, `${row.filename.replace(/(\.[^.]*)?$/, "")} (${n})$1`);
+      for (let n = 1; existsSync(target); n++) target = join(downloadDir, row.filename.replace(/(\.[^.]*)?$/, ` (${n})$1`));
       item.setSavePath(target);
       row.savePath = target;
       this.rows.set(id, row);
@@ -50,10 +50,11 @@ export class DownloadManager {
         row.state = state === "completed" ? "completed" : state === "cancelled" ? "cancelled" : "interrupted";
         row.savePath = item.getSavePath();
         this.items.delete(id);
+        this.trim();
         this.notify();
       });
-      this.notify();
       this.trim();
+      this.notify();
     });
   }
 
@@ -61,8 +62,21 @@ export class DownloadManager {
     return [...this.rows.values()].sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
   }
 
-  item(id: number): Electron.DownloadItem | undefined {
-    return this.items.get(id);
+  get(id: number): DownloadEntry | undefined {
+    return this.rows.get(id);
+  }
+
+  /** Removing records never changes files or stops active downloads. */
+  remove(id: number): void {
+    const row = this.rows.get(id);
+    if (row && !isActiveDownload(row.state) && this.rows.delete(id)) this.notify();
+  }
+
+  clearFinished(): void {
+    for (const [id, row] of this.rows) {
+      if (!isActiveDownload(row.state)) this.rows.delete(id);
+    }
+    this.notify();
   }
 
   /** Pause/resume/cancel live items; open/show completed files (done in ShellApp for shell access). */
@@ -81,7 +95,7 @@ export class DownloadManager {
 
   private trim(): void {
     if (this.rows.size <= MAX_ROWS) return;
-    const oldest = this.list().slice(MAX_ROWS);
+    const oldest = this.list().filter((row) => !isActiveDownload(row.state)).slice(Math.max(0, MAX_ROWS - this.items.size));
     for (const row of oldest) this.rows.delete(row.id);
   }
 

@@ -177,6 +177,12 @@ const server = createServer(async (req, res) => {
       try { return { opened: pages().length, resultUrl: resultPage.url() }; }
       finally { await scratch.close(); }
     ` }) : stream(res, { content: "roles-ok" }, "stop");
+    if (intent === "pinned-viewport") return turn === 0 ? request("browser_js", { effect: "read", request_id: "pinned-viewport", code: `
+      const p = await context.newPage(); usePage(p);
+      await p.setViewportSize({ width: 1440, height: 1100 });
+      await p.goto(${JSON.stringify(base + "/pinned")});
+      return { width: await p.evaluate(() => innerWidth), viewport: p.viewportSize() };
+    ` }) : stream(res, { content: "pinned-viewport-ok" }, "stop");
     if (intent === "page-events") return turn === 0 ? request("browser_js", { effect: "read", request_id: "page-events", code: `
       const p = await context.newPage(); usePage(p); await p.goto(${JSON.stringify(base + "/unstable")}); await p.waitForTimeout(250); return 'events-collected';
     ` }) : stream(res, { content: "events-ok" }, "stop");
@@ -372,6 +378,24 @@ async function main() {
   assert.ok(resultTab, "result role survives finish");
   await waitFor("visible result badge", () => js((id) => document.querySelector(`[data-tab-id="${id}"] [data-role="result"]`)?.textContent === "结果", resultTab.id));
   assert.ok((await list()).some((tab) => tab.id === original.id && tab.taskRole === "user-original"));
+
+  const pinned = await run("pinned-viewport", "local");
+  assert.equal(await outcome(pinned), "done");
+  const pinnedReceipt = finalReceipt(pinned, "pinned-viewport");
+  assert.equal(pinnedReceipt.status, "ok", pinnedReceipt.message);
+  const pinnedValue = JSON.parse(pinnedReceipt.value);
+  assert.deepEqual({ width: pinnedValue.width, viewport: pinnedValue.viewport }, { width: 1440, viewport: { width: 1440, height: 1100 } }, "the viewport stays pinned while the task runs");
+  const pinnedContents = await waitFor("retained pinned page", () => webContents.getAllWebContents().find((contents) => contents.getURL() === `${base}/pinned`));
+  const pinnedTab = (await list()).find((tab) => tab.url === `${base}/pinned`);
+  await js((id) => window.oab.tabs.activate(id), pinnedTab.id);
+  const pageWidth = () => pinnedContents.executeJavaScript("innerWidth");
+  const [beforeWidth, beforeSize] = [await pageWidth(), window.getContentSize()];
+  window.setContentSize(beforeSize[0] + 120, beforeSize[1]);
+  await waitFor("released page follows the window again", async () => (await pageWidth()) !== beforeWidth);
+  assert.notEqual(await pageWidth(), 1440, "the pinned viewport does not outlive the task");
+  window.setContentSize(beforeSize[0], beforeSize[1]);
+  await waitFor("released page restores", async () => (await pageWidth()) === beforeWidth);
+  await js((id) => window.oab.tabs.activate(id), original.id);
 
   const pageEvents = await run("page-events", "local");
   assert.equal(await outcome(pageEvents), "done-warnings");

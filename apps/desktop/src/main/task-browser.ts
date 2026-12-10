@@ -317,6 +317,10 @@ export class TaskBrowser {
       if (!contents.isDestroyed()) {
         void contents.debugger.sendCommand("Network.setBypassServiceWorker", { bypass: false }).catch(() => {});
         if (emulateFocus) void contents.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: false }).catch(() => {});
+        // A script may pin the viewport (page.setViewportSize) to get a deterministic layout. The
+        // override outlives the script, so a tab the user keeps would ignore the window and the
+        // sidebar from then on: once the task lets go, the page follows its real bounds again.
+        void contents.debugger.sendCommand("Emulation.clearDeviceMetricsOverride").catch(() => {});
       }
     };
     try {

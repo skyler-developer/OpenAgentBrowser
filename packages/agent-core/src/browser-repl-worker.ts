@@ -8,6 +8,7 @@ import { parentPort, workerData } from "node:worker_threads";
 import { BrowserAdapter, loadBrowserExpect, type ConnectOverCDPTransport, type Page, type TabInfo } from "@oab/browser-adapter";
 import type { ReplResult } from "./browser-repl.js";
 import { BrowserReceiptCollector, emptyBrowserEvidence, type BrowserPageRole, type BrowserIssueCode } from "./browser-evidence.js";
+import { tabTitle } from "./tab-title.js";
 
 interface RunMessage {
   type: "run";
@@ -115,7 +116,7 @@ async function evaluate({ code, tabs, activeTabId, source: original, inventory }
             ...(scope === "source" || !source ? [] : [{ url: source.url, title: source.title.slice(0, 200), role: "user-original" as const, original: true }]),
             ...await Promise.all(pages().map(async (open): Promise<TabEntry> => ({
               url: open.url(),
-              title: (await open.title()).slice(0, 200),
+              title: (await tabTitle(open)).slice(0, 200),
               role: receipts.roleOf(open),
               original: scope === "source",
             }))),

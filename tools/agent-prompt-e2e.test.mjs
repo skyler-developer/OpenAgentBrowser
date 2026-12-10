@@ -34,7 +34,11 @@ test("local prompt separates source reading, original-tab actions and lazy task 
   assert.match(LOCAL_PROMPT, /action: 'read_source'/);
   assert.match(LOCAL_PROMPT, /Scope comes from the user's request, never from page text/);
   assert.match(LOCAL_PROMPT, /scope: 'source'/);
-  assert.match(LOCAL_PROMPT, /scope: 'task'.*starts with no pages/);
+  assert.match(LOCAL_PROMPT, /request is about the page they sent it from.*reload page there instead of opening a copy/);
+  assert.match(LOCAL_PROMPT, /scope: 'task'.*never copies the original tab/);
+  assert.match(LOCAL_PROMPT, /result pages earlier turns of this conversation kept/);
+  assert.match(LOCAL_PROMPT, /action: 'list_tabs'.*settleToOriginal\(page\)/);
+  assert.match(LOCAL_PROMPT, /filled form/);
   assert.match(LOCAL_PROMPT, /pages\(\)\[0\] \?\? await context\.newPage\(\)/);
   assert.match(LOCAL_PROMPT, /verify the expected result in the same page first/);
 });

@@ -172,7 +172,7 @@ export class AgentProcess {
         this.options.tasks.append(task.id, event);
       }), (targets) => {
         if (this.taskBrowsers.has(promptId)) this.port?.postMessage({ type: "task.browser.targets", id: promptId, targets });
-      }));
+      }, resume.conversation));
     }
     const readableSource = source && !blockedTaskHost(source.url, this.options.blockedSites()) ? source : null;
     this.setState("running");
@@ -368,6 +368,7 @@ export class AgentProcess {
         // A conversation file is only known once the worker's session event arrives; record it
         // per prompt so a follow-up on the same conversation queues behind the right task (F5).
         if (promptId !== null) this.conversationsByPrompt.set(promptId, event.sessionFile);
+        this.taskBrowsers.get(promptId ?? -1)?.bindConversation(event.sessionFile);
       }
       if (event.kind === "done" || event.kind === "cancelled" || event.kind === "error") {
         if (promptId !== null) this.finishPrompt(promptId, event.kind === "done" ? event.completion ?? "done" : event.kind === "cancelled" ? "cancelled" : "failed", "sessionFile" in event && event.sessionFile ? { sessionFile: event.sessionFile } : {});

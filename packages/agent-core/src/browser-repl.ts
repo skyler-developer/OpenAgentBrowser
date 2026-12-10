@@ -35,6 +35,8 @@ interface ReplOptions {
   debuggingPort?: number;
   taskDir: string;
   tabs?(): { tabs: TabInfo[]; activeTabId: string | null };
+  /** The original tab as the shell described it when the turn was sent; null when there is none. */
+  source?(): { url: string; title: string } | null;
   taskTransport?: {
     send(connection: number, scope: TaskBrowserScope, message: unknown): void;
     close(connection: number): void;
@@ -74,6 +76,7 @@ const DEFAULT_WAIT_MS = 20_000;
 const MAX_WAIT_MS = 200_000;
 const DEFAULT_DEADLINE_MS = 120_000;
 const MAX_DEADLINE_MS = 600_000;
+const INVENTORY_CODE = "return await tabList();";
 
 function recoveredTransportResult(phase: "queued" | "running" = "running"): ReplResult {
   return {
@@ -203,6 +206,14 @@ export class BrowserRepl {
     return Promise.resolve(receipt);
   }
 
+  /** Lists the tabs this task can see. It runs no model code and writes no receipt, so it cannot
+   * be replayed or leave evidence behind; its result is the plain tab list. */
+  inventory(): Promise<ReplResult> {
+    const inventory = this.queue.then(() => this.execute(INVENTORY_CODE, this.workerScope ?? "task", DEFAULT_DEADLINE_MS, true));
+    this.queue = inventory.catch(() => {}).finally(() => this.scheduleIdle());
+    return inventory;
+  }
+
   /** Releases the thread and all JS state, not user tabs or receipts. Existing IDs remain queryable. */
   finish(): Promise<void> {
     this.closed = true;
@@ -307,7 +318,7 @@ export class BrowserRepl {
     return final;
   }
 
-  private async execute(code: string, scope: TaskBrowserScope, deadlineMs: number): Promise<ReplResult> {
+  private async execute(code: string, scope: TaskBrowserScope, deadlineMs: number, inventory = false): Promise<ReplResult> {
     const taskSignal = this.options.signal;
     clearTimeout(this.idle);
     try {
@@ -359,7 +370,13 @@ export class BrowserRepl {
         worker.once("exit", exited);
         taskSignal?.addEventListener("abort", abort, { once: true });
         try {
-          worker.postMessage({ type: "run", ...tabs, code });
+          worker.postMessage({
+            type: "run",
+            ...tabs,
+            code,
+            source: this.options.source?.() ?? null,
+            inventory,
+          });
         } catch (error) {
           failed(error as Error);
         }

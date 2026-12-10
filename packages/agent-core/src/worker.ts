@@ -92,6 +92,7 @@ async function run(port: PortLike, debuggingPort: number, initialSettings: Agent
   const cancelled = new Set<number>();
   const replays = new Map<number, BrowserRepl>();
   const localTaskDirs = new Map<number, string>();
+  const sourceTabs = new Map<number, { url: string; title: string }>();
   const pendingSourceReads = new Map<number, (text: string) => void>();
   let nextSourceRead = 1;
   const cancelSignals = new Map<number, AbortController>();
@@ -121,7 +122,7 @@ async function run(port: PortLike, debuggingPort: number, initialSettings: Agent
         if (id === null || !taskDir || cancelled.has(id)) throw new Error("No active local browser task");
         let repl = replays.get(id);
         if (!repl) {
-          repl = new BrowserRepl({ taskDir, signal: cancelSignals.get(id)?.signal, onFinish: () => send({ type: "task.browser.finish", id }), taskTransport: {
+          repl = new BrowserRepl({ taskDir, source: () => sourceTabs.get(id) ?? null, signal: cancelSignals.get(id)?.signal, onFinish: () => send({ type: "task.browser.finish", id }), taskTransport: {
             send: (connection, scope, message) => send({ type: "task.browser.command", id, connection, scope, message }),
             close: (connection) => send({ type: "task.browser.close", id, connection }),
           } });
@@ -364,6 +365,7 @@ async function run(port: PortLike, debuggingPort: number, initialSettings: Agent
       const cancelSignal = new AbortController();
       cancelSignals.set(msg.id, cancelSignal);
       if (msg.mode === "local" && msg.taskDir) localTaskDirs.set(msg.id, msg.taskDir);
+      if (msg.mode === "local" && msg.sourcePage) sourceTabs.set(msg.id, { url: msg.sourcePage.url, title: msg.sourcePage.title });
       void (async () => {
         let conversation: Conversation | null = null;
         try {
@@ -406,6 +408,7 @@ async function run(port: PortLike, debuggingPort: number, initialSettings: Agent
           await replays.get(msg.id)?.finish().catch(() => {});
           replays.delete(msg.id);
           localTaskDirs.delete(msg.id);
+          sourceTabs.delete(msg.id);
           // The cancel marker only matters while the prompt runs; prompt ids are never reused.
           cancelled.delete(msg.id);
           cancelSignals.delete(msg.id);

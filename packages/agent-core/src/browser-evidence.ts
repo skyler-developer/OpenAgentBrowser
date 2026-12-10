@@ -135,6 +135,7 @@ export class BrowserReceiptCollector {
   private readonly lastUrls = new Map<Page, string>();
   private readonly crashed = new Set<Page>();
   private readonly tracked = new WeakSet<Page>();
+  private readonly assigned = new WeakSet<Page>();
 
   private readonly context: ReturnType<Page["context"]>;
   private readonly defaultRole: BrowserPageRole;
@@ -184,6 +185,21 @@ export class BrowserReceiptCollector {
 
   setRole(role: "scratch" | "result", page: Page): void {
     this.roles.set(page, role);
+  }
+
+  /** Gives each page its starting role once: result for a page an earlier turn of this conversation
+   * kept, otherwise the default. A later call never overwrites a role the model set. The caller
+   * supplies how a page's address is read, because only it knows how the shell wrote the addresses. */
+  restoreResults(urls: readonly string[], address: (page: Page) => string): void {
+    for (const page of this.context.pages()) {
+      if (this.assigned.has(page)) continue;
+      this.assigned.add(page);
+      if (urls.includes(address(page))) this.roles.set(page, "result");
+    }
+  }
+
+  roleOf(page: Page): BrowserPageRole {
+    return this.roles.get(page) ?? this.defaultRole;
   }
 
   private pageUrl(page: Page): string {

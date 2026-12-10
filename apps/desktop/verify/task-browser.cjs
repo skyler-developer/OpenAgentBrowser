@@ -79,10 +79,12 @@ const server = createServer(async (req, res) => {
     let raw = "";
     for await (const chunk of req) raw += chunk;
     const body = JSON.parse(raw);
-    const userContent = body.messages.find((message) => message.role === "user")?.content;
+    const userContent = body.messages.findLast((message) => message.role === "user")?.content;
     const text = typeof userContent === "string" ? userContent : userContent?.find((part) => part.type === "text")?.text;
     const intent = text?.split("\n", 1)[0];
     const turn = body.messages.filter((message) => message.role === "tool").length;
+    // A continued conversation already holds earlier turns' tool messages, so these look at the last message only.
+    const answered = body.messages.at(-1)?.role === "tool";
     requests.push({ intent, tools: body.tools?.map(({ function: tool }) => tool.name) ?? [], result: body.messages.findLast((message) => message.role === "tool")?.content });
     const request = (name, args) => stream(res, { tool_calls: [{ index: 0, id: `call-${requests.length}`, type: "function", function: { name, arguments: JSON.stringify(args) } }] }, "tool_calls");
     if (intent === "chat-mode") return stream(res, { content: "chat-ok" }, "stop");
@@ -177,6 +179,30 @@ const server = createServer(async (req, res) => {
       try { return { opened: pages().length, resultUrl: resultPage.url() }; }
       finally { await scratch.close(); }
     ` }) : stream(res, { content: "roles-ok" }, "stop");
+    if (intent === "inventory-mode") {
+      if (turn === 0 || turn === 2) return request("browser_js", { action: "list_tabs" });
+      if (turn >= 3) return stream(res, { content: "inventory-ok" }, "stop");
+      return request("browser_js", { effect: "read", request_id: "inventory-open", code: `
+        usePage(await context.newPage()); await page.goto(${JSON.stringify(base + "/kept")}); setPageRole('result'); return 'opened';
+      ` });
+    }
+    if (intent === "reuse-mode") return answered ? stream(res, { content: "reuse-ok" }, "stop") : request("browser_js", { effect: "read", request_id: "reuse-page", code: `
+      assert.equal(pages().length, 1, 'the kept result page rejoins the turn');
+      const kept = pages()[0]; assert.equal(kept.url(), ${JSON.stringify(base + "/kept")}); usePage(kept); await kept.reload(); return 'reused';
+    ` })
+    if (intent === "reuse-moved") return answered ? stream(res, { content: "reuse-moved-ok" }, "stop") : request("browser_js", { effect: "read", request_id: "reuse-moved", code: "assert.equal(pages().length, 0, 'a page the user moved is not taken back'); return 'not-adopted';" })
+    if (intent === "settle-mode") {
+      if (turn === 0) return request("browser_js", { effect: "read", request_id: "settle-wrong", code: `
+        const p = await context.newPage(); usePage(p); await p.goto(${JSON.stringify(base + "/work")});
+        try { await settleToOriginal(p); return 'unexpected success'; } catch (error) { return error.message; }
+      ` });
+      if (turn === 1) return request("browser_js", { effect: "read", request_id: "settle-right", code: `
+        const p = pages().find((open) => open.url() === ${JSON.stringify(base + "/work")}); usePage(p);
+        await p.goto(${JSON.stringify(base + "/user-navigates")}); setPageRole('result'); return await settleToOriginal(p);
+      ` });
+      return stream(res, { content: "settle-ok" }, "stop");
+    }
+    if (intent === "source-role-mode") return answered ? stream(res, { content: "source-role-ok" }, "stop") : request("browser_js", { scope: "source", effect: "read", request_id: "source-role", code: "try { setPageRole('result'); return 'unexpected success'; } catch (error) { return error.message; }" })
     if (intent === "pinned-viewport") return turn === 0 ? request("browser_js", { effect: "read", request_id: "pinned-viewport", code: `
       const p = await context.newPage(); usePage(p);
       await p.setViewportSize({ width: 1440, height: 1100 });
@@ -379,6 +405,42 @@ async function main() {
   await waitFor("visible result badge", () => js((id) => document.querySelector(`[data-tab-id="${id}"] [data-role="result"]`)?.textContent === "结果", resultTab.id));
   assert.ok((await list()).some((tab) => tab.id === original.id && tab.taskRole === "user-original"));
 
+  const inventory = await run("inventory-mode", "local");
+  assert.equal(await outcome(inventory), "done");
+  const inventories = requests.filter(({ intent, result }) => intent === "inventory-mode" && result).map(({ result }) => JSON.parse(result)).filter((result) => result.tabs);
+  assert.equal(inventories.length, 2, "list_tabs runs no model code, so it leaves no receipt to count as a turn");
+  const originalEntry = { url: `${base}/user-navigates`, title: "Task fixture", role: "user-original", original: true };
+  assert.deepEqual(inventories[0].tabs, [originalEntry], "the inventory names the original tab before any page exists");
+  assert.deepEqual(inventories[1].tabs.map(({ url, role, original }) => ({ url, role, original })), [
+    { url: originalEntry.url, role: "user-original", original: true },
+    { url: `${base}/kept`, role: "result", original: false },
+  ]);
+  assert.ok(readLog(inventory, "browser-receipts.jsonl").length > 0 && readLog(inventory, "browser-receipts.jsonl").every(({ id }) => id === "inventory-open"), "list_tabs writes no receipt");
+  const continueConversation = (text, previous) => js((text, conversation) => window.oab.agent.prompt(text, { mode: "local", conversation }), text, readTask(previous).sessionFile);
+  const beforeReuse = (await list()).length;
+  const reuse = await continueConversation("reuse-mode", inventory);
+  assert.equal(await outcome(reuse), "done");
+  const reuseReceipt = finalReceipt(reuse, "reuse-page");
+  assert.equal(reuseReceipt.status, "ok", reuseReceipt.message);
+  assert.equal(reuseReceipt.outcome.pageRoles.find((entry) => entry.pageUrl === `${base}/kept`)?.role, "result", "a taken-back page keeps its result role");
+  assert.equal((await list()).length, beforeReuse, "follow-up work continues in the kept page instead of a new tab");
+  const keptResult = await waitFor("kept result page", () => webContents.getAllWebContents().find((contents) => contents.getURL() === `${base}/kept`));
+  await keptResult.loadURL(`${base}/moved-result`);
+  const reuseMoved = await continueConversation("reuse-moved", inventory);
+  assert.equal(await outcome(reuseMoved), "done");
+  assert.equal(finalReceipt(reuseMoved, "reuse-moved").value, "not-adopted");
+  const originalHits = hits.filter((url) => url === "/user-navigates").length;
+  const settle = await run("settle-mode", "local");
+  assert.equal(await outcome(settle), "done");
+  assert.match(finalReceipt(settle, "settle-wrong").value, /not at the original tab's current address/);
+  assert.ok((await list()).some((tab) => tab.url === `${base}/work`), "a page at another address is kept");
+  assert.match(finalReceipt(settle, "settle-right").value, /original tab shows this address/);
+  await waitFor("original tab reload", () => hits.filter((url) => url === "/user-navigates").length > originalHits);
+  assert.ok(!(await list()).some((tab) => tab.url === `${base}/user-navigates` && tab.id !== original.id), "the duplicate page is closed");
+  const sourceRole = await run("source-role-mode", "local");
+  assert.equal(await outcome(sourceRole), "done");
+  assert.match(finalReceipt(sourceRole, "source-role").value, /setPageRole applies to task pages only/);
+
   const pinned = await run("pinned-viewport", "local");
   assert.equal(await outcome(pinned), "done");
   const pinnedReceipt = finalReceipt(pinned, "pinned-viewport");
@@ -430,7 +492,7 @@ async function main() {
   assert.equal(await outcome(chat), "done");
   const chatTools = requests.find(({ intent }) => intent === "chat-mode").tools;
   assert.deepEqual([...chatTools].sort(), ["list_tabs", "page_goto", "page_click_link", "page_scroll", "page_scroll_into_view", "page_inner_text", "page_read", "page_markdown", "page_wait_for", "page_screenshot", "page_evaluate", "read"].sort());
-  console.log("PASS real task browser: scoped source/task tabs, HTTP/API/navigation issues, handoff/review/warning outcomes, async receipts, deadline/Stop recovery, persistent roles, idempotency and unchanged chat tools");
+  console.log("PASS real task browser: scoped source/task tabs, HTTP/API/navigation issues, handoff/review/warning outcomes, async receipts, deadline/Stop recovery, persistent roles, tab inventory, reuse of kept result pages, settling a duplicate onto the original tab, idempotency and unchanged chat tools");
 }
 
 main().then(() => 0, (error) => { console.error(error); return 1; }).then(async (code) => {

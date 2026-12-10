@@ -46,6 +46,8 @@ export class TaskBrowser {
   private lastConnection = 0;
   private sourcePage?: { url: string; navigationVersion: number };
   private sourceRevoked = false;
+  /** Release functions of result pages taken back from earlier turns; keyed by their target. */
+  private readonly adoptedReleases = new Map<Target, () => void>();
   private readonly snapshotTimer: NodeJS.Timeout;
 
   constructor(
@@ -54,11 +56,19 @@ export class TaskBrowser {
     private readonly blockedSites: () => readonly string[],
     private readonly own: (contents: WebContents) => () => void,
     private readonly onSnapshot: (targets: BrowserTargetSnapshot[]) => void = () => {},
+    /** Session file of the conversation this turn belongs to; result pages are shared within it. */
+    private conversation?: string,
   ) {
     this.sourcePage = source ?? undefined;
     this.snapshotTimer = setInterval(() => this.publishSnapshot(), 500);
     this.snapshotTimer.unref();
     this.publishSnapshot();
+  }
+
+  /** Names the conversation once the worker has opened its session file. A turn that continues a
+   * conversation knows it from the start; the turn that opens it only learns it from this event. */
+  bindConversation(conversation: string): void {
+    this.conversation ??= conversation;
   }
 
   async readSource(): Promise<string> {
@@ -87,6 +97,7 @@ export class TaskBrowser {
     }
     active.source?.removeDestroyedListener();
     active.releaseSource?.();
+    this.releaseAdopted();
     this.publishSnapshot();
   }
 
@@ -97,6 +108,7 @@ export class TaskBrowser {
     for (const target of this.targets.values()) {
       target.removeDestroyedListener();
       this.tabs.releaseTaskTab(target.tabId);
+      this.tabs.retainResult(target.tabId, this.conversation);
     }
     this.targets.clear();
   }
@@ -224,15 +236,85 @@ export class TaskBrowser {
         return { success: true };
       }
       case "Target.activateTarget": this.target(active, params.targetId); return {};
+      case "OAB.results":
+        return { results: this.visibleTargets(active).filter((item) => this.tabs.tab(item.tabId)?.taskRole === "result" && !item.contents.isDestroyed()).map((item) => item.contents.getURL()) };
+      case "OAB.settleToOriginal": {
+        // Closing a page loses whatever state it holds, so the model asks for this per page; the host
+        // only checks that the page and the original tab are still on the same address.
+        if (active.scope !== "task") throw new Error("settleToOriginal applies to a task page; reload page directly in source scope");
+        if (typeof params.url !== "string") throw new Error("settleToOriginal needs the page address");
+        const matches = this.visibleTargets(active).filter((item) => !item.contents.isDestroyed() && item.contents.getURL() === params.url);
+        const target = matches[0];
+        if (!target) throw new Error("The page is not a task page");
+        if (matches.length > 1) throw new Error("Two task pages share this address; close one first");
+        if (target.tabId === this.source?.tabId) throw new Error("The page is the original tab; there is nothing to settle");
+        const contents = this.source && this.tabs.tab(this.source.tabId)?.view.webContents;
+        if (!contents || contents.isDestroyed()) throw new Error("No original tab is available");
+        if (contents.getURL() !== target.contents.getURL()) throw new Error("The page is not at the original tab's current address");
+        this.tabs.detach(target.tabId);
+        if (!contents.isLoadingMainFrame()) contents.reload();
+        return { success: true };
+      }
       default: throw new Error(`CDP command unavailable at the task browser root: ${method}`);
     }
   }
 
   private async initialize(active: Connection): Promise<void> {
     if (active.scope === "source") await this.openSource(active);
+    else await this.adoptRetained(active);
     if (this.connection !== active) throw new Error("Task browser disconnected");
     active.ready = true;
     for (const target of this.visibleTargets(active)) this.attach(target, active);
+  }
+
+  /** Result pages an earlier turn of this conversation kept rejoin the task scope, so the model can
+   * continue in them instead of opening another tab. A page the user has navigated, closed or given
+   * to another task is left alone. */
+  private async adoptRetained(active: Connection): Promise<void> {
+    if (!this.conversation) return;
+    for (const tab of this.tabs.retainedResults(this.conversation)) {
+      if (this.released || this.connection !== active) return;
+      // The page the user sent this turn from is theirs for this turn, even if an earlier one kept it.
+      if (tab.id === this.source?.tabId || [...this.targets.values()].some((target) => target.tabId === tab.id)) continue;
+      const contents = tab.view.webContents;
+      let releaseTab: (() => void) | undefined;
+      let revoked = false;
+      let release: (() => void) | undefined;
+      try {
+        releaseTab = this.tabs.reuseResultTab(tab.id, () => {
+          revoked = true;
+          const target = [...this.targets.values()].find((item) => item.tabId === tab.id);
+          if (target) this.dropAdopted(target);
+        });
+        const releasePolicy = await this.applyPolicy(contents, true);
+        if (revoked) throw new Error("The user navigated the result page while attaching");
+        release = () => { releasePolicy(); releaseTab?.(); };
+        if (this.connection !== active || this.released || contents.isDestroyed() || !tab.targetId) throw new Error("The result page changed while attaching");
+        const target = this.trackTarget(tab.targetId, tab.id, contents, (closed) => this.dropAdopted(closed));
+        this.adoptedReleases.set(target, release);
+        this.targets.set(target.id, target);
+        this.publishSnapshot();
+      } catch (error) {
+        if (release) release();
+        else releaseTab?.();
+        // A page that cannot be attached is skipped; the others are still taken back.
+        if (this.released || this.connection !== active) throw error as Error;
+      }
+    }
+  }
+
+  private dropAdopted(target: Target): void {
+    this.targets.delete(target.id);
+    this.detachTarget(target);
+    target.removeDestroyedListener();
+    this.adoptedReleases.get(target)?.();
+    this.adoptedReleases.delete(target);
+    this.tabs.retainResult(target.tabId, this.conversation);
+    this.publishSnapshot();
+  }
+
+  private releaseAdopted(): void {
+    for (const target of [...this.adoptedReleases.keys()]) this.dropAdopted(target);
   }
 
   private checkSourceUrl(url: string): void {

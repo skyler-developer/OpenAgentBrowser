@@ -33,6 +33,10 @@ interface Tab {
   openerId?: string;
   /** Persistent display role; independent of whether the task still controls this tab. */
   taskRole?: TaskPageRole;
+  /** Set on a result page when its task ends: which conversation kept it, and the address and
+   * navigation count it was left at, so a later turn of that conversation can take the page back
+   * only while the user has left it in place. */
+  retainedResult?: { conversation: string; url: string; navigationVersion: number };
   releaseTask?: () => void;
   borrowedForTask?: () => void;
   revokeTaskBorrow?: () => void;
@@ -209,8 +213,51 @@ export class TabManager {
 
   /** Lends an ordinary tab without reloading or replacing its WebContents. */
   borrowTaskTab(id: string, revoke: () => void): () => void {
+    const tab = this.lendableTab(id);
+    const release = this.lend(tab, revoke);
+    tab.taskRole = "user-original";
+    this.applyVisibility();
+    return release;
+  }
+
+  /** Takes back a result page an earlier turn of the same conversation kept. Its role and place in the
+   * rail stay as they are; otherwise it is lent and released exactly like the original tab. */
+  reuseResultTab(id: string, revoke: () => void): () => void {
+    const tab = this.lendableTab(id);
+    const release = this.lend(tab, revoke);
+    this.applyVisibility();
+    return release;
+  }
+
+  /** Records where a conversation's result page was left when its task ended. */
+  retainResult(id: string, conversation: string | undefined): void {
+    const tab = this.tabs.get(id);
+    if (!tab || tab.taskRole !== "result" || !conversation || tab.view.webContents.isDestroyed()) return;
+    tab.retainedResult = { conversation, url: tab.view.webContents.getURL(), navigationVersion: tab.navigationVersion };
+  }
+
+  /** Result pages this conversation kept and the user has neither navigated nor closed since. */
+  retainedResults(conversation: string): Tab[] {
+    // The navigation count catches a user who left the page and came back to the same address.
+    return [...this.tabs.values()].filter((tab) => tab.retainedResult?.conversation === conversation && !tab.view.webContents.isDestroyed() && tab.navigationVersion === tab.retainedResult.navigationVersion && tab.view.webContents.getURL() === tab.retainedResult.url);
+  }
+
+  /** Updates the display role without changing task ownership or closing the tab. */
+  setTaskRole(id: string, role: TaskPageRole): void {
+    const tab = this.tabs.get(id);
+    if (!tab || tab.taskRole === role) return;
+    tab.taskRole = role;
+    if (role !== "result") tab.retainedResult = undefined;
+    this.notify();
+  }
+
+  private lendableTab(id: string): Tab {
     const tab = this.tabs.get(id);
     if (!tab || tab.releaseTask || tab.borrowedForTask || tab.view.webContents.isDestroyed()) throw new Error("The original tab is unavailable or in use by another task");
+    return tab;
+  }
+
+  private lend(tab: Tab, revoke: () => void): () => void {
     const release = () => {
       tab.borrowedForTask = undefined;
       tab.revokeTaskBorrow = undefined;
@@ -221,17 +268,7 @@ export class TabManager {
     };
     tab.borrowedForTask = release;
     tab.revokeTaskBorrow = revoke;
-    tab.taskRole = "user-original";
-    this.applyVisibility();
     return release;
-  }
-
-  /** Updates the display role without changing task ownership or closing the tab. */
-  setTaskRole(id: string, role: TaskPageRole): void {
-    const tab = this.tabs.get(id);
-    if (!tab || tab.taskRole === role) return;
-    tab.taskRole = role;
-    this.notify();
   }
 
   /** Browser commands reuse their page tab; typing an address still navigates normally. */

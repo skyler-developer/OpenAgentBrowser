@@ -7,14 +7,27 @@ import { runInContext } from "node:vm";
 import { parentPort, workerData } from "node:worker_threads";
 import { BrowserAdapter, loadBrowserExpect, type ConnectOverCDPTransport, type Page, type TabInfo } from "@oab/browser-adapter";
 import type { ReplResult } from "./browser-repl.js";
-import { BrowserReceiptCollector, emptyBrowserEvidence, type BrowserIssueCode } from "./browser-evidence.js";
+import { BrowserReceiptCollector, emptyBrowserEvidence, type BrowserPageRole, type BrowserIssueCode } from "./browser-evidence.js";
 
 interface RunMessage {
   type: "run";
   code: string;
   tabs?: TabInfo[];
   activeTabId?: string | null;
+  /** The original tab as the shell described it when the turn was sent. */
+  source?: { url: string; title: string } | null;
+  /** True for the tab inventory: it is host and page metadata only, so no evidence is collected. */
+  inventory?: boolean;
 }
+/** One tab as the tab inventory lists it. */
+export interface TabEntry {
+  url: string;
+  title: string;
+  role: BrowserPageRole;
+  /** True for the tab the user sent the turn from. */
+  original: boolean;
+}
+
 const { debuggingPort, scoped, scope, taskDir } = workerData as { debuggingPort?: number; scoped: boolean; scope?: "task" | "source"; taskDir: string };
 const port = parentPort;
 if (!port) throw new Error("The browser REPL entry must run in a worker thread.");
@@ -25,9 +38,21 @@ const transport: ConnectOverCDPTransport = {
     transport.onclose?.();
   },
 };
+// Host-level commands travel beside Playwright's on the same transport. Their ids are negative, so
+// they can never be mistaken for a reply to a command Playwright issued.
+let nextHostCommand = -1;
+const hostCommands = new Map<number, { resolve(result: unknown): void; reject(error: Error): void }>();
+function hostCommand(method: string, params: object): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    const id = nextHostCommand--;
+    hostCommands.set(id, { resolve, reject });
+    transport.send({ id, method, params });
+  });
+}
 let adapter: BrowserAdapter | undefined;
 let repl: ReturnType<typeof startRepl> | undefined;
 let collector: BrowserReceiptCollector | undefined;
+let source: { url: string; title: string } | null = null;
 const artifactsDir = join(taskDir, "browser-artifacts");
 const REPORT_CODES = new Set(["AUTHENTICATION_REQUIRED", "SITE_ACCESS_BLOCKED", "BROWSER_ERROR_PAGE", "TARGET_NOT_READY"]);
 
@@ -40,10 +65,11 @@ type WorkerResult =
   | { status: "ok"; value?: string; image?: { data: string; mimeType: "image/png" | "image/jpeg" } }
   | { status: "error"; message: string };
 
-async function evaluate({ code, tabs, activeTabId }: RunMessage): Promise<ReplResult> {
+async function evaluate({ code, tabs, activeTabId, source: original, inventory }: RunMessage): Promise<ReplResult> {
   let mark: ReturnType<BrowserReceiptCollector["begin"]> | undefined;
   let result: WorkerResult;
   try {
+    source = original ?? null;
     if (!adapter) {
       mkdirSync(artifactsDir, { recursive: true, mode: 0o700 });
       if (!scoped && debuggingPort === undefined) throw new Error("Missing browser connection");
@@ -61,6 +87,9 @@ async function evaluate({ code, tabs, activeTabId }: RunMessage): Promise<ReplRe
       const server = startRepl({ input: new PassThrough(), output: new PassThrough(), terminal: false, useGlobal: false, prompt: "" });
       const receipts = new BrowserReceiptCollector(context, scope === "source" || !scoped ? "user-original" : "scratch");
       collector = receipts;
+      // The shell takes kept result pages back while the connection opens, so their addresses are
+      // asked for here rather than sent with the run.
+      if (scoped) receipts.restoreResults(((await hostCommand("OAB.results", {})) as { results: string[] }).results, (open) => open.url());
       const selectedPage = () => server.context.page as Page | undefined;
       Object.assign(server.context, {
         browser, context, page, pages, artifactPath, assert, expect,
@@ -75,17 +104,36 @@ async function evaluate({ code, tabs, activeTabId }: RunMessage): Promise<ReplRe
         },
         setPageRole: (role: string, selected?: Page) => {
           if (role !== "scratch" && role !== "result") throw new Error("setPageRole only accepts scratch or result.");
+          if (scope === "source") throw new Error("The original tab is kept anyway; setPageRole applies to task pages only.");
           const target = selected ?? selectedPage();
           if (!target || !pages().includes(target)) throw new Error("setPageRole expects the current page or a Page returned by pages().");
           receipts.setRole(role, target);
           return target;
+        },
+        tabList: async (): Promise<{ tabs: TabEntry[] }> => ({
+          tabs: [
+            ...(scope === "source" || !source ? [] : [{ url: source.url, title: source.title.slice(0, 200), role: "user-original" as const, original: true }]),
+            ...await Promise.all(pages().map(async (open): Promise<TabEntry> => ({
+              url: open.url(),
+              title: (await open.title()).slice(0, 200),
+              role: receipts.roleOf(open),
+              original: scope === "source",
+            }))),
+          ],
+        }),
+        settleToOriginal: async (selected?: Page) => {
+          if (scope === "source") throw new Error("The original tab is already open; reload page to refresh it.");
+          const target = selected ?? selectedPage();
+          if (!target || !pages().includes(target)) throw new Error("settleToOriginal expects the current page or a Page returned by pages().");
+          await hostCommand("OAB.settleToOriginal", { url: target.url() });
+          return "closed; the original tab shows this address";
         },
       });
       repl = server;
     }
     const visiblePages = repl.context.pages() as Page[];
     if (!visiblePages.includes(repl.context.page as Page)) repl.context.page = visiblePages[0];
-    mark = collector?.begin(repl.context.page as Page | undefined);
+    if (!inventory) mark = collector?.begin(repl.context.page as Page | undefined);
     const value: unknown = await runInContext(`(async () => {\n${code}\n})()`, repl.context, { filename: "browser_js" });
     if (Buffer.isBuffer(value)) {
       const png = value.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
@@ -106,6 +154,16 @@ async function evaluate({ code, tabs, activeTabId }: RunMessage): Promise<ReplRe
 }
 
 port.on("message", (message: RunMessage | { type: "cdp"; message: object }) => {
-  if (message.type === "cdp") transport.onmessage?.(message.message);
-  else void evaluate(message).then((result) => port.postMessage({ type: "result", result }));
+  if (message.type === "cdp") {
+    const reply = message.message as { id?: unknown; result?: unknown; error?: { message: string } } | null;
+    const id = reply?.id;
+    const pending = typeof id === "number" ? hostCommands.get(id) : undefined;
+    if (pending && typeof id === "number") {
+      hostCommands.delete(id);
+      if (reply?.error) pending.reject(new Error(reply.error.message));
+      else pending.resolve(reply?.result);
+      return;
+    }
+    transport.onmessage?.(message.message);
+  } else void evaluate(message).then((result) => port.postMessage({ type: "result", result }));
 });

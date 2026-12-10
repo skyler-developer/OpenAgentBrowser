@@ -34,7 +34,7 @@ apps/desktop/            Electron shell
                          extension-compat.ts aligns browser.* with the enhanced chrome.* APIs
   src/renderer/src/      React shell and UI composition
     main.tsx, App.tsx     app assembly, window snapshot, slot geometry and capability injection
-    AgentPanel.tsx       conversation, task events, mode menu; mirrors the composer draft and sends it; Markdown.tsx renders safe Markdown
+    AgentPanel.tsx       conversation, task events, shared session-bar toolbar (reference, mode pills, project, model); mirrors the composer draft and sends it; Markdown.tsx renders safe Markdown
     Composer.tsx         the composer: Lexical plain-text editor with inline image chips (DecoratorNode); reports the draft
     PanelIcon.tsx        the panel's stroke icons
     ProjectPicker.tsx    recent-project/native-folder menu; ConversationStore fixes the project per conversation
@@ -148,17 +148,21 @@ and hides at once on a tab switch, a window blur or a shell page covering the pa
 
 The Agent panel follows Tabbit 1.23.15's measured interaction and visual structure (ADR 0012): four
 header actions, a local conversation stream with lightweight execution-step disclosure, page context,
-a rounded composer and an upward mode menu. Assistant text streams: the agent forwards `text_delta`
-events in ~30 Hz batches (never persisted), the panel grows one agent row in place with a caret, and
-the final `message` event settles the row. Conversations run in parallel (ADR 0013): each one is a
-file-backed session inside the single agent process, every event carries its prompt id and is routed
-by task id, the renderer keeps one snapshot per conversation in a module-level store, and Stop,
-history and the background indicator all work per conversation. Conversations belong to tabs (ADR
-0014): switching tabs swaps the panel to that tab's conversation, and a tab that never sent one
-stays in its default state instead of showing another tab's conversation. The mode menu supports
-arrow/Home/End keys, Escape focus
-restoration and outside-click dismissal. 新对话 stays available in every header state, including the
-empty new tab. The composer also has a project menu (ADR 0016): open a native folder or search the 24
+a rounded composer and one shared toolbar across the sidebar, empty new tab and session surface. Its
+order is `@` references, the two mode pills and project on the left, model/token on the right, then
+the 32px Send/Stop button. Assistant text streams: the agent forwards `text_delta` events in ~30 Hz
+batches (never persisted), the panel grows one agent row in place with a caret, and the final
+`message` event settles the row. Conversations run in parallel (ADR 0013): each one is a file-backed
+session inside the single agent process, every event carries its prompt id and is routed by task id,
+the renderer keeps one snapshot per conversation in a module-level store, and Stop, history and the
+background indicator all work per conversation. A queued follow-up retains the executing task id so
+Stop remains connected; cancellation drops exactly the queued bubbles and preserves the executing
+turn and its result. Conversations belong to tabs (ADR 0014): switching tabs swaps the panel to that
+tab's conversation, and a tab that never sent one stays in its default state instead of showing
+another tab's conversation. Each conversation owns its composer snapshot across tab, history, fork,
+regeneration and deletion-driven switches. Choosing a mode returns focus to the composer; Escape
+closes the reference picker from either the toolbar or editor and returns focus there. 新对话 stays
+available in every header state, including the empty new tab. The composer also has a project menu (ADR 0016): open a native folder or search the 24
 recent projects, with a no-project fallback. Empty drafts change in place; choosing another project in
 an existing conversation opens a new draft and leaves running work in the background. At 280px the
 project stays beside mode/send and the model/token row wraps below instead of overflowing. The history

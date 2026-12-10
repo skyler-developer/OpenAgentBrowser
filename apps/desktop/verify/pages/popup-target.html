@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>POPUP-TARGET</title>
+  </head>
+  <body>
+    <h1>Popup target</h1>
+    <p id="info">popup info 12345</p>
+    <script>
+      // popups.html opens this page with ?close=1 from its self-closing trigger.
+      if (new URLSearchParams(location.search).get("close") === "1") window.close();
+    </script>
+  </body>
+</html>

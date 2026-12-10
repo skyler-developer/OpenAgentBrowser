@@ -165,9 +165,16 @@ function reduce(current: Snapshot, event: AgentEvent): Snapshot {
       // reaches a snapshot; it changes nothing here.
       break;
     case "queued-dropped": {
-      // The running task was cancelled, so the bubbles queued behind it come back out: those
-      // prompts will never fire. The conversation goes idle with nothing left to send.
-      while (snapshot.entries.at(-1)?.kind === "user") snapshot.entries = snapshot.entries.slice(0, -1);
+      // The executing task may keep streaming after a follow-up was queued, so queued bubbles are
+      // marked by identity rather than position. Remove exactly those prompts, wherever they sit.
+      let remaining = event.count;
+      snapshot.entries = snapshot.entries.filter((entry) => {
+        if (remaining > 0 && entry.kind === "user" && entry.queued) {
+          remaining -= 1;
+          return false;
+        }
+        return true;
+      });
       snapshot.running = false;
       snapshot.taskId = null;
       snapshot.pendingStarts.clear();
@@ -355,11 +362,16 @@ export class ConversationStore {
    * `mode` is the prompt's mode; recorded here it becomes the conversation's sticky mode. */
   beginPrompt = (text: string, images: { src: string; name: string }[] = [], markup?: string, mode?: AgentMode): string => {
     const snapshot = revise(this.active());
+    // A follow-up submitted while running joins this task's queue; keeping its id leaves Stop
+    // connected to the task that is still executing until the queued prompt receives its own id.
+    const runningTaskId = snapshot.running ? snapshot.taskId : null;
+    const queued = snapshot.running;
     snapshot.entries = [...snapshot.entries, {
       key: ++snapshot.lastKey,
       kind: "user",
       text,
       at: Date.now(),
+      ...(queued ? { queued: true } : {}),
       ...(images.length ? { images: images.map((image) => image.src), imageNames: images.map((image) => image.name), ...(markup ? { markup } : {}) } : {}),
     }];
     snapshot.title ||= text;
@@ -369,7 +381,7 @@ export class ConversationStore {
     snapshot.browserReceipts.clear();
     snapshot.outcome = null;
     snapshot.running = true;
-    snapshot.taskId = null;
+    snapshot.taskId = runningTaskId;
     // The next task announces its own model; until then the footer falls back to the default.
     snapshot.model = null;
     if (mode) snapshot.mode = mode;
@@ -378,11 +390,17 @@ export class ConversationStore {
     return this.current;
   };
 
-  /** Learns the task id of a prompt sent from a conversation; events that beat it are replayed. */
-  attach = (conversationId: string, taskId: string): void => {
+  /** Learns the task id of a prompt sent from a conversation; events that beat it are replayed.
+   * A direct prompt passes its entry key to clear a stale queue mark left by a completion race;
+   * a prompt fired by the main queue passes "earliest" to clear the oldest pending entry. */
+  attach = (conversationId: string, taskId: string, queuedEntry?: number | "earliest"): void => {
     this.routes.set(taskId, conversationId);
     const snapshot = this.snapshots.get(conversationId);
-    if (snapshot) this.snapshots.set(conversationId, { ...snapshot, taskId });
+    if (snapshot) {
+      const queuedIndex = queuedEntry === undefined ? -1 : snapshot.entries.findIndex((entry) => entry.kind === "user" && entry.queued && (queuedEntry === "earliest" || entry.key === queuedEntry));
+      const entries = queuedIndex < 0 ? snapshot.entries : snapshot.entries.map((entry, index) => index === queuedIndex ? { ...entry, queued: false } : entry);
+      this.snapshots.set(conversationId, { ...snapshot, entries, taskId, running: true, outcome: null });
+    }
     const buffered = this.unrouted.get(taskId) ?? [];
     this.unrouted.delete(taskId);
     for (const [id, event] of buffered) this.apply(id, event);
@@ -423,7 +441,7 @@ export class ConversationStore {
     // events of the new task land in the conversation the bubble was recorded in (F5).
     if (event.kind === "queued") {
       const owner = [...this.snapshots].find(([, snapshot]) => snapshot.sessionFile === event.sessionFile)?.[0];
-      if (owner) this.attach(owner, taskId);
+      if (owner) this.attach(owner, taskId, "earliest");
       return;
     }
     const id = this.routes.get(taskId);

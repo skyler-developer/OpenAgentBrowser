@@ -448,11 +448,11 @@ function $writeSegments(segments: ComposerSegment[]) {
     else if (segment.type === "reference") paragraph.append($createReferenceChipNode(segment.reference));
     else paragraph.append($createQuoteChipNode(segment.quote));
   }
-  // An empty paragraph keeps a line break node: the caret needs a place to sit.
-  if (paragraph.isEmpty()) paragraph.append(new LineBreakNode());
   const root = $getRoot();
   root.clear();
   root.append(paragraph);
+  // An empty element-point selection is enough to focus and edit an empty paragraph. A placeholder
+  // LineBreakNode would remain after real input and become an unintended trailing empty line.
   root.selectEnd();
 }
 

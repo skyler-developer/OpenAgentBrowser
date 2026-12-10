@@ -1,4 +1,4 @@
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { LAYOUT, type AgentMode, type AgentState, type ConversationDetail, type ModelSelectionUpdate, type PromptImage, type PromptReference, type TabSummary } from "../../shared/ipc";
 import { copyText, Markdown } from "./Markdown";
 import { Composer, segmentsHtml, segmentsMarkup, type ComposerHandle, type ComposerImage, type ComposerKeyContext, type ComposerValue } from "./Composer";
@@ -13,7 +13,6 @@ import productLogo from "./assets/product-logo.png";
 
 const SEARCH_MODIFIER = navigator.platform.startsWith("Mac") ? "Meta" : "Control";
 const SEARCH_SUGGEST_DELAY_MS = 250;
-const MODE_MENU_EXIT_MS = 120;
 
 type Block = { kind: "single"; entry: Entry } | { kind: "tools"; key: number; entries: Entry[] };
 
@@ -162,13 +161,13 @@ export const AgentPanel = forwardRef<
   const [now, setNow] = useState(() => Date.now());
   const [groupOverrides, setGroupOverrides] = useState<ReadonlyMap<number, boolean>>(new Map());
   const [atBottom, setAtBottom] = useState(true);
-  const [modeOpen, setModeOpen] = useState(false);
   const [regenMenuKey, setRegenMenuKey] = useState<number | null>(null);
-  const [modeClosing, setModeClosing] = useState(false);
   const [copiedKey, setCopiedKey] = useState<number | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const atBottomRef = useRef(true);
   const composerRef = useRef<ComposerHandle>(null);
+  /** Each conversation owns its unsubmitted editor content; switching tabs never leaks a draft. */
+  const drafts = useRef(new Map<string, ReturnType<ComposerHandle["snapshot"]>>());
   // Programmatic text changes go to the editor, which reports the draft back through its onChange.
   const inputRef = useRef("");
   const setDraftText = (text: string) => {
@@ -176,20 +175,16 @@ export const AgentPanel = forwardRef<
     setInput(text);
     composerRef.current?.setText(text);
   };
-  const clearDraft = () => {
+  const clearDraft = useCallback(() => {
     inputRef.current = "";
     setInput("");
     setAttachments([]);
     composerRef.current?.clear();
-  };
+  }, []);
   const bingActionRef = useRef<HTMLButtonElement>(null);
   const searchTriggerRef = useRef<HTMLButtonElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
-  const modeSwitchRef = useRef<HTMLDivElement>(null);
   const tabPickerRef = useRef<HTMLDivElement>(null);
-  const modeTriggerRef = useRef<HTMLButtonElement>(null);
-  const modeMenuRef = useRef<HTMLDivElement>(null);
-  const modeExitTimer = useRef<number | null>(null);
   const searchPosition = useRef({ top: 0, atBottom: true });
   const restoreSearchPosition = useRef(false);
   const wasSearchOpen = useRef(false);
@@ -225,7 +220,7 @@ export const AgentPanel = forwardRef<
   }, [variant, inert]);
 
   /** Conversation-independent view state is reset whenever another conversation comes on screen. */
-  const resetViewState = (status: string) => {
+  const resetViewState = useCallback((status: string) => {
     setStatus(status);
     setActionError("");
     setStopPending(false);
@@ -241,25 +236,31 @@ export const AgentPanel = forwardRef<
     setCompletions(null);
     atBottomRef.current = true;
     setAtBottom(true);
-  };
+  }, []);
 
-  // Switching tabs puts a different conversation on screen (ADR 0014); it starts with clean view
-  // state, like the imperative switches below. Focus is not touched: the user just picked a tab.
+  // Switching conversations saves the visible editor before replacing it, then restores only the
+  // target conversation's draft. Imperative history paths use the same handoff as tab switching.
   const shownId = useRef(activeId);
-  useEffect(() => {
-    if (shownId.current === activeId) return;
-    shownId.current = activeId;
-    resetViewState("");
-  }, [activeId]);
+  const switchDraft = useCallback((id: string, nextStatus: string) => {
+    const previous = composerRef.current?.snapshot()?.filter((segment) => segment.type !== "quote" || !segment.quote.live);
+    if (previous) drafts.current.set(shownId.current, previous);
+    shownId.current = id;
+    resetViewState(nextStatus);
+    setTabPicker(null);
+    const saved = drafts.current.get(id);
+    if (saved) composerRef.current?.restore(saved);
+    else clearDraft();
+  }, [clearDraft, resetViewState]);
+  useLayoutEffect(() => {
+    if (shownId.current !== activeId) switchDraft(activeId, "");
+  }, [activeId, switchDraft]);
 
   useImperativeHandle(ref, () => ({
     focusComposer() { setFocusSeq((seq) => seq + 1); },
     continueConversation(conversation) {
       conversations.loadFromHistory(conversation);
-      // Claim the id here so the activeId effect below does not clear the status text just set.
-      shownId.current = conversations.activeId();
       const outcome = conversation.turns.at(-1)?.outcome;
-      resetViewState(outcome ? OUTCOME_LABEL[outcome] : "历史会话 · 未完成");
+      switchDraft(conversations.activeId(), outcome ? OUTCOME_LABEL[outcome] : "历史会话 · 未完成");
       setFocusSeq((seq) => seq + 1);
     },
     /** Shows a conversation that is still in memory, typically one running in the background. */
@@ -267,16 +268,13 @@ export const AgentPanel = forwardRef<
       const snapshot = conversations.get(id);
       if (!snapshot) return;
       conversations.activate(id);
-      // Claim the id here so the activeId effect below does not clear the status text just set.
-      shownId.current = id;
-      resetViewState(snapshot.running ? "任务执行中" : snapshot.outcome ? OUTCOME_LABEL[snapshot.outcome] : "");
+      switchDraft(id, snapshot.running ? "任务执行中" : snapshot.outcome ? OUTCOME_LABEL[snapshot.outcome] : "");
       setFocusSeq((seq) => seq + 1);
     },
     /** The conversation on screen (or in a tab) was deleted from history: fall back to a fresh draft. */
     dropSession(sessionFile) {
       conversations.dropSession(sessionFile);
-      shownId.current = conversations.activeId();
-      resetViewState("会话已删除");
+      switchDraft(conversations.activeId(), "会话已删除");
     },
     newConversation() { newConversation(); },
     openSearch() { openSearch(); },
@@ -295,11 +293,6 @@ export const AgentPanel = forwardRef<
         setStopPending(false);
       } else {
         setStatus("");
-        // An externally started task closes the mode menu without reopening it when the task ends.
-        setModeOpen(false);
-        setModeClosing(false);
-        if (modeExitTimer.current !== null) window.clearTimeout(modeExitTimer.current);
-        modeExitTimer.current = null;
       }
     });
     const offMode = window.oab.agent.onMode((next) => {
@@ -466,59 +459,11 @@ export const AgentPanel = forwardRef<
     };
   }, [suggests, tabId, draft]);
 
-  const closeModeMenu = useCallback((restoreFocus = false) => {
-    setModeOpen(false);
-    if (modeExitTimer.current !== null) window.clearTimeout(modeExitTimer.current);
-    modeExitTimer.current = null;
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) setModeClosing(false);
-    else {
-      setModeClosing(true);
-      modeExitTimer.current = window.setTimeout(() => {
-        modeExitTimer.current = null;
-        setModeClosing(false);
-      }, MODE_MENU_EXIT_MS);
-    }
-    if (restoreFocus) modeTriggerRef.current?.focus({ preventScroll: true });
-  }, []);
-
-  useEffect(() => () => {
-    if (modeExitTimer.current !== null) window.clearTimeout(modeExitTimer.current);
-  }, []);
-
   useEffect(() => {
     // A regeneration menu belongs to the conversation on screen: another one coming on screen
     // closes it, like every other view-local state in resetViewState.
     setRegenMenuKey(null);
   }, [activeId]);
-
-  useEffect(() => {
-    if (!modeOpen || busy) return;
-    const frame = requestAnimationFrame(() => modeMenuRef.current?.querySelector<HTMLButtonElement>('[aria-checked="true"]')?.focus());
-    const outside = (event: PointerEvent) => {
-      if (!modeSwitchRef.current?.contains(event.target as Node)) closeModeMenu();
-    };
-    document.addEventListener("pointerdown", outside);
-    return () => {
-      cancelAnimationFrame(frame);
-      document.removeEventListener("pointerdown", outside);
-    };
-  }, [modeOpen, busy, closeModeMenu]);
-
-  const modeKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (event.key === "Escape" && modeOpen) {
-      event.preventDefault();
-      event.stopPropagation();
-      closeModeMenu(true);
-      return;
-    }
-    if (!modeOpen || !["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
-    event.preventDefault();
-    const items = Array.from(modeMenuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]') ?? []);
-    if (!items.length) return;
-    const current = items.indexOf(document.activeElement as HTMLButtonElement);
-    const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : event.key === "ArrowDown" ? (current + 1 + items.length) % items.length : (current - 1 + items.length) % items.length;
-    items[next]?.focus();
-  };
 
   const switchMode = async (next: AgentMode) => {
     if (next === mode || busy || actionLock.current) return;
@@ -534,8 +479,11 @@ export const AgentPanel = forwardRef<
   };
 
   const chooseMode = (next: AgentMode) => {
-    closeModeMenu(true);
-    void switchMode(next);
+    // Like the reference composer, choosing a mode returns to the draft instead of leaving focus
+    // on a control that becomes temporarily disabled while the preference is saved.
+    void switchMode(next).finally(() => {
+      if (mounted.current && !inert) composerRef.current?.focus({ preventScroll: true });
+    });
   };
 
   // A new conversation only switches the panel to an empty one; whatever is running keeps going
@@ -543,8 +491,7 @@ export const AgentPanel = forwardRef<
   const newConversation = () => {
     if (!active.running && !active.entries.length && !input && !attachments.length && !active.sessionFile) return;
     conversations.startDraft();
-    resetViewState("");
-    if (variant === "newTab") clearDraft();
+    switchDraft(conversations.activeId(), "");
     setFocusSeq((seq) => seq + 1);
   };
 
@@ -621,6 +568,7 @@ export const AgentPanel = forwardRef<
     const htmlContent = references.length ? segmentsHtml(snapshot) : undefined;
     const images: PromptImage[] = sent.map((image) => ({ name: image.name, mimeType: image.mimeType, data: image.dataUrl.slice(image.dataUrl.indexOf(",") + 1) }));
     const conversationId = conversations.beginPrompt(text, sent.map((image) => ({ src: image.dataUrl, name: image.name })), markup, promptMode);
+    const promptEntryKey = conversations.get(conversationId)!.lastKey;
     // The draft goes back as it was — chips in their places — if the prompt is refused.
     inputRef.current = "";
     setInput("");
@@ -637,7 +585,7 @@ export const AgentPanel = forwardRef<
       ...(images.length ? { images, markup } : {}),
       ...(references.length ? { references, ...(htmlContent ? { htmlContent } : {}) } : {}),
     })
-      .then((taskId) => { if (taskId === "queued") setStatus("已排队：将在当前任务结束后自动发送"); else conversations.attach(conversationId, taskId); })
+      .then((taskId) => { if (taskId === "queued") setStatus("已排队：将在当前任务结束后自动发送"); else conversations.attach(conversationId, taskId, promptEntryKey); })
       .catch((error) => {
         conversations.failPrompt(conversationId);
         if (!mounted.current || conversations.activeId() !== conversationId) return;
@@ -696,17 +644,13 @@ export const AgentPanel = forwardRef<
       return true;
     }
     // `@` opens the tab picker instead of typing the character (Shift is part of the key on most layouts,
-    // so it must not be excluded); Escape closes it without inserting one.
-    if (tabPicker && event.key === "Escape") {
-      setTabPicker(null);
-      return true;
-    }
+    // so it must not be excluded). The shared input container owns Escape, including after a toolbar click.
     if (tabPicker && event.key === "ArrowDown") {
       event.preventDefault();
       tabPickerRef.current?.querySelector<HTMLButtonElement>("button")?.focus();
       return true;
     }
-    if (event.key === "@" && !event.ctrlKey && !event.metaKey && !event.altKey && !showComposerActions) {
+    if (event.key === "@" && !event.ctrlKey && !event.metaKey && !event.altKey && !showComposerActions && !busy) {
       event.preventDefault();
       openTabPicker();
       return true;
@@ -722,9 +666,15 @@ export const AgentPanel = forwardRef<
 
   /** Offers the open tabs to reference; the toolbar's `@` and the `@` key both land here. */
   const openTabPicker = () => {
+    if (busy) return;
     void window.oab.tabs.list()
       .then((tabs) => setTabPicker(tabs.filter((tab) => /^https?:/.test(tab.url))))
       .catch(() => setTabPicker([]));
+  };
+
+  const closeTabPicker = () => {
+    setTabPicker(null);
+    composerRef.current?.focus({ preventScroll: true });
   };
 
   const composerActionsKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -741,14 +691,8 @@ export const AgentPanel = forwardRef<
     else if (event.key === "ArrowUp") composerRef.current?.focus({ preventScroll: true });
   };
 
-  /** `@` picker: Escape or choosing a tab closes it; Up/Down move between the offered tabs. */
+  /** `@` picker: Up/Down move between the offered tabs; the input container owns Escape. */
   const tabPickerKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      setTabPicker(null);
-      composerRef.current?.focus({ preventScroll: true });
-      return;
-    }
     if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
     event.preventDefault();
     const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("button:enabled"));
@@ -856,8 +800,7 @@ export const AgentPanel = forwardRef<
           return;
         }
         conversations.loadFromHistory(forked);
-        shownId.current = conversations.activeId();
-        resetViewState("已从此处分叉为新会话");
+        switchDraft(conversations.activeId(), "已从此处分叉为新会话");
         setFocusSeq((seq) => seq + 1);
       },
       () => {
@@ -914,8 +857,7 @@ export const AgentPanel = forwardRef<
         }
         // Load the fork, then send the turn's message in it with the model override (if any).
         const conversationId = conversations.loadFromHistory(forked);
-        shownId.current = conversationId;
-        resetViewState("正在重新生成…");
+        switchDraft(conversationId, "正在重新生成…");
         const snapshot = conversations.get(conversationId)!;
         void window.oab.agent.prompt(text, {
           conversation: forked.sessionFile || undefined,
@@ -1191,7 +1133,6 @@ export const AgentPanel = forwardRef<
       ) : null}
       {variant === "sidebar" || newTabEmpty ? (
         <div className="agent-head">
-          {variant === "sidebar" && mode === "local" ? <span className="badge-local">本机</span> : null}
           {/* The new-tab surface keeps its actions in the top-left corner in every state, so they come
               before the conversation title rather than being pushed to the right. */}
           <span className="head-actions">
@@ -1359,7 +1300,12 @@ export const AgentPanel = forwardRef<
             <span className="agent-page-link"><PanelIcon name="link" /></span>
           </div>
         ) : null}
-        <div className="agent-input">
+        <div className="agent-input" onKeyDown={(event) => {
+          if (!tabPicker || event.key !== "Escape" || event.nativeEvent.isComposing || event.keyCode === 229) return;
+          event.preventDefault();
+          event.stopPropagation();
+          closeTabPicker();
+        }}>
           <Composer
             ref={composerRef}
             placeholder={running ? "执行中…可先写下来" : variant === "newTab" ? (newTabEmpty ? (mode === "local" ? "描述要处理的网页或本机任务" : "与选中的模型对话") : "继续提问") : "输入任务，或问问当前页面"}
@@ -1395,137 +1341,54 @@ export const AgentPanel = forwardRef<
               {tabPicker.length === 0 ? <div className="tab-picker-empty">没有可引用的网页标签页</div> : null}
             </div>
           )}
-          {variant === "newTab" && !newTabEmpty ? (
-            // The session surface's toolbar: reference, mode, project and model as pills on the left,
-            // the token meter and the send control on the right.
-            <div className="agent-bar session-bar">
-              <div className="bar-left">
-                <button type="button" className="bar-pill" title="添加引用内容" aria-label="添加引用内容" aria-haspopup="listbox" aria-expanded={Boolean(tabPicker)} disabled={busy} onClick={openTabPicker}>
-                  <span className="bar-at" aria-hidden>@</span>
-                </button>
-                <div className="mode-pills" role="group" aria-label="权限模式">
-                  {(["chat", "local"] as const).map((value) => {
-                    // The pills say which mode this conversation actually runs in, and stay reachable
-                    // when they cannot change it, so the reason is readable without hovering a dead control.
-                    const locked = busy || running || modeLocked;
-                    return (
-                      <button
-                        key={value}
-                        type="button"
-                        aria-pressed={(stickyMode ?? mode) === value}
-                        aria-disabled={locked}
-                        className="bar-pill"
-                        title={running ? "任务运行中不能切换模式" : modeLocked ? `本会话固定为「${MODE_LABEL[stickyMode]}」模式，切换只对之后的新会话生效` : busy ? "正在读取状态或切换项目，稍后再切换模式" : value === "chat" ? "问答搜索，快速浏览或跳转网页" : "本机执行，处理文件、代码并操作浏览器"}
-                        aria-label={MODE_LABEL[value]}
-                        onClick={() => { if (!locked) chooseMode(value); }}
-                      >
-                        <PanelIcon name={value} />
-                      </button>
-                    );
-                  })}
-                </div>
-                <ProjectPicker
-                  project={active.project}
-                  disabled={busy}
-                  onError={setActionError}
-                  onPendingChange={setProjectPending}
-                  onSelected={() => {
-                    resetViewState("");
-                    setFocusSeq((seq) => seq + 1);
-                  }}
-                />
-              </div>
-              <div className="bar-right">
-                <ModelSwitcher id="agent-model-switcher" view={modelView} onOpenSettings={onOpenSettings} onSave={onModelSave} onError={setActionError} />
-                {usage.input + usage.output > 0 ? (
-                  // A meter, not a control: it shows a real total and does nothing when pressed.
-                  <span className="bar-pill static" role="img" title={`本对话累计 token：${formatTokens(usage.input)} in / ${formatTokens(usage.output)} out`} aria-label={`本对话累计 token：${formatTokens(usage.input)} in / ${formatTokens(usage.output)} out`}>
-                    <PanelIcon name="gauge" />
-                  </span>
-                ) : null}
-                {running ? (
-                  <button className="stop" title={stopPending ? "等待 Agent 确认停止" : "停止当前任务"} aria-label={stopPending ? "正在停止，等待确认" : "停止当前任务"} aria-disabled={stopPending} onClick={() => void stop()}>
-                    <PanelIcon name="stop" />
-                  </button>
-                ) : (
-                  <button className="send" title="发送（Enter）" aria-label="发送" onClick={submit} disabled={(!draft && !attachments.length) || busy}>
-                    <PanelIcon name="send" />
-                  </button>
-                )}
-              </div>
-            </div>
-          ) : (
-          <div className="agent-bar">
-            <div className={`mode-switch ${modeOpen && !busy ? "open" : ""}`} ref={modeSwitchRef} onKeyDown={modeKeyDown}>
-              <button
-                ref={modeTriggerRef}
-                type="button"
-                className="mode-trigger"
-                aria-label="权限模式"
-                aria-haspopup="menu"
-                aria-expanded={modeOpen && !busy}
-                data-mode={mode}
-                disabled={busy}
-                title={running ? "任务运行中不能切换模式" : modeLocked ? `本会话固定为「${MODE_LABEL[stickyMode]}」模式，切换只对之后的新会话生效` : "模式在下发任务时生效"}
-                onClick={() => {
-                  if (modeOpen) closeModeMenu();
-                  else {
-                    if (modeExitTimer.current !== null) window.clearTimeout(modeExitTimer.current);
-                    modeExitTimer.current = null;
-                    setModeClosing(false);
-                    setModeOpen(true);
-                  }
-                }}
-              >
-                <PanelIcon name={mode} />
-                <span>{MODE_LABEL[mode]}</span>
-                <PanelIcon name="down" />
+          {/* One toolbar language on the blank tab, session page and sidebar: the same reference,
+              mode, project, model and primary-action positions at every width. */}
+          <div className="agent-bar session-bar">
+            <div className="bar-left">
+              <button type="button" className="bar-pill session-reference" title="添加引用内容" aria-label="添加引用内容" aria-haspopup="listbox" aria-expanded={Boolean(tabPicker)} disabled={busy} onClick={openTabPicker}>
+                <span className="bar-at" aria-hidden>@</span>
               </button>
-              {(modeOpen && !busy) || modeClosing ? (
-                <div
-                  className={`mode-menu ${modeOpen && !busy ? "" : "closing"}`}
-                  role="menu"
-                  aria-label="选择权限模式"
-                  aria-hidden={!modeOpen || busy || undefined}
-                  inert={!modeOpen || busy}
-                  ref={modeMenuRef}
-                >
-                  {(["chat", "local"] as const).map((value) => (
-                    <button type="button" role="menuitemradio" aria-checked={mode === value} className="mode-option" key={value} onClick={() => chooseMode(value)}>
+              <div className="mode-pills" role="group" aria-label="权限模式" data-mode={mode}>
+                {(["chat", "local"] as const).map((value) => {
+                  // The pills say which mode this conversation actually runs in, and stay reachable
+                  // when they cannot change it, so the reason is readable without hovering a dead control.
+                  const locked = busy || running || modeLocked;
+                  return (
+                    <button
+                      key={value}
+                      type="button"
+                      aria-pressed={(stickyMode ?? mode) === value}
+                      aria-disabled={locked}
+                      className="bar-pill"
+                      title={running ? "任务运行中不能切换模式" : modeLocked ? `本会话固定为「${MODE_LABEL[stickyMode]}」模式，切换只对之后的新会话生效` : busy ? "正在读取状态或切换项目，稍后再切换模式" : value === "chat" ? "问答搜索，快速浏览或跳转网页" : "本机执行，处理文件、代码并操作浏览器"}
+                      aria-label={MODE_LABEL[value]}
+                      onClick={() => { if (!locked) chooseMode(value); }}
+                    >
                       <PanelIcon name={value} />
-                      <span className="mode-option-copy">
-                        <strong>{MODE_LABEL[value]}</strong>
-                        <small>{value === "chat" ? "问答搜索，快速浏览或跳转网页" : "本机执行，处理文件、代码并操作浏览器"}</small>
-                      </span>
-                      {mode === value ? <span className="mode-check"><PanelIcon name="check" /></span> : null}
                     </button>
-                  ))}
-                </div>
-              ) : null}
+                  );
+                })}
+              </div>
+              <ProjectPicker
+                project={active.project}
+                disabled={busy}
+                onError={setActionError}
+                onPendingChange={setProjectPending}
+                onSelected={() => {
+                  resetViewState("");
+                  setFocusSeq((seq) => seq + 1);
+                }}
+              />
             </div>
-            <ProjectPicker
-              project={active.project}
-              disabled={busy}
-              onError={setActionError}
-              onPendingChange={setProjectPending}
-              onSelected={() => {
-                resetViewState("");
-                setFocusSeq((seq) => seq + 1);
-              }}
-            />
-            <div className="agent-foot">
+            <div className="bar-right">
               <ModelSwitcher id="agent-model-switcher" view={modelView} onOpenSettings={onOpenSettings} onSave={onModelSave} onError={setActionError} />
               {usage.input + usage.output > 0 ? (
-                <span className="agent-tokens" title="本对话累计 token">
-                  {formatTokens(usage.input)} in / {formatTokens(usage.output)} out
+                // A meter, not a control: it shows a real total and does nothing when pressed.
+                <span className="bar-pill static" role="img" title={`本对话累计 token：${formatTokens(usage.input)} in / ${formatTokens(usage.output)} out`} aria-label={`本对话累计 token：${formatTokens(usage.input)} in / ${formatTokens(usage.output)} out`}>
+                  <PanelIcon name="gauge" />
                 </span>
               ) : null}
             </div>
-            {running || modeLocked ? (
-              <span className="mode-locked" title={running ? "任务运行中，后续输入将在任务结束后排队发送" : "本会话固定此模式"}>
-                {MODE_LABEL[stickyMode ?? mode]}
-              </span>
-            ) : null}
             {running ? (
               <button className="stop" title={stopPending ? "等待 Agent 确认停止" : "停止当前任务"} aria-label={stopPending ? "正在停止，等待确认" : "停止当前任务"} aria-disabled={stopPending} onClick={() => void stop()}>
                 <PanelIcon name="stop" />
@@ -1536,7 +1399,6 @@ export const AgentPanel = forwardRef<
               </button>
             )}
           </div>
-          )}
           {showComposerActions ? (
             <div className="composer-actions" role="group" aria-label="输入操作" onKeyDown={composerActionsKeyDown}>
               <button type="button" className="composer-action" disabled={busy} onClick={() => {

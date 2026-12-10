@@ -27,13 +27,15 @@ if (process.versions.electron) {
 
 async function verify() {
   const require = createRequire(import.meta.url);
+  const { composerInstall, composerText } = require("../../../apps/desktop/verify/composer.cjs");
   const desktopRequire = createRequire(new URL("package.json", desktop));
   const electron = desktopRequire("electron");
   const { chromium } = createRequire(require.resolve("@oab/browser-adapter"))("playwright");
   const profile = mkdtempSync(join(tmpdir(), "oab-history-"));
   const requests = [];
   const slowResponse = Promise.withResolvers();
-  const slowRequest = Promise.withResolvers();
+  let slowRequest = Promise.withResolvers();
+  let stoppedRequests = 0;
   const closeRequest = Promise.withResolvers();
   const server = createServer(async (req, res) => {
     if (req.method === "GET") {
@@ -50,9 +52,19 @@ async function verify() {
     requests.push(users);
     const question = users.at(-1);
     if (question === "Keep running until stopped" || question === "Keep running until window closes") {
+      const streamDuringQueue = question === "Keep running until stopped" && ++stoppedRequests > 1;
+      const chunk = { id: "mock-response", object: "chat.completion.chunk", created: 1, model: "history-fixture" };
+      if (streamDuringQueue) {
+        res.writeHead(200, { "Content-Type": "text/event-stream" });
+        res.write(`data: ${JSON.stringify({ ...chunk, choices: [{ index: 0, delta: { role: "assistant", content: "Still streaming" } }] })}\n\n`);
+      }
       (question === "Keep running until stopped" ? slowRequest : closeRequest).resolve();
       await slowResponse.promise;
       if (res.destroyed) return;
+      if (streamDuringQueue) {
+        res.end(`data: ${JSON.stringify({ ...chunk, choices: [{ index: 0, delta: {}, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`);
+        return;
+      }
     }
     if (users.at(-1) === "Trigger a model error") {
       res.writeHead(400, { "Content-Type": "application/json" });
@@ -80,7 +92,14 @@ async function verify() {
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
     writeFileSync(join(profile, "settings.json"), JSON.stringify({
-      provider: { id: "history-mock", name: "History Mock", model: "history-fixture", baseUrl: `http://127.0.0.1:${server.address().port}/v1` },
+      selectedModel: { providerId: "history-mock", modelId: "history-fixture" },
+      customProviders: [{
+        id: "history-mock",
+        name: "History Mock",
+        baseUrl: `http://127.0.0.1:${server.address().port}/v1`,
+        api: "openai-completions",
+        models: [{ id: "history-fixture", name: "History Fixture" }],
+      }],
       workspaceDir: join(profile, "workspace"),
     }));
     // Two similar failures without a session must remain two independent history rows.
@@ -109,23 +128,29 @@ async function verify() {
     assert.ok(endpointURL, "isolated shell did not expose its debug port");
     const browser = await chromium.connectOverCDP({ endpointURL });
     const context = browser.contexts()[0];
-    const ui = context.pages()[0] ?? await context.waitForEvent("page");
+    // CDP also exposes an initial about:blank and the status-bubble renderer; select the actual shell.
+    const isShell = (page) => page.url().endsWith("/renderer/index.html");
+    const ui = context.pages().find(isShell) ?? await context.waitForEvent("page", { predicate: isShell });
     const screenshotDir = process.env.OAB_PANEL_SCREENSHOT_DIR;
     if (screenshotDir) mkdirSync(screenshotDir, { recursive: true });
     const capture = async (name) => {
       if (screenshotDir) await ui.locator(".sidebar").screenshot({ path: join(screenshotDir, `${name}.png`), animations: "disabled" });
     };
     const composer = ui.getByRole("textbox", { name: "输入任务", exact: true });
-    const mode = ui.getByRole("button", { name: "权限模式", exact: true });
+    const modeGroup = ui.getByRole("group", { name: "权限模式", exact: true });
+    const modeButton = (value) => ui.getByRole("button", { name: value === "local" ? "本机" : "对话", exact: true });
     const selectMode = async (value) => {
-      await mode.click();
-      await ui.getByRole("menuitemradio", { name: value === "local" ? /本机/ : /对话/ }).click();
-      await ui.waitForFunction((value) => document.querySelector(".mode-trigger")?.dataset.mode === value, value);
+      await modeButton(value).click();
+      await ui.waitForFunction((value) => document.querySelector(".mode-pills")?.getAttribute("data-mode") === value, value);
     };
     const sendButton = ui.getByRole("button", { name: "发送", exact: true });
     const historyButton = ui.getByRole("button", { name: "历史会话", exact: true });
-    const historyRows = ui.locator(".history-item");
-    const userTexts = async () => (await ui.locator(".agent-log .entry.user").allInnerTexts()).map((text) => text.trim());
+    const historyRows = ui.locator(".history-item-main");
+    const userTexts = async () => (await ui.locator(".agent-log .entry.user .user-bubble").allInnerTexts()).map((text) => text.trim());
+    const draftText = async () => {
+      await ui.evaluate(composerInstall);
+      return ui.evaluate(composerText, "[role='textbox'][aria-label='输入任务']");
+    };
     const list = () => ui.evaluate(() => window.oab.history.list());
     const get = (id) => ui.evaluate((key) => window.oab.history.get(key), id);
 
@@ -137,7 +162,9 @@ async function verify() {
       await ui.waitForFunction((count) => document.querySelectorAll(".agent-log .entry.result").length === count + 1, before);
       const errorText = await ui.locator(".agent-log .entry.agent.error").last().textContent().catch(() => "");
       assert.match(await results.last().textContent(), outcome === "failed" ? /失败/ : /完成/, `task "${text}" ended unexpectedly; last error: ${errorText}`);
-      await ui.waitForFunction(() => document.querySelector('button[aria-label="新对话"]')?.disabled === false);
+      if (await ui.locator(".agent-panel:not(.new-tab)").isVisible()) {
+        await ui.waitForFunction(() => document.querySelector('.agent-panel:not(.new-tab) button[aria-label="新对话"]')?.disabled === false);
+      }
     }
 
     await composer.waitFor();
@@ -152,6 +179,16 @@ async function verify() {
     await ui.emulateMedia({ colorScheme: null });
     assert.equal(await sendButton.isDisabled(), true);
     assert.equal(await ui.locator(".agent-page").count(), 0, "no page row on the blank new tab");
+    const referenceButton = ui.getByRole("button", { name: "添加引用内容", exact: true });
+    await referenceButton.waitFor();
+    assert.equal(await modeGroup.locator("button").count(), 2, "the blank tab exposes both mode pills beside reference and send");
+    await referenceButton.click();
+    const picker = ui.getByRole("listbox", { name: "引用已打开的标签页", exact: true });
+    await picker.waitFor();
+    assert.match(await picker.textContent(), /没有可引用的网页标签页/);
+    await ui.keyboard.press("Escape");
+    await picker.waitFor({ state: "detached" });
+    assert.equal(await composer.evaluate((editor) => editor === document.activeElement), true, "Escape closes an empty reference picker back to the composer");
     const fixtureUrl = `http://127.0.0.1:${server.address().port}/sidebar?detail=${"x".repeat(240)}`;
     const fixtureTab = await ui.evaluate((url) => window.oab.tabs.create(url), fixtureUrl);
     const pageTitle = ui.locator(".agent-page-title").filter({ hasText: /^Sidebar test page$/ });
@@ -162,44 +199,45 @@ async function verify() {
     await pageTitle.waitFor({ state: "detached" });
     await ui.evaluate((id) => window.oab.tabs.activate(id), fixtureTab.id);
     await pageTitle.waitFor();
+    await ui.getByRole("button", { name: "总结当前页", exact: true }).click();
+    assert.equal(await draftText(), "总结当前页面，并列出关键结论。");
+    await composer.fill("");
+    await ui.getByRole("button", { name: "解释选中内容", exact: true }).click();
+    assert.equal(await draftText(), "解释我在页面上选中的内容。");
+    await composer.fill("");
+    await referenceButton.click();
+    await picker.waitFor();
+    await picker.getByRole("option").filter({ hasText: "Sidebar test page" }).click();
+    const referenceChip = ui.locator(".composer-chip-reference");
+    await referenceChip.waitFor();
+    assert.match(await referenceChip.textContent(), /Sidebar test page/);
+    await referenceChip.hover();
+    await ui.getByRole("button", { name: "移除对 Sidebar test page 的引用", exact: true }).click();
+    await referenceChip.waitFor({ state: "detached" });
+    assert.equal(await composer.evaluate((editor) => editor === document.activeElement), true, "removing a reference preserves composer focus");
 
-    assert.equal(await mode.getAttribute("data-mode"), "chat");
+    assert.equal(await modeGroup.getAttribute("data-mode"), "chat");
     const messages = ui.locator(".agent-log .entry");
     await selectMode("local");
-    await ui.locator(".badge-local").waitFor();
+    assert.equal(await modeButton("local").getAttribute("aria-pressed"), "true");
     assert.equal(await ui.evaluate(() => window.oab.agent.mode()), "local");
     assert.equal(await messages.count(), 0, "switching to local mode leaves the conversation empty");
     await selectMode("chat");
-    await ui.locator(".badge-local").waitFor({ state: "detached" });
+    assert.equal(await modeButton("chat").getAttribute("aria-pressed"), "true");
     assert.equal(await ui.evaluate(() => window.oab.agent.mode()), "chat");
     assert.equal(await messages.count(), 0, "switching back to chat mode leaves the conversation empty");
 
-    await mode.focus();
-    await mode.press("Enter");
-    const chatOption = ui.getByRole("menuitemradio", { name: /对话/ });
-    const localOption = ui.getByRole("menuitemradio", { name: /本机/ });
-    await chatOption.waitFor();
-    await ui.waitForFunction(() => document.activeElement?.getAttribute("aria-checked") === "true");
-    assert.equal(await chatOption.evaluate((option) => option === document.activeElement), true, "the selected mode takes initial menu focus");
-    await ui.keyboard.press("ArrowDown");
-    assert.equal(await localOption.evaluate((option) => option === document.activeElement), true);
-    await ui.keyboard.press("Home");
-    assert.equal(await chatOption.evaluate((option) => option === document.activeElement), true);
-    await ui.keyboard.press("End");
-    assert.equal(await localOption.evaluate((option) => option === document.activeElement), true);
+    // The two mode pills use the native button keyboard path. Choosing one returns to the composer,
+    // matching Tabbit and avoiding the old menu trigger's focus loss while the preference saves.
+    await modeButton("chat").focus();
+    await ui.keyboard.press("Tab");
+    assert.equal(await modeButton("local").evaluate((button) => button === document.activeElement), true);
+    await modeButton("local").press("Enter");
+    await ui.waitForFunction(() => document.querySelector('.mode-pills button[aria-label="本机"]')?.getAttribute("aria-pressed") === "true");
+    assert.equal(await composer.evaluate((editor) => editor === document.activeElement), true, "mode selection returns focus to the composer");
     await ui.emulateMedia({ colorScheme: "dark" });
-    await capture("03-mode-menu-dark-360");
-    await ui.keyboard.press("Escape");
-    assert.equal(await mode.evaluate((trigger) => trigger === document.activeElement), true, "Escape returns focus to the mode trigger");
-    assert.equal(await ui.getByRole("menu", { name: "选择权限模式" }).count(), 0);
-    await mode.click();
-    await localOption.click();
-    await ui.locator(".badge-local").waitFor();
+    await capture("03-mode-pills-dark-360");
     await selectMode("chat");
-
-    await mode.click();
-    await ui.locator(".agent-log").click({ position: { x: 20, y: 20 } });
-    assert.equal(await ui.getByRole("menu", { name: "选择权限模式" }).count(), 0, "an outside click dismisses the mode menu");
     await ui.emulateMedia({ colorScheme: null });
 
     for (const [width, colorScheme] of [[280, "dark"], [560, "light"]]) {
@@ -230,6 +268,25 @@ async function verify() {
     await capture("08-tool-group-light-360");
     await ui.locator(".agent-log .tool-stage-head").first().click();
     await ui.locator(".agent-log .tool-group-head").first().click();
+
+    const conversationSearch = ui.getByRole("button", { name: "搜索对话", exact: true });
+    await conversationSearch.click();
+    const conversationSearchInput = ui.getByRole("textbox", { name: "搜索对话内容", exact: true });
+    await conversationSearchInput.fill("Third question");
+    await ui.locator(".agent-search .hint").filter({ hasText: "1 条匹配" }).waitFor();
+    assert.equal(await ui.locator(".agent-log .entry.user .user-bubble").count(), 1);
+    await conversationSearchInput.fill("No matching message");
+    await ui.locator(".agent-no-match").waitFor();
+    await ui.locator(".agent-no-match").getByRole("button", { name: "清除搜索", exact: true }).click();
+    assert.equal(await ui.locator(".agent-log .entry.user .user-bubble").count(), 3);
+    await conversationSearchInput.press("Escape");
+    await ui.locator(".agent-search").waitFor({ state: "detached" });
+    assert.equal(await conversationSearch.evaluate((button) => button === document.activeElement), true);
+
+    const userCopy = ui.getByRole("button", { name: "复制这条消息", exact: true }).first();
+    await userCopy.click();
+    await ui.waitForFunction(() => document.querySelector('.entry.user button[aria-label="已复制"]') !== null);
+    await ui.waitForFunction(() => document.querySelector('.entry.user button[aria-label="已复制"]') === null);
     await ui.getByRole("button", { name: "复制回答", exact: true }).first().click();
     await ui.getByRole("button", { name: "已复制", exact: true }).waitFor();
     await ui.emulateMedia({ colorScheme: null });
@@ -263,16 +320,71 @@ async function verify() {
     await ui.emulateMedia({ colorScheme: "light" });
     await capture("13-history-light-360");
     await ui.emulateMedia({ colorScheme: null });
-    await historyRows.first().click();
+
+    const history = ui.locator(".history-overlay");
+    const historyFilters = history.getByRole("group", { name: "按模式筛选历史会话", exact: true });
+    const historySearch = history.getByRole("textbox", { name: "搜索历史记录", exact: true });
+    await historyFilters.getByRole("button", { name: "本机", exact: true }).click();
+    await history.getByText("该模式下还没有会话。", { exact: true }).waitFor();
+    assert.equal(await historyRows.count(), 0);
+    await historyFilters.getByRole("button", { name: "对话", exact: true }).click();
+    assert.equal(await historyRows.count(), 3);
+    await historySearch.fill("Standalone");
+    assert.equal(await historyRows.count(), 2);
+    await historySearch.press("Escape");
+    assert.equal(await historyRows.count(), 3, "the first Escape clears search without closing history");
+    await historySearch.fill("No matching conversation");
+    await history.getByText("没有匹配的历史会话。", { exact: true }).waitFor();
+    await history.locator(".history-clear").click();
+    assert.equal(await historyRows.count(), 3);
+
+    await history.getByRole("button", { name: "收藏First question", exact: true }).click();
+    await history.getByRole("region", { name: "已收藏", exact: true }).waitFor();
+    assert.equal(await history.getByRole("button", { name: "取消收藏First question", exact: true }).getAttribute("aria-pressed"), "true");
+    await history.getByRole("button", { name: "取消收藏First question", exact: true }).click();
+    await history.getByRole("region", { name: "已收藏", exact: true }).waitFor({ state: "detached" });
+
+    const deleteStandalone = history.getByRole("button", { name: "删除会话 Standalone failure", exact: true }).first();
+    await deleteStandalone.click();
+    const confirmDelete = history.locator(".history-confirm");
+    await confirmDelete.waitFor();
+    assert.equal(await confirmDelete.getByRole("button", { name: "取消", exact: true }).evaluate((button) => button === document.activeElement), true);
+    await confirmDelete.getByRole("button", { name: "取消", exact: true }).press("Escape");
+    await confirmDelete.waitFor({ state: "detached" });
+    assert.equal(await deleteStandalone.evaluate((button) => button === document.activeElement), true, "cancel returns focus to the delete trigger");
+    await deleteStandalone.click();
+    await confirmDelete.getByRole("button", { name: "取消", exact: true }).click();
+    assert.equal(await historyRows.count(), 3, "cancelling deletion keeps the conversation");
+    await deleteStandalone.click();
+    await confirmDelete.getByRole("button", { name: "删除", exact: true }).click();
+    await confirmDelete.waitFor({ state: "detached" });
+    assert.equal(await historyRows.count(), 2);
+    assert.equal((await list()).length, 2);
+
+    await history.getByRole("button", { name: "分叉会话 First question", exact: true }).click();
+    await ui.locator(".history").waitFor({ state: "detached" });
+    assert.deepEqual(await userTexts(), detail.turns.map(({ text }) => text), "history fork opens the whole conversation");
+    assert.equal((await list()).length, 3);
+    assert.equal((await get(conversation.id)).turns.length, 3, "history fork leaves its source unchanged");
+    await historyButton.click();
+    await historyRows.filter({ hasText: "First question" }).last().click();
     await ui.locator(".history").waitFor({ state: "detached" });
     assert.deepEqual(await userTexts(), detail.turns.map(({ text }) => text));
     assert.match(await ui.locator(".entry.agent.error").textContent(), /Mock model rejected the request/);
     assert.equal(await ui.locator(".entry.result").count(), 0);
-    await ui.waitForFunction(() => document.activeElement === document.querySelector(".agent-input textarea"));
-    await ui.locator(".agent-log .tool-group-head").first().click();
-    await ui.locator(".agent-log .tool-stage-head").first().click();
+    await ui.waitForFunction(() => document.activeElement === document.querySelector('.agent-input [role="textbox"][aria-label="输入任务"]'));
+    const groupHead = ui.locator(".agent-log .tool-group-head").first();
+    await groupHead.focus();
+    await groupHead.press("Enter");
+    assert.equal(await groupHead.getAttribute("aria-expanded"), "true");
+    const stageHead = ui.locator(".agent-log .tool-stage-head").first();
+    await stageHead.focus();
+    await stageHead.press("Enter");
+    assert.equal(await stageHead.getAttribute("aria-expanded"), "true");
     const toolRow = ui.locator(".agent-log .entry.tool").first();
-    await toolRow.locator(".tool-toggle").click();
+    await toolRow.locator(".tool-toggle").focus();
+    await toolRow.locator(".tool-toggle").press("Space");
+    assert.equal(await toolRow.locator(".tool-toggle").getAttribute("aria-expanded"), "true");
     // The node keeps the raw tool name verifiable and shows the call as command / return / exit code.
     assert.match(await toolRow.locator(".tool-toggle").getAttribute("title"), /list_tabs/);
     assert.equal(await toolRow.locator(".tool-command").count(), 1);
@@ -285,27 +397,45 @@ async function verify() {
     assert.ok(requests.at(-1).includes("First question"), "model receives earlier turns on resume");
     assert.equal((await list())[0].id, conversation.id);
 
+    const regenerateRequests = requests.length;
+    await ui.locator(".entry.agent:not(.error) .model-trigger").last().click();
+    await ui.getByRole("menuitem", { name: "用当前模型重新生成", exact: true }).click();
+    await ui.locator(".entry.result").waitFor({ state: "detached" });
+    await ui.locator(".entry.result").waitFor();
+    assert.match(await ui.locator(".entry.result").textContent(), /完成/);
+    assert.equal(requests.length, regenerateRequests + 1);
+    assert.ok(requests.at(-1).at(-1).startsWith("Follow-up question"), "regeneration resends the selected turn");
+    assert.ok(requests.at(-1).includes("Third question"), "regeneration keeps the turns before the regenerated reply");
+    assert.equal((await get(conversation.id)).turns.length, 4, "regeneration forks instead of rewriting its source");
+    await ui.locator(".entry.agent:not(.error)").first().locator('button[aria-label^="从回复"]').click();
+    await ui.waitForFunction(() => document.querySelectorAll(".agent-log .entry.user").length === 1);
+    assert.deepEqual(await userTexts(), ["First question"], "reply fork retains only that turn and its predecessors");
+    assert.equal((await list()).length, 5);
+    assert.equal((await get(conversation.id)).turns.length, 4);
+
+    await composer.fill("Unsent source draft");
     await historyButton.click();
     await historyRows.filter({ hasText: "Standalone failure" }).first().click();
     await ui.locator(".history").waitFor({ state: "detached" });
     assert.deepEqual(await userTexts(), ["Standalone failure"]);
     assert.match(await ui.locator(".entry.mode").last().textContent(), /新的提问会开启新对话/);
+    assert.equal(await draftText(), "", "opening history does not leak the source conversation's draft");
     const requestCount = requests.length;
     await composer.fill("Fresh question");
     await composer.press("End");
     await composer.press("Shift+Enter");
     await composer.pressSequentially("Second line");
-    assert.equal(await composer.inputValue(), "Fresh question\nSecond line");
+    assert.equal(await draftText(), "Fresh question\nSecond line");
     await composer.dispatchEvent("keydown", { key: "Enter", isComposing: true, bubbles: true });
-    assert.equal(await composer.inputValue(), "Fresh question\nSecond line", "IME confirmation leaves the draft intact");
+    assert.equal(await draftText(), "Fresh question\nSecond line", "IME confirmation leaves the draft intact");
     assert.equal(requests.length, requestCount);
     await composer.press("Enter");
     const result = ui.locator(".agent-log .entry.result");
     await result.waitFor();
     assert.match(await result.textContent(), /完成/);
     assert.deepEqual(requests.at(-1), ["Fresh question\nSecond line"]);
-    assert.equal(await ui.locator(".agent-log .entry.user").innerText(), "Fresh question\nSecond line");
-    assert.equal((await list()).length, 4);
+    assert.equal(await ui.locator(".agent-log .entry.user .user-bubble").last().innerText(), "Fresh question\nSecond line");
+    assert.equal((await list()).length, 6);
     assert.equal((await get(conversation.id)).turns.length, 4);
 
     await composer.fill("Keep running until stopped");
@@ -313,50 +443,76 @@ async function verify() {
     const stopButton = ui.getByRole("button", { name: "停止当前任务" });
     await stopButton.waitFor();
     await Promise.race([slowRequest.promise, delay(5_000, false, { ref: false }).then(() => assert.fail("mock model did not receive the slow request"))]);
-    assert.equal(await mode.isDisabled(), true);
+    assert.equal(await modeGroup.locator("button").evaluateAll((buttons) => buttons.every((button) => button.getAttribute("aria-disabled") === "true")), true);
     const draft = "Draft\nSecond line\nThird line\nFourth line";
     const shortHeight = (await composer.boundingBox()).height;
     await composer.fill(draft);
     assert.ok((await composer.boundingBox()).height > shortHeight);
-    await composer.press("Enter");
-    assert.equal(await composer.inputValue(), draft, "running tasks do not submit the draft");
     const blankOpenedWhileRunning = await ui.evaluate(() => window.oab.tabs.create());
-    await ui.locator(".agent-panel.new-tab:not(.empty)").waitFor();
-    await ui.evaluate((id) => window.oab.tabs.activate(id), blankTabId);
-    await activeTabId(blankTabId);
-    assert.equal(await composer.inputValue(), draft, "switching to an existing blank tab preserves the running draft");
-    await ui.evaluate((id) => window.oab.tabs.activate(id), blankOpenedWhileRunning.id);
-    await activeTabId(blankOpenedWhileRunning.id);
+    await ui.locator(".agent-panel.new-tab.empty").waitFor();
+    assert.equal(blankOpenedWhileRunning.id === blankTabId, false, "opening a blank tab keeps the running conversation on its original tab");
+    await ui.evaluate((id) => window.oab.tabs.activate(id), fixtureTab.id);
+    await activeTabId(fixtureTab.id);
+    assert.equal(await draftText(), draft, "switching back preserves the running conversation's unsubmitted draft");
     await stopButton.click();
     await stopButton.waitFor({ state: "detached" });
     await result.filter({ hasText: "已停止" }).waitFor();
     await ui.waitForFunction(() => document.querySelector('button[aria-label="新对话"]')?.disabled === false);
-    assert.equal(await composer.inputValue(), draft, "opening a blank tab during a task never queues a reset");
-    assert.deepEqual(await userTexts(), ["Fresh question\nSecond line", "Keep running until stopped"]);
+    assert.equal(await draftText(), draft, "stopping keeps the unsubmitted draft");
+    assert.deepEqual(await userTexts(), ["Standalone failure", "Fresh question\nSecond line", "Keep running until stopped"]);
 
+    await ui.evaluate((id) => window.oab.tabs.activate(id), blankOpenedWhileRunning.id);
+    await ui.locator(".agent-panel.new-tab.empty").waitFor();
+    assert.equal(await draftText(), "", "the other blank tab stays untouched by the stopped conversation");
     await ui.evaluate((id) => window.oab.tabs.activate(id), fixtureTab.id);
     await pageTitle.waitFor();
-    await ui.evaluate((id) => window.oab.tabs.activate(id), blankTabId);
-    await ui.locator(".agent-panel.new-tab:not(.empty)").waitFor();
+    await ui.locator(".agent-panel:not(.new-tab) .agent-thread").waitFor();
     await send("Follow up after switching tabs", "done");
     assert.ok(requests.at(-1).includes("Fresh question\nSecond line"), "selecting an existing blank tab preserves the model conversation");
+
+    const stoppedBeforeQueue = await result.filter({ hasText: "已停止" }).count();
+    slowRequest = Promise.withResolvers();
+    await composer.fill("Keep running until stopped");
+    await sendButton.click();
+    await stopButton.waitFor();
+    await Promise.race([slowRequest.promise, delay(5_000, false, { ref: false }).then(() => assert.fail("mock model did not receive the queued scenario's slow request"))]);
+    await composer.fill(draft);
+    await composer.press("Enter");
+    await ui.locator(".agent-status").filter({ hasText: "已排队" }).waitFor();
+    assert.equal(await draftText(), "", "a running task accepts the follow-up into its queue");
+    assert.equal(await ui.locator(".agent-log .entry.user .user-bubble").last().innerText(), draft);
+    await ui.evaluate((id) => window.oab.tabs.activate(id), blankOpenedWhileRunning.id);
+    await ui.locator(".agent-panel.new-tab.empty").waitFor();
+    assert.equal(await draftText(), "", "a queued message does not appear in another tab");
+    await ui.evaluate((id) => window.oab.tabs.activate(id), fixtureTab.id);
+    await pageTitle.waitFor();
+    await ui.locator(".entry.agent").filter({ hasText: "Still streaming" }).waitFor();
+    await stopButton.click();
+    await stopButton.waitFor({ state: "detached" });
+    assert.equal(await result.filter({ hasText: "已停止" }).count(), stoppedBeforeQueue + 1);
+    await ui.locator(".agent-action-error").filter({ hasText: "排队中的消息未发送" }).waitFor();
+    assert.deepEqual(await userTexts(), ["Standalone failure", "Fresh question\nSecond line", "Keep running until stopped", "Follow up after switching tabs", "Keep running until stopped"], "stopping withdraws the queued bubble instead of marking it sent");
     await composer.fill(draft);
 
     await ui.evaluate(() => window.oab.tabs.create());
     await ui.locator(".agent-panel.new-tab.empty").waitFor();
-    assert.equal(await composer.inputValue(), "", "a newly created tab starts a fresh conversation and draft");
+    assert.equal(await draftText(), "", "a newly created tab starts a fresh conversation and draft");
     assert.equal(await composer.count(), 1, "the new tab owns the only composer");
     assert.equal(await ui.locator(".chat-toggle").count(), 0);
     assert.equal(await ui.locator(".agent-panel.new-tab.empty .agent-thread").isVisible(), false);
     const emptyComposer = await ui.locator(".agent-panel.new-tab.empty .agent-input").boundingBox();
     const surface = await ui.locator(".sidebar.new-tab-surface").boundingBox();
-    assert.ok(emptyComposer.width >= Math.min(1120, surface.width - 64) - 1);
+    const expectedWidth = Math.min(Math.max(560, surface.width * 0.6), 1120, surface.width - 48);
+    assert.ok(Math.abs(emptyComposer.width - expectedWidth) <= 1, `empty composer follows the 60% column contract: ${emptyComposer.width} vs ${expectedWidth}`);
     await ui.emulateMedia({ colorScheme: "dark" });
     await capture("09-new-tab-empty-dark");
     await send("New tab full-page question", "done");
     await ui.locator(".agent-panel.new-tab:not(.empty)").waitFor();
     assert.equal(await composer.count(), 1, "sending does not mount a second sidebar composer");
     assert.equal(await ui.locator(".agent-panel.new-tab .agent-head").count(), 0, "the session surface has no page header");
+    await referenceButton.waitFor();
+    assert.equal(await modeGroup.locator("button").count(), 2, "the session page keeps the same reference and mode controls");
+    assert.equal(await ui.locator(".session-bar .model-switcher").count(), 1, "the session page keeps the model switcher");
     assert.match(await ui.locator(".entry.user").last().textContent(), /New tab full-page question/);
     assert.deepEqual(requests.at(-1), ["New tab full-page question"], "creating a blank tab while idle resets the model conversation");
     assert.match(await ui.locator(".entry.agent").last().textContent(), /Mock reply/);

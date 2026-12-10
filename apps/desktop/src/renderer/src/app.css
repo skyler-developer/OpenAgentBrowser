@@ -1155,7 +1155,10 @@ body.panel-dragging { cursor: col-resize; user-select: none; }
   display: flex;
   flex-direction: column;
   gap: 20px;
-  animation: panel-content-in var(--motion-panel) var(--ease-enter) both;
+  /* No forwards fill: the end frame equals the base style, and a retained transform would make this
+   * wrapper the containing block of the absolutely positioned dialog backdrop, sizing its max-height
+   * to the full (scrollable) content instead of the visible settings area. */
+  animation: panel-content-in var(--motion-panel) var(--ease-enter) backwards;
 }
 .settings-page-heading { margin-bottom: 4px; }
 .settings-page-heading p { margin: 4px 0 0; color: var(--muted); font-size: 13px; line-height: 21px; }

@@ -105,6 +105,54 @@ test("two tab-local snapshots cannot submit into the same running session file",
   assert.equal(store.sessionRunningElsewhere("shared.jsonl"), false);
 });
 
+test("queueing a follow-up keeps the running task id available to Stop", () => {
+  const store = new ConversationStore();
+  const id = store.beginPrompt("正在执行");
+  store.attach(id, "task-running");
+  store.beginPrompt("排队追问");
+  store.beginPrompt("第二条排队追问");
+  assert.equal(store.get(id).taskId, "task-running");
+  assert.equal(store.owns("task-running"), true);
+  assert.deepEqual(store.get(id).entries.map((entry) => entry.text), ["正在执行", "排队追问", "第二条排队追问"]);
+  emit("task-running", { kind: "message", text: "排队期间继续输出" });
+  emit("task-running", { kind: "cancelled", id: 1, text: "已停止", sessionFile: "" });
+  emit("task-running", { kind: "queued-dropped", sessionFile: "", count: 2 });
+  assert.deepEqual(store.get(id).entries.map((entry) => entry.kind), ["user", "agent", "result"]);
+  assert.equal(store.get(id).entries[0].text, "正在执行", "marked queued bubbles are removed even when later output follows them");
+});
+
+test("a queued prompt that starts becomes running and keeps Stop attached to its new task", () => {
+  const store = new ConversationStore();
+  const id = store.beginPrompt("先执行");
+  store.attach(id, "task-first");
+  emit("task-first", { kind: "session", sessionFile: "queue.jsonl", mode: "chat" });
+  store.beginPrompt("随后执行");
+  emit("task-first", { kind: "done", id: 1, text: "完成", sessionFile: "queue.jsonl" });
+  assert.equal(store.get(id).running, false);
+  emit("task-next", { kind: "queued", sessionFile: "queue.jsonl" });
+  const snapshot = store.get(id);
+  assert.equal(snapshot.taskId, "task-next");
+  assert.equal(snapshot.running, true);
+  assert.equal(snapshot.outcome, null);
+  assert.equal(snapshot.entries.find((entry) => entry.text === "随后执行").queued, false);
+  assert.equal(store.owns("task-next"), true);
+});
+
+test("a direct prompt clears only its own stale queue mark after a completion race", () => {
+  const store = new ConversationStore();
+  const id = store.beginPrompt("第一轮");
+  store.attach(id, "task-first");
+  store.beginPrompt("直接开始的第二轮");
+  const directEntryKey = store.get(id).lastKey;
+  emit("task-first", { kind: "done", id: 1, text: "完成", sessionFile: "" });
+  store.attach(id, "task-second", directEntryKey);
+  assert.equal(store.get(id).entries.find((entry) => entry.key === directEntryKey).queued, false);
+  store.beginPrompt("真正排队的第三轮");
+  emit("task-second", { kind: "cancelled", id: 2, text: "已停止", sessionFile: "" });
+  emit("task-second", { kind: "queued-dropped", sessionFile: "", count: 1 });
+  assert.deepEqual(store.get(id).entries.filter((entry) => entry.kind === "user").map((entry) => entry.text), ["第一轮", "直接开始的第二轮"]);
+});
+
 test("model events that beat the task id are buffered and replayed like any other event", () => {
   const store = new ConversationStore();
   const id = store.beginPrompt("先到的事件");

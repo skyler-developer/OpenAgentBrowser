@@ -176,6 +176,12 @@ async function main() {
       document.querySelector(".entry.agent:not(.error) .md")?.textContent.trim() === "收到图片" &&
       document.querySelector(".entry.result")?.textContent.includes("完成") &&
       !document.querySelector("button.stop")));
+    const startFreshConversation = async () => {
+      await js(() => document.querySelector(".sidebar-toggle").click());
+      await until("conversation actions open in the history column", () => js(() => Boolean(document.querySelector('.history-column button[aria-label="新对话"]'))));
+      await js(() => document.querySelector('.history-column button[aria-label="新对话"]').click());
+      await until("a fresh draft opens", () => js(() => document.querySelectorAll(".entry.user").length === 0 && !document.querySelector(".history-column")));
+    };
 
     // A fresh blank tab guarantees the full-page panel is mounted and idle.
     await js(() => window.oab.tabs.create());
@@ -186,6 +192,16 @@ async function main() {
     // it after layout changes. The hover checks below use synthetic events, so the renderer's last
     // known pointer position is parked in the window's corner with one real move first.
     window.webContents.sendInputEvent({ type: "mouseMove", x: 12, y: 12 });
+
+    // Real typing after the empty-editor reset must not inherit a placeholder line break, including
+    // when the user then inserts an intentional Shift+Enter.
+    await type("占位检查");
+    assert.equal(await text(), "占位检查");
+    await js((field) => document.querySelector(field).dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", shiftKey: true, bubbles: true, cancelable: true })), field);
+    await type("第二行");
+    assert.equal(await text(), "占位检查\n第二行");
+    await js(() => document.querySelector('.agent-head button[aria-label="新对话"]').click());
+    await until("the keyboard check is cleared", async () => (await text()) === "");
 
     // Two pasted images become two inline chips: nothing but chips is in the draft, so Send enables
     // without text and the placeholder gives way.
@@ -316,8 +332,7 @@ async function main() {
     assert.equal(detail.turns.length, 2, "both turns are stored");
     assert.deepEqual(detail.turns.map((turn) => turn.images?.length ?? 0), [1, 1], "each turn reads its image back as a data URL");
     assert.match(detail.turns[0].images[0], /^data:image\/png;base64,/);
-    await js(() => document.querySelector('button[aria-label="新对话"]').click());
-    await until("a fresh draft opens", () => js(() => document.querySelectorAll(".entry.user").length === 0));
+    await startFreshConversation();
     await js(() => document.querySelector('.agent-head button[aria-label="展开历史会话"]').click());
     const historyTitle = "这张图是什么颜色？";
     await until("the history column lists the stored conversation", () => js((title) => [...document.querySelectorAll(".history-column .history-item:not(.live)")].some((row) => row.textContent.includes(title)), historyTitle));
@@ -331,8 +346,7 @@ async function main() {
     const legacy = JSON.parse(readFileSync(join(profile, "tasks", detail.turns[1].id, "task.json"), "utf8"));
     assert.equal(legacy.text, IMAGE_ONLY_TEXT, "the image-only turn carries the placeholder text");
     writeFileSync(join(profile, "tasks", detail.turns[1].id, "task.json"), JSON.stringify({ ...legacy, markup: undefined }));
-    await js(() => document.querySelector('button[aria-label="新对话"]').click());
-    await until("a fresh draft opens again", () => js(() => document.querySelectorAll(".entry.user").length === 0));
+    await startFreshConversation();
     await js(() => document.querySelector('.agent-head button[aria-label="展开历史会话"]').click());
     await until("the history column lists the stored conversation again", () => js((title) => [...document.querySelectorAll(".history-column .history-item:not(.live)")].some((row) => row.textContent.includes(title)), historyTitle));
     await js((title) => [...document.querySelectorAll(".history-column .history-item:not(.live)")].find((row) => row.textContent.includes(title)).querySelector(".history-item-main").click(), historyTitle);

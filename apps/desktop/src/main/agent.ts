@@ -434,7 +434,7 @@ export class AgentProcess {
     if (conversation && outcome === "cancelled") {
       const queue = this.queued.get(conversation);
       this.queued.delete(conversation);
-      if (queue?.length) this.options.onEvent(taskId ?? null, { kind: "queued-dropped", sessionFile: conversation });
+      if (queue?.length) this.options.onEvent(taskId ?? null, { kind: "queued-dropped", sessionFile: conversation, count: queue.length });
     } else if (conversation) {
       void this.drainQueue(conversation);
     }

@@ -409,6 +409,14 @@ async function verifySettingsExperience(window, js, settingsFile) {
   await until("Escape closes the dialog and returns focus", () => js(() => !document.querySelector(".settings-modal") && document.activeElement?.id === "settings-provider"));
   await js(() => document.querySelector("#settings-custom-providers .settings-subsection-heading button")?.click());
   await until("custom provider dialog opens from the section", () => js(() => Boolean(document.querySelector(".settings-modal"))));
+  // The dialog is bounded by the visible settings area, not the full (scrollable) settings content.
+  await until("dialog fits the window and its body scrolls inside", () => js(() => {
+    const modal = document.querySelector(".settings-modal")?.getBoundingClientRect();
+    const body = document.querySelector(".settings-modal-body");
+    return Boolean(modal && body) && modal.bottom <= window.innerHeight && modal.top >= 0 &&
+      document.querySelector(".settings-modal-backdrop").offsetParent?.classList.contains("settings") &&
+      getComputedStyle(body).overflowY === "auto";
+  }));
   await setInput("#custom-provider-name", "验证用本地端点");
   await setInput("#custom-provider-base-url", "http://127.0.0.1:9/v1");
   await js(() => [...document.querySelectorAll(".settings-modal button")].find((button) => button.textContent === "手动添加模型")?.click());
@@ -584,6 +592,24 @@ async function verifyModelSwitcher(window, js, settingsFile) {
       [...menu.querySelectorAll("button")].some((button) => button.textContent === "管理供应商与 Key…");
   }));
   await until("the search field takes focus when the menu opens", () => js(() => document.querySelector("#agent-model-switcher-menu input") === document.activeElement));
+  // No accent highlight: the open trigger and the focused search keep a neutral border; once the keyboard
+  // position moves off it, the current model is marked only by the check mark.
+  await key("ArrowDown");
+  await until("the switcher highlights neither the search field nor the current model with the accent color", () => js(() => {
+    const root = document.querySelector(".model-switcher");
+    const search = root.querySelector(".settings-select-search");
+    const selected = root.querySelector('.settings-select-option[aria-selected="true"]');
+    const probe = document.createElement("span");
+    probe.style.color = "var(--accent-ink)";
+    document.body.append(probe);
+    const accent = getComputedStyle(probe).color;
+    probe.remove();
+    return getComputedStyle(root.querySelector(".settings-select-trigger")).borderColor !== accent &&
+      getComputedStyle(search).outlineStyle === "none" && getComputedStyle(search).borderColor !== accent &&
+      !selected.classList.contains("active") && getComputedStyle(selected).backgroundColor === "rgba(0, 0, 0, 0)" &&
+      getComputedStyle(selected.querySelector("strong")).color !== accent &&
+      getComputedStyle(selected.querySelector(".settings-select-check")).color === getComputedStyle(selected.querySelector("strong")).color;
+  }));
   assert(await js(() => {
     const menu = document.querySelector("#agent-model-switcher-menu").getBoundingClientRect();
     const trigger = document.querySelector("#agent-model-switcher").getBoundingClientRect();
@@ -735,6 +761,7 @@ async function verifyModelSwitcher(window, js, settingsFile) {
   sendReceipt({ kind: "handoff", callId: "", category: "login", reason: "需要登录后继续。", tabIds: ["tab-result"] });
   // A receipt that never reports a result must not read as success once the task ends.
   sendReceipt({ kind: "browser-receipt", requestId: "receipt-unfinished", status: "running", ...evidence });
+  sendReceipt({ kind: "file", path: "/tmp/oab-ai-report.txt" });
   sendReceipt({ kind: "done", id: 100, text: "需要接管", sessionFile: "", completion: "needs-handoff" });
   await until("browser evidence and handoff render as readable text", () => js(() => {
     // The step tree is collapsed once the task is over, so a reader opens it level by level.
@@ -764,6 +791,35 @@ async function verifyModelSwitcher(window, js, settingsFile) {
   assert(receiptState.steps === 3 && receiptState.uncertainGroup === "结果未确认" && receiptState.uncertainStage === "结果未确认" &&
     receiptState.stray === 0 && receiptState.unfinished === 1,
   `browser receipts join the quiet step tree, and an unfinished one says so: ${JSON.stringify(receiptState)}`);
+
+  const revealHandler = ipcMain._invokeHandlers.get("agent:reveal");
+  const revealed = [];
+  ipcMain.removeHandler("agent:reveal");
+  try {
+    ipcMain.handle("agent:reveal", (_event, path) => { revealed.push(path); });
+    await click('.file-card[aria-label="在 Finder 中显示 oab-ai-report.txt"]');
+    await until("the deliverable reveals its own path", async () => revealed.length === 1 && revealed[0] === "/tmp/oab-ai-report.txt");
+    ipcMain.removeHandler("agent:reveal");
+    ipcMain.handle("agent:reveal", async () => { throw new Error("injected reveal failure"); });
+    await click('.file-card[aria-label="在 Finder 中显示 oab-ai-report.txt"]');
+    await until("a failed reveal explains the recovery in place", () => js(() => document.querySelector(".agent-action-error")?.textContent.includes("无法在 Finder 中显示 oab-ai-report.txt")));
+  } finally {
+    ipcMain.removeHandler("agent:reveal");
+    ipcMain.handle("agent:reveal", revealHandler);
+  }
+
+  await js(() => {
+    const log = document.querySelector(".agent-log");
+    log.scrollTop = 0;
+    log.dispatchEvent(new Event("scroll"));
+  });
+  await until("scrolling up offers a return-to-bottom action", () => js(() => Boolean(document.querySelector(".jump-bottom"))));
+  await click(".jump-bottom");
+  await until("return-to-bottom restores the reading anchor and log focus", () => js(() => {
+    const log = document.querySelector(".agent-log");
+    return log.scrollHeight - log.scrollTop - log.clientHeight < 48 && document.activeElement === log;
+  }));
+
   const receiptTheme = nativeTheme.themeSource;
   try {
     for (const theme of ["light", "dark"]) {
@@ -787,6 +843,28 @@ async function verifyModelSwitcher(window, js, settingsFile) {
           return { fits: panel.scrollWidth <= panel.clientWidth + 1, panel: { width: panel.clientWidth, scrollWidth: panel.scrollWidth, left: bounds.left, right: bounds.right }, overflow: overflow.slice(0, 12) };
         });
         assert(layout.fits, `browser receipts fit the ${width}px panel: ${JSON.stringify(layout)}`);
+        const toolbar = await js((width) => {
+          const bar = document.querySelector(".session-bar");
+          const bounds = bar.getBoundingClientRect();
+          const controls = [
+            bar.querySelector(".session-reference"),
+            bar.querySelector(".mode-pills"),
+            bar.querySelector(".project-switcher"),
+            bar.querySelector(".model-switcher"),
+            bar.querySelector(".send, .stop"),
+            bar.querySelector(".bar-pill.static"),
+          ].filter(Boolean);
+          const boxes = controls.map((element) => {
+            const rect = element.getBoundingClientRect();
+            return { name: element.className, width: rect.width, height: rect.height, left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom };
+          });
+          const fits = boxes.every((box) => box.width > 0 && box.height > 0 && box.left >= bounds.left - 1 && box.right <= bounds.right + 1);
+          const project = boxes[2];
+          const model = boxes[3];
+          return { fits, wrapsModel: model.top >= project.bottom, boxes, width };
+        }, width);
+        assert(toolbar.fits, `every composer control stays visible inside the ${width}px session toolbar: ${JSON.stringify(toolbar)}`);
+        assert(width !== 280 || toolbar.wrapsModel, "the 280px session toolbar moves the model to its second row");
         if (process.env.OAB_AI_SCREENSHOT_DIR) {
           await mkdir(process.env.OAB_AI_SCREENSHOT_DIR, { recursive: true });
           await writeWindowCapture(join(process.env.OAB_AI_SCREENSHOT_DIR, `receipts-${theme}-${width}.png`), window);
@@ -956,7 +1034,7 @@ async function verifyNewTabWindow(window, js) {
 async function verifyLiveBingSuggestions(js) {
   await js(() => window.oab.tabs.create());
   const field = ".agent-panel.new-tab.empty .agent-input " + COMPOSER;
-  await until("new tab ready for a live Bing request", () => js((field) => window.__oabComposerText(field) === "" && Boolean(document.querySelector(".agent-panel.new-tab .mode-trigger:enabled")), field));
+  await until("new tab ready for a live Bing request", () => js((field) => window.__oabComposerText(field) === "" && Boolean(document.querySelector('.agent-panel.new-tab .mode-pills button[aria-label="对话"]:not([aria-disabled="true"])')), field));
   const originalFetch = globalThis.fetch;
   const attempts = [];
   globalThis.fetch = async (url, options) => {
@@ -1047,7 +1125,7 @@ async function verifyNewTabComposerActions(window, js) {
           !document.querySelector(".agent-panel.new-tab, .composer-actions");
       }, draft));
       await js(() => window.oab.tabs.create());
-      await until("another new tab is ready", () => js(() => Boolean(document.querySelector(".agent-panel.new-tab.empty .mode-trigger:enabled"))));
+      await until("another new tab is ready", () => js(() => Boolean(document.querySelector('.agent-panel.new-tab.empty .mode-pills button[aria-label="对话"]:not([aria-disabled="true"])'))));
     }
     assert.deepEqual(prompts, [query, "用回车发送"], "Bing click and shortcut do not submit a prompt");
   } finally {

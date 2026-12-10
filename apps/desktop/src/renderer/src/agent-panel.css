@@ -88,9 +88,6 @@
 .agent-panel.new-tab .agent-input .composer { flex: 1; min-height: 82px; max-height: min(260px, 32vh); font-size: 15px; line-height: 24px; }
 .agent-panel.new-tab .agent-input .composer-editor { min-height: 82px; max-height: min(260px, 32vh); font-size: 15px; line-height: 24px; }
 .agent-panel.new-tab .agent-bar { min-height: 40px; }
-.agent-panel.new-tab .mode-trigger { height: 38px; padding: 0 7px; font-size: 13px; }
-.agent-panel.new-tab .send, .agent-panel.new-tab .stop { width: 40px; height: 40px; }
-.agent-panel.new-tab .agent-foot { font-size: 12px; }
 .composer-actions { flex: none; display: grid; gap: 2px; padding-top: 6px; border-top: 1px solid var(--agent-line); }
 .composer-action { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; min-height: 32px; padding: 4px 8px; border-radius: 8px; color: var(--fg); font-size: 13px; line-height: 20px; text-align: left; }
 .composer-action .panel-icon { width: 16px; height: 16px; color: var(--muted); }
@@ -111,7 +108,6 @@
   padding: 8px 0 28px;
 }
 .agent-panel.new-tab:not(.empty) .entry.user { max-width: 72%; }
-.agent-panel.new-tab .mode-menu { width: min(420px, calc(100vw - 48px)); }
 
 /* The session surface's composer: a fully rounded frame, the input on top and one pill toolbar under
    it, at the reference panel's compact size. */
@@ -122,8 +118,9 @@
 .agent-panel.new-tab:not(.empty) .agent-bar { min-height: 56px; margin-top: 8px; }
 .agent-bar.session-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .session-bar .bar-left, .session-bar .bar-right { display: flex; align-items: center; gap: 4px; min-width: 0; }
-.session-bar .bar-left { flex: 1; }
-.session-bar .mode-pills { display: flex; align-items: center; gap: 4px; }
+.session-bar .bar-left { flex: 1 1 auto; }
+.session-bar .bar-right { flex: 0 1 auto; justify-content: flex-end; margin-left: auto; }
+.session-bar .mode-pills { display: flex; align-items: center; gap: 4px; flex: none; }
 .session-bar .bar-pill { display: grid; place-items: center; flex: none; width: 32px; height: 32px; padding: 0; border-radius: 999px; color: var(--muted); font-size: 15px; line-height: 20px; }
 .session-bar .bar-pill:hover, .session-bar .bar-pill:focus-visible { background: var(--agent-hover); color: var(--fg); }
 .session-bar .bar-pill:focus-visible { outline: 2px solid var(--agent-accent); outline-offset: 1px; }
@@ -134,7 +131,7 @@
 .session-bar .bar-pill.static { cursor: default; }
 .session-bar .bar-pill.static:hover { background: none; color: var(--muted); }
 .session-bar .bar-at { font-size: 16px; line-height: 20px; }
-.agent-panel.new-tab:not(.empty) .send, .agent-panel.new-tab:not(.empty) .stop { width: 32px; height: 32px; }
+.session-bar > .send, .session-bar > .stop { width: 32px; height: 32px; }
 
 /* The session surface has no page header: one control in the corner reveals the sidebar, and the
    conversation's own actions live inside that sidebar. */
@@ -181,7 +178,6 @@
 .agent-head .nav:not(:disabled):hover, .history-head .nav:hover { background: var(--agent-hover); color: var(--fg); }
 .agent-head .nav:disabled { color: var(--muted); cursor: default; opacity: .45; }
 .agent-head .nav.on { background: var(--agent-accent-soft); color: var(--agent-accent); }
-.badge-local { flex: none; padding: 2px 8px; border-radius: 10px; background: var(--agent-accent-soft); color: var(--agent-accent); font-size: 11px; line-height: 16px; }
 .agent-search { flex: none; display: flex; align-items: center; gap: 8px; padding: 8px var(--panel-gutter); border-bottom: 1px solid var(--agent-line); animation: panel-pop var(--motion-pop) var(--ease-enter) both; }
 .agent-search input { flex: 1; min-width: 0; min-height: 36px; padding: 6px 10px; border: 1px solid var(--agent-control-line); border-radius: 10px; background: var(--agent-surface); color: var(--fg); font: inherit; font-size: 13px; }
 .agent-search .hint { flex: none; color: var(--muted); font-size: 12px; }
@@ -263,9 +259,6 @@
 .regen-option { display: flex; align-items: center; gap: 6px; min-height: 26px; padding: 0 10px; border: 0; border-radius: 6px; background: none; color: var(--fg); font-size: 12px; line-height: 18px; text-align: left; }
 .regen-option:hover, .regen-option:focus-visible { background: var(--agent-hover); }
 .regen-option.cancel { color: var(--muted); }
-
-/* Sticky-mode indicator (F5): shows the conversation's fixed mode while it runs or is locked. */
-.mode-locked { flex: none; display: inline-flex; align-items: center; min-height: 24px; padding: 0 8px; border-radius: 6px; background: var(--agent-accent-soft); color: var(--agent-accent); font-size: 11px; line-height: 16px; white-space: nowrap; }
 
 /* Selection quote chip (F1): an inline excerpt with its origin, at most one line of it shown. */
 .quote-chip { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; padding: 2px 4px 2px 8px; border-radius: 7px; background: var(--agent-hover); vertical-align: middle; }
@@ -453,30 +446,8 @@
 .send:disabled { background: var(--agent-inset); color: var(--muted); cursor: default; }
 .send:not(:disabled):hover, .stop:not([aria-disabled="true"]):hover { background: color-mix(in srgb, var(--agent-accent) 88%, var(--fg)); }
 .agent-panel .stop[aria-disabled="true"] { cursor: default; opacity: .65; }
-.mode-switch { flex: none; position: relative; color: var(--muted); }
-.mode-trigger { display: inline-flex; align-items: center; gap: 5px; height: 34px; padding: 0 5px; border-radius: 8px; color: inherit; font-size: 12px; }
-.mode-trigger .panel-icon { width: 15px; height: 15px; }
-.mode-trigger .panel-icon:last-child { width: 11px; height: 11px; transition: transform var(--motion-fast) ease-out; }
-.mode-switch.open .mode-trigger .panel-icon:last-child { transform: rotate(180deg); }
-.mode-trigger:not(:disabled):hover, .mode-switch.open .mode-trigger { background: var(--agent-hover); color: var(--fg); }
-.mode-trigger:disabled { cursor: default; opacity: .55; }
-.agent-panel.local .mode-trigger { color: var(--agent-accent); }
-.mode-menu { position: absolute; left: -12px; bottom: calc(100% + 12px); z-index: 6; width: min(420px, calc(100cqw - 32px)); padding: 7px; border: 1px solid var(--agent-line); border-radius: 17px; background: var(--agent-surface); box-shadow: var(--shadow-pop); animation: mode-menu-enter var(--motion-pop) var(--ease-enter) both; }
-.mode-menu.closing { pointer-events: none; animation: mode-menu-exit 120ms var(--ease-exit) both; }
-.mode-option { display: flex; align-items: flex-start; gap: 10px; width: 100%; min-height: 70px; padding: 12px 10px; border-radius: 11px; color: var(--muted); text-align: left; }
-.mode-option:hover { background: var(--agent-hover); }
-.mode-option[aria-checked="true"] { background: var(--agent-accent-soft); color: var(--agent-accent); }
-.mode-option > .panel-icon { margin-top: 2px; }
-.mode-option-copy { display: grid; flex: 1; gap: 2px; min-width: 0; }
-.mode-option-copy strong { color: var(--fg); font-size: 14px; line-height: 20px; font-weight: 500; }
-.mode-option[aria-checked="true"] .mode-option-copy strong { color: var(--agent-accent); }
-.mode-option-copy small { color: var(--muted); font-size: 12px; line-height: 18px; white-space: normal; }
-.mode-check { display: grid; place-items: center; flex: none; width: 18px; height: 20px; }
-.mode-check .panel-icon { width: 14px; height: 14px; }
-.agent-foot { flex: 1; display: flex; align-items: center; justify-content: flex-end; gap: 7px; min-width: 0; margin-left: auto; color: var(--muted); font-size: 11px; line-height: 16px; font-variant-numeric: tabular-nums; }
-.agent-tokens { flex: none; white-space: nowrap; }
 /* Quick project/model switchers: settings searchable selects restyled as quiet panel controls. Menus
-open upward (forceUp) like the mode menu and share the panel's surface tokens. */
+open upward (forceUp) and share the panel's surface tokens. */
 .model-switcher, .project-switcher { width: auto; flex: 0 1 auto; align-self: center; min-width: 0; max-width: 100%; }
 .project-switcher { max-width: 150px; }
 /* The trigger stays content-sized while the bar has room, but must follow the switcher's shrunken
@@ -491,6 +462,13 @@ open upward (forceUp) like the mode menu and share the panel's surface tokens. *
 .project-switcher .settings-select-menu { right: auto; left: 0; width: min(340px, calc(100cqw - 96px)); max-width: min(340px, calc(100cqw - 96px)); }
 .agent-panel.new-tab .project-switcher .settings-select-menu { width: min(340px, calc(100cqw - 28px)); max-width: min(340px, calc(100cqw - 28px)); }
 .model-switcher .settings-select-search, .project-switcher .settings-select-search { border-color: var(--agent-control-line); background: var(--agent-inset); }
+/* The switcher uses no accent highlight: the caret's turn marks the open state, a neutral border marks
+where typing goes, and the check mark alone marks the current model. */
+.model-switcher.open .settings-select-caret { color: var(--muted); }
+.model-switcher .settings-select-search:focus-within { outline: none; border-color: var(--muted); }
+.model-switcher .settings-select-option[aria-selected="true"]:not(:hover):not(.active) { background: transparent; }
+.model-switcher .settings-select-option[aria-selected="true"] .settings-select-option-copy strong { color: var(--fg); }
+.model-switcher .settings-select-check { color: var(--fg); }
 .project-switcher .settings-select-option-copy small { overflow-wrap: anywhere; }
 .agent-panel.new-tab .model-switcher .settings-select-trigger, .agent-panel.new-tab .project-switcher .settings-select-trigger { font-size: 12px; }
 .jump-bottom { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); display: grid; place-items: center; width: 36px; height: 36px; padding: 0; border: 1px solid var(--agent-line); border-radius: 50%; background: var(--agent-surface); color: var(--fg); box-shadow: var(--shadow-pop); z-index: 2; }
@@ -596,23 +574,23 @@ open upward (forceUp) like the mode menu and share the panel's surface tokens. *
 @keyframes history-exit-left { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateX(-8px); } }
 @keyframes panel-pop { from { opacity: 0; } to { opacity: 1; } }
 @keyframes mode-menu-enter { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
-@keyframes mode-menu-exit { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateY(4px); } }
 @container panel (max-width: 340px) {
-  /* Keep every control usable in both 280px conversation surfaces: project stays beside mode/send,
-     model and token metadata take a second row, and the duplicate sticky-mode badge yields space. */
-  .agent-panel .agent-bar { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 4px 6px; }
-  .agent-panel .project-switcher { grid-column: 2; grid-row: 1; width: 100%; max-width: 100%; }
-  .agent-panel .project-switcher .settings-select-trigger { max-width: 100%; }
-  .agent-panel .agent-foot { grid-column: 1 / -1; grid-row: 2; justify-content: flex-start; margin-left: 0; }
-  .agent-panel .send, .agent-panel .stop { grid-column: 3; grid-row: 1; }
-  .agent-panel .mode-locked { display: none; }
+  /* The nested groups become direct grid tracks at 280px: reference, modes and project stay beside
+     Send; the model and its real token meter move to a second row instead of disappearing. */
+  .agent-panel .agent-bar.session-bar { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; gap: 4px; }
+  .agent-panel .session-bar .bar-left { display: contents; }
+  .agent-panel .session-bar .session-reference { grid-column: 1; grid-row: 1; }
+  .agent-panel .session-bar .mode-pills { grid-column: 2; grid-row: 1; }
+  .agent-panel .session-bar .project-switcher { grid-column: 3; grid-row: 1; width: 100%; max-width: 100%; }
+  .agent-panel .session-bar .project-switcher .settings-select-trigger { max-width: 100%; }
+  .agent-panel .session-bar .bar-right { grid-column: 1 / 4; grid-row: 2; justify-content: flex-start; margin-left: 0; }
+  .agent-panel .session-bar > .send, .agent-panel .session-bar > .stop { grid-column: 4; grid-row: 1; }
 }
 @container panel (min-width: 440px) {
   .agent-panel, .history { --panel-gutter: 16px; }
   .entry.user { max-width: 84%; }
 }
 @container panel (max-width: 439px) {
-  .agent-tokens { display: none; }
   .agent-page-url { display: none; }
   .md-code-pre { max-height: 240px; }
 }

@@ -220,11 +220,10 @@ const TASKS = {
   },
 };
 
-const mode = ui.getByRole("button", { name: "权限模式", exact: true });
-if ((await mode.getAttribute("data-mode")) !== "local") {
-  await mode.click();
-  await ui.getByRole("menuitemradio", { name: /本机/ }).click();
-  await ui.locator(".badge-local").waitFor();
+const localMode = ui.getByRole("button", { name: "本机", exact: true });
+if ((await localMode.getAttribute("aria-pressed")) !== "true") {
+  await localMode.click();
+  await ui.waitForFunction(() => document.querySelector('.mode-pills button[aria-label="本机"]')?.getAttribute("aria-pressed") === "true");
 }
 
 const names = Object.keys(TASKS).filter((n) => !only || only.includes(n));

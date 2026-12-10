@@ -7,6 +7,8 @@ export interface Entry {
   key: number;
   kind: "user" | "agent" | "tool" | "handoff" | "mode" | "file" | "result" | "blocked" | "browser";
   text: string;
+  /** User rows: submitted behind a running task and not yet started; never persisted to history. */
+  queued?: boolean;
   /** User rows: data URLs of the images pasted with the prompt, in attachment order. */
   images?: string[];
   /** User rows: the prompt's text form with each image as `@name` where it sat; absent when unknown. */

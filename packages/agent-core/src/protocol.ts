@@ -279,8 +279,8 @@ export type AgentEvent =
    * and this event carries the task id its events will arrive under, keyed by the session file. */
   | { kind: "queued"; sessionFile: string }
   /** Shell-synthetic: the running task was cancelled, so its queued follow-up prompts are dropped
-   * with it — the panels take their queued bubbles back out of those conversations. */
-  | { kind: "queued-dropped"; sessionFile: string };
+   * with it — the panels take their `count` queued bubbles back out of those conversations. */
+  | { kind: "queued-dropped"; sessionFile: string; count: number };
 
 export type AgentToHost =
   | { type: "ready" }

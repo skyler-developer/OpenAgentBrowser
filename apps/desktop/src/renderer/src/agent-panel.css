@@ -415,7 +415,8 @@
 .composer .composer-editor { display: block; flex: 1; width: 100%; min-height: 50px; max-height: min(140px, 27vh); padding: 2px; border: 0; background: transparent; color: var(--fg); font: inherit; font-size: 14px; line-height: 22px; outline: none; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 .composer .composer-editor > p { margin: 0; }
 .composer-placeholder { position: absolute; top: 2px; left: 2px; right: 2px; color: var(--muted); opacity: 1; pointer-events: none; user-select: none; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-/* Pasted images are inline chips: they sit in the text, move with the caret and wrap with the line. */
+/* Quote and reference chips are inline atomic nodes: they sit in the text, move with the caret and
+ * wrap with the line. (Pasted images are attachment cards above the text, not editor nodes.) */
 .composer-chip-node { display: inline-block; vertical-align: middle; }
 .composer-chip { position: relative; display: inline-flex; align-items: center; gap: 3px; margin: 0 2px; padding: 1px 8px 1px 6px; border: 1px solid var(--agent-line); border-radius: 999px; background: var(--agent-inset); color: var(--fg); font-size: 12px; line-height: 18px; white-space: nowrap; vertical-align: middle; user-select: none; -webkit-user-select: none; }
 .composer-chip:hover { border-color: var(--agent-control-line); }
@@ -435,6 +436,13 @@
 /* A sent image's preview is the picture at its own size: no frame, it floats over the transcript. */
 .composer-chip-preview-natural { padding: 0; border: 0; background: none; box-shadow: none; }
 .composer-chip-preview-natural img { width: 100%; height: 100%; border-radius: 6px; object-fit: contain; }
+/* Pasted images are attachment cards above the text (Tabbit's draft form): one full-width row per
+ * image — thumbnail, file name, Remove — instead of an inline chip inside the words. */
+.composer-attachments { display: flex; flex-direction: column; gap: 6px; padding: 0 2px 4px; }
+.composer-attachment { display: flex; width: 100%; margin: 0; padding: 5px 8px 5px 5px; border-radius: 10px; text-align: left; }
+.composer-attachment .composer-chip-thumb { width: 26px; height: 26px; border-radius: 6px; }
+.composer-attachment .composer-chip-label { flex: 1; max-width: none; }
+.composer-attachment .composer-chip-remove { position: static; margin-left: auto; }
 .agent-search input::placeholder { color: var(--muted); opacity: 1; }
 /* A user bubble holds its image chips and its words in one wrapping row: a chip sits where the image
  * was pasted, and the words take the remaining width (or wrap under the chips when narrow). */

@@ -57,7 +57,7 @@ export const OUTCOME_LABEL: Record<TaskOutcome, string> = {
   "done-warnings": "完成但有警告",
   "needs-handoff": "需要接管",
   "needs-review": "结果待核对",
-  cancelled: "已停止",
+  cancelled: "已暂停生成",
   failed: "失败",
 };
 

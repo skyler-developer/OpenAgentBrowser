@@ -1,11 +1,13 @@
-// The composer: a plain-text editor (Lexical) that also holds pasted images, selection quotes and tab
-// references as inline chips, the way Tabbit's input does. A chip is an atomic inline node: the caret
-// steps over it, Backspace removes it whole, and it copies as its text form.
+// The composer: a plain-text editor (Lexical) that holds selection quotes and tab references as
+// inline chips, the way Tabbit's input does, and pasted images as attachment cards above the text
+// (also Tabbit's form: thumbnail + file name, one card per image, remove from the card). A chip is
+// an atomic inline node: the caret steps over it, Backspace removes it whole, and it copies as its
+// text form.
 //
-// The typed text and the images are read from the editor state and reported through `onChange`, so
-// the panel never keeps a second copy of the draft. The structured form (`segmentsHtml`) is built
-// from the same state when the prompt is sent.
-import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type ReactElement, type ReactNode, type Ref } from "react";
+// The typed text and the images are read from the editor state / the image list and reported
+// through `onChange`, so the panel never keeps a second copy of the draft. The structured form
+// (`segmentsHtml`) is built from the same state when the prompt is sent.
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState, type ReactElement, type ReactNode, type Ref } from "react";
 import {
   $getRoot, $getSelection, $isElementNode, $isLineBreakNode, $isRangeSelection, $isTextNode,
   BLUR_COMMAND, COMMAND_PRIORITY_HIGH, DecoratorNode, FOCUS_COMMAND, KEY_DOWN_COMMAND, KEY_ENTER_COMMAND,
@@ -59,20 +61,22 @@ export interface ComposerReference {
   url: string;
 }
 
-/** The draft: typed text (chips excluded) and the images in document order. */
+/** The draft: typed text (chips excluded) and the pasted images, in paste order. */
 export interface ComposerValue {
   text: string;
   images: ComposerImage[];
 }
 
-/** One piece of the editor content in order, for snapshot and restore. */
+/** One piece of the editor content in order, for snapshot and restore. Images are not editor
+ * content any more (they render as cards above the text), but a snapshot still carries them so a
+ * restored draft puts its cards back. */
 export type ComposerSegment = { type: "text"; text: string } | { type: "linebreak" } | { type: "image"; image: ComposerImage } | { type: "quote"; quote: ComposerQuote } | { type: "reference"; reference: ComposerReference };
 
 /** What the panel may ask of the editor. */
 export interface ComposerHandle {
   focus(options?: FocusOptions): void;
   clear(): void;
-  /** Replaces the typed text and keeps the pasted images, moved after the new text. */
+  /** Replaces the typed text and leaves the attachment cards as they are. */
   setText(text: string): void;
   getValue(): ComposerValue;
   /** The content in order; `restore` puts exactly that back. */
@@ -111,8 +115,6 @@ export interface ComposerProps {
   onReadFailure(): void;
   /** A pasted image exceeds the per-image size limit and was not added. */
   onTooLarge(limitMb: number): void;
-  /** Images were pasted while the editor had no caret (it lost focus while reading them); none was added. */
-  onDropped(count: number): void;
 }
 
 const readDataUrl = (file: Blob): Promise<string> =>
@@ -126,66 +128,6 @@ const readDataUrl = (file: Blob): Promise<string> =>
 const isComposing = (event: KeyboardEvent | null) => event !== null && (event.isComposing || event.keyCode === 229);
 
 // ---------------------------------------------------------------- node and chip
-
-interface SerializedImageChipNode extends Spread<{ image: ComposerImage }, SerializedLexicalNode> {
-  type: "composer-image-chip";
-  version: 1;
-}
-
-/** An inline atomic chip for one pasted image; its text form is `@name`, which is what a copy yields. */
-class ImageChipNode extends DecoratorNode<ReactElement> {
-  __image: ComposerImage;
-
-  constructor(image: ComposerImage, key?: NodeKey) {
-    super(key);
-    this.__image = image;
-  }
-
-  static override getType(): string {
-    return "composer-image-chip";
-  }
-
-  static override clone(node: ImageChipNode): ImageChipNode {
-    return new ImageChipNode(node.__image, node.__key);
-  }
-
-  override createDOM(): HTMLElement {
-    const dom = document.createElement("span");
-    dom.className = "composer-chip-node";
-    return dom;
-  }
-
-  override updateDOM(): boolean {
-    return false;
-  }
-
-  override getTextContent(): string {
-    return `@${this.__image.name}`;
-  }
-
-  /** The HTML form of the chip for Lexical's HTML serialisation; pasting it back gives plain text. */
-  override exportDOM(): { element: HTMLElement } {
-    const element = document.createElement("span");
-    element.textContent = this.getTextContent();
-    return { element };
-  }
-
-  override decorate(): ReactElement {
-    return <DraftChip node={this} />;
-  }
-
-  override exportJSON(): SerializedImageChipNode {
-    return { type: "composer-image-chip", version: 1, image: this.__image };
-  }
-
-  static override importJSON(json: SerializedLexicalNode): ImageChipNode {
-    return new ImageChipNode((json as SerializedImageChipNode).image);
-  }
-}
-
-function $createImageChipNode(image: ComposerImage): ImageChipNode {
-  return new ImageChipNode(image);
-}
 
 interface SerializedQuoteChipNode extends Spread<{ quote: ComposerQuote }, SerializedLexicalNode> {
   type: "composer-quote-chip";
@@ -357,23 +299,9 @@ function ReferenceChip({ node }: { node: ReferenceChipNode }) {
   );
 }
 
-/** Decorates an image chip in the draft: paperclip, file name, Remove control and a hover preview. */
-function DraftChip({ node }: { node: ImageChipNode }) {
-  const [editor] = useLexicalComposerContext();
-  const image = node.__image;
-  const remove = () => {
-    editor.update(() => {
-      node.selectPrevious();
-      node.remove();
-    });
-    editor.focus();
-  };
-  return <ImageChip name={image.name} src={image.dataUrl} preview="square" thumbnail={false} onRemove={remove} />;
-}
-
-/** The text form of the draft: typed text, new lines, each pasted image as `@name` where it sits, and
- * each selection quote as its excerpt in quotes. The shell keeps it with the task so a replay can
- * put the chips back among the words. */
+/** The text form of the draft: typed text, new lines, each selection quote as its excerpt in quotes
+ * and each pasted image as its trailing `@name`. The shell keeps it with the task so a replay can
+ * put the cards and chips back among the words. */
 export function segmentsMarkup(segments: ComposerSegment[]): string {
   return segments.map((segment) => (segment.type === "text" ? segment.text : segment.type === "linebreak" ? "\n" : segment.type === "image" ? `@${segment.image.name}` : segment.type === "reference" ? `@${segment.reference.title || segment.reference.url}` : `“${segment.quote.text}”（选自 ${segment.quote.origin}）`)).join("");
 }
@@ -400,12 +328,10 @@ export function segmentsHtml(segments: ComposerSegment[]): string {
 
 // ---------------------------------------------------------------- reading and writing content
 
-function readValue(editorState: EditorState): ComposerValue {
-  const segments = readSegments(editorState);
-  return {
-    text: segments.flatMap((segment) => (segment.type === "text" ? [segment.text] : segment.type === "linebreak" ? ["\n"] : segment.type === "quote" ? [segment.quote.text] : segment.type === "reference" ? [`@${segment.reference.title || segment.reference.url}`] : [])).join(""),
-    images: segments.flatMap((segment) => (segment.type === "image" ? [segment.image] : [])),
-  };
+/** The typed text of the editor: text nodes, line breaks, quotes as their excerpts and references
+ * as `@title`. Pasted images are not editor content (they are cards above the text). */
+function readText(editorState: EditorState): string {
+  return readSegments(editorState).flatMap((segment) => (segment.type === "text" ? [segment.text] : segment.type === "linebreak" ? ["\n"] : segment.type === "quote" ? [segment.quote.text] : segment.type === "reference" ? [`@${segment.reference.title || segment.reference.url}`] : [])).join("");
 }
 
 /** The editor content in order. Plain text keeps one paragraph; Shift+Enter is a line break inside it. */
@@ -418,7 +344,6 @@ function readSegments(editorState: EditorState): ComposerSegment[] {
       for (const child of paragraph.getChildren()) {
         if ($isTextNode(child)) segments.push({ type: "text", text: child.getTextContent() });
         else if ($isLineBreakNode(child)) segments.push({ type: "linebreak" });
-        else if (child instanceof ImageChipNode) segments.push({ type: "image", image: child.__image });
         else if (child instanceof QuoteChipNode) segments.push({ type: "quote", quote: child.__quote });
         else if (child instanceof ReferenceChipNode) segments.push({ type: "reference", reference: child.__reference });
       }
@@ -431,7 +356,10 @@ function readSegments(editorState: EditorState): ComposerSegment[] {
   });
 }
 
-function $writeSegments(segments: ComposerSegment[]) {
+/** The pieces the editor holds itself: everything but the pasted images, which are cards above it. */
+type ComposerWriteSegment = Exclude<ComposerSegment, { type: "image" }>;
+
+function $writeSegments(segments: ComposerWriteSegment[]) {
   const paragraph = new ParagraphNode();
   // A new line in text is a line break node, as Shift+Enter makes one; it never sits inside a text node.
   const appendText = (text: string) => {
@@ -444,7 +372,6 @@ function $writeSegments(segments: ComposerSegment[]) {
   for (const segment of segments) {
     if (segment.type === "text") appendText(segment.text);
     else if (segment.type === "linebreak") paragraph.append(new LineBreakNode());
-    else if (segment.type === "image") paragraph.append($createImageChipNode(segment.image));
     else if (segment.type === "reference") paragraph.append($createReferenceChipNode(segment.reference));
     else paragraph.append($createQuoteChipNode(segment.quote));
   }
@@ -538,17 +465,46 @@ function rootAppendReference(reference: ComposerReference): void {
 
 // ---------------------------------------------------------------- plugins
 
-/** All editor behaviour that is not Lexical's own: Enter submits, images paste as chips, Tab leaves
- * the editor, and the draft is reported to the panel. */
+/** All editor behaviour that is not Lexical's own: Enter submits, images paste as cards above the
+ * text, Tab leaves the editor, and the draft is reported to the panel. */
 function Editor({ props, handleRef }: { props: ComposerProps; handleRef: Ref<ComposerHandle> }) {
   const [editor] = useLexicalComposerContext();
   const [empty, setEmpty] = useState(true);
+  // The pasted images live outside the editor as attachment cards; the ref keeps the latest list
+  // readable from the editor callbacks without re-registering them.
+  const imagesRef = useRef<ComposerImage[]>([]);
+  const [images, setImagesState] = useState<ComposerImage[]>([]);
   const lastReported = useRef<ComposerValue>({ text: "", images: [] });
   // Commands are registered once; the callbacks are read through a ref so they stay current.
   const propsRef = useRef(props);
   useEffect(() => {
     propsRef.current = props;
   });
+
+  /** Reports the draft (typed text + current cards) to the panel; called from the editor's update
+   * listener and whenever the image list changes, so neither path can stale the other. */
+  const report = useCallback(() => {
+    const text = readText(editor.getEditorState());
+    setEmpty(text === "" && imagesRef.current.length === 0);
+    const last = lastReported.current;
+    if (last.text === text && sameImages(last.images, imagesRef.current)) return;
+    const value: ComposerValue = { text, images: imagesRef.current };
+    lastReported.current = value;
+    propsRef.current.onChange(value);
+  }, [editor]);
+  /** Replaces the card list (within the limit is the caller's job) and re-reports the draft. */
+  const setImages = useCallback((next: ComposerImage[]) => {
+    imagesRef.current = next;
+    setImagesState(next);
+    report();
+  }, [report]);
+
+  /** Appends pasted images to the card list, within the overall limit. Returns how many were added. */
+  const addImages = useCallback((incoming: ComposerImage[]) => {
+    const accepted = incoming.slice(0, Math.max(0, MAX_PASTE_IMAGES - imagesRef.current.length));
+    if (accepted.length) setImages([...imagesRef.current, ...accepted]);
+    return accepted.length;
+  }, [setImages]);
 
   useImperativeHandle(handleRef, () => ({
     focus: (options) => {
@@ -561,20 +517,21 @@ function Editor({ props, handleRef }: { props: ComposerProps; handleRef: Ref<Com
     clear: () => {
       editor.update(() => $writeSegments([]));
       editor.dispatchCommand(CLEAR_HISTORY_COMMAND, undefined);
+      setImages([]);
     },
-    setText: (text) => editor.update(() => {
-      const images = readSegments(editor.getEditorState()).filter((segment): segment is Extract<ComposerSegment, { type: "image" }> => segment.type === "image");
-      $writeSegments([{ type: "text", text }, ...images]);
-    }),
-    getValue: () => readValue(editor.getEditorState()),
-    snapshot: () => readSegments(editor.getEditorState()),
+    // The cards are not editor content, so replacing the text leaves them as they are.
+    setText: (text) => editor.update(() => $writeSegments([{ type: "text", text }])),
+    getValue: () => ({ text: readText(editor.getEditorState()), images: imagesRef.current }),
+    // Images ride at the end of a snapshot: the editor holds no position for them any more.
+    snapshot: () => [...readSegments(editor.getEditorState()), ...imagesRef.current.map((image) => ({ type: "image" as const, image }))],
     // A restored draft is the shell's doing, like a clear: it leaves no undo entry.
     restore: (segments) => {
-      editor.update(() => $writeSegments(segments));
+      editor.update(() => $writeSegments(segments.filter((segment): segment is ComposerWriteSegment => segment.type !== "image")));
       editor.dispatchCommand(CLEAR_HISTORY_COMMAND, undefined);
+      setImages(segments.flatMap((segment) => (segment.type === "image" ? [segment.image] : [])));
     },
-    insertImages: (images) => {
-      insert(editor, images);
+    insertImages: (incoming) => {
+      addImages(incoming);
     },
     insertReference: (reference) => {
       editor.update(() => {
@@ -605,16 +562,11 @@ function Editor({ props, handleRef }: { props: ComposerProps; handleRef: Ref<Com
       });
       return changed;
     },
-  }), [editor]);
+  }), [editor, setImages, addImages]);
 
   useEffect(() => mergeRegister(
-    editor.registerUpdateListener(({ editorState }) => {
-      const value = readValue(editorState);
-      setEmpty(value.text === "" && value.images.length === 0);
-      const last = lastReported.current;
-      if (last.text === value.text && sameImages(last.images, value.images)) return;
-      lastReported.current = value;
-      propsRef.current.onChange(value);
+    editor.registerUpdateListener(() => {
+      report();
     }),
     editor.registerCommand(KEY_ENTER_COMMAND, (event) => {
       if (event === null || event.shiftKey || isComposing(event)) return false;
@@ -639,7 +591,8 @@ function Editor({ props, handleRef }: { props: ComposerProps; handleRef: Ref<Com
       // A paste without images stays with the editor, which inserts the text.
       if (!files.length) return false;
       event.preventDefault();
-      void insertImages(editor, files, propsRef.current);
+      // Cards need no caret, so every focused paste lands as long as the list has room.
+      void insertImages(files, propsRef.current, addImages);
       return true;
     }, COMMAND_PRIORITY_HIGH),
     editor.registerCommand(FOCUS_COMMAND, () => {
@@ -669,10 +622,30 @@ function Editor({ props, handleRef }: { props: ComposerProps; handleRef: Ref<Com
         root.removeEventListener("compositionend", end);
       };
     }),
-  ), [editor]);
+  ), [editor, report, addImages]);
 
   return (
     <>
+      {images.length ? (
+        <div className="composer-attachments">
+          {images.map((image) => (
+            <ImageChip
+              key={image.id}
+              name={image.name}
+              src={image.dataUrl}
+              preview="square"
+              thumbnail
+              className="composer-attachment"
+              onRemove={() => {
+                setImages(imagesRef.current.filter((item) => item.id !== image.id));
+                // The Remove button unmounts with its card; hand focus back to the editor, like the
+                // in-text chips do when they are removed.
+                editor.focus();
+              }}
+            />
+          ))}
+        </div>
+      ) : null}
       <PlainTextPlugin
         contentEditable={<ContentEditable className="composer-editor" aria-label="输入任务" aria-keyshortcuts={props.ariaKeyshortcuts} aria-multiline="true" spellCheck={false} />}
         ErrorBoundary={ComposerErrorBoundary}
@@ -683,8 +656,8 @@ function Editor({ props, handleRef }: { props: ComposerProps; handleRef: Ref<Com
   );
 }
 
-/** Reads the pasted bitmaps and inserts each as a chip at the caret, within the image limit. */
-async function insertImages(editor: LexicalEditor, files: File[], props: ComposerProps) {
+/** Reads the pasted bitmaps and hands each to the card list, within the image limit. */
+async function insertImages(files: File[], props: ComposerProps, add: (images: ComposerImage[]) => number) {
   const sized = files.filter((file) => {
     const fits = file.size <= MAX_IMAGE_BYTES;
     if (!fits) props.onTooLarge(MAX_IMAGE_BYTES / 1024 / 1024);
@@ -697,28 +670,11 @@ async function insertImages(editor: LexicalEditor, files: File[], props: Compose
       mimeType: file.type,
       dataUrl: await readDataUrl(file),
     })));
-    const inserted = insert(editor, images);
-    // `null` means the editor had no caret to insert at: the paste is dropped, not cut by the limit.
-    if (inserted === null) props.onDropped(images.length);
-    else if (images.length > inserted) props.onOverflow(images.length - inserted);
+    const added = add(images);
+    if (images.length > added) props.onOverflow(images.length - added);
   } catch {
     props.onReadFailure();
   }
-}
-
-/** Inserts chips at the caret without exceeding the limit. Returns how many were inserted, or
- * `null` when the editor has no text selection to insert at. */
-function insert(editor: LexicalEditor, images: ComposerImage[]): number | null {
-  let inserted: number | null = null;
-  editor.update(() => {
-    const selection = $getSelection();
-    if (!$isRangeSelection(selection)) return;
-    const present = readSegments(editor.getEditorState()).filter((segment) => segment.type === "image").length;
-    const accepted = images.slice(0, Math.max(0, MAX_PASTE_IMAGES - present));
-    if (accepted.length) selection.insertNodes(accepted.map($createImageChipNode));
-    inserted = accepted.length;
-  });
-  return inserted;
 }
 
 // ---------------------------------------------------------------- component
@@ -731,7 +687,7 @@ function ComposerErrorBoundary({ children }: { onError: (error: Error) => void; 
 export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(props, ref) {
   return (
     <div className="composer">
-      <LexicalComposer initialConfig={{ namespace: "oab-composer", nodes: [ImageChipNode, QuoteChipNode, ReferenceChipNode], editable: true, onError: (error) => { throw error; } }}>
+      <LexicalComposer initialConfig={{ namespace: "oab-composer", nodes: [QuoteChipNode, ReferenceChipNode], editable: true, onError: (error) => { throw error; } }}>
         <Editor props={props} handleRef={ref} />
       </LexicalComposer>
     </div>

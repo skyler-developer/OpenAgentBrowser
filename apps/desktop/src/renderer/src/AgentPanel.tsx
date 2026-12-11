@@ -829,7 +829,7 @@ export const AgentPanel = forwardRef<
     const sessionFile = active.sessionFile!;
     const turn = turnUserEntry(reply);
     if (!turn || (!turn.text && !turn.images?.length) || turn.text === IMAGE_ONLY_TEXT && !turn.images?.length) {
-      setActionError("无法重新生成：这一轮没有可重发的内容。");
+      setActionError("无法重新回答：这一轮没有可重发的内容。");
       return;
     }
     const text = turn.text || IMAGE_ONLY_TEXT;
@@ -852,12 +852,12 @@ export const AgentPanel = forwardRef<
         forkLock.current = false;
         if (!mounted.current) return;
         if (!forked) {
-          setActionError("重新生成失败：找不到该会话的记录，请刷新历史列表后重试。");
+          setActionError("重新回答失败：找不到该会话的记录，请刷新历史列表后重试。");
           return;
         }
         // Load the fork, then send the turn's message in it with the model override (if any).
         const conversationId = conversations.loadFromHistory(forked);
-        switchDraft(conversationId, "正在重新生成…");
+        switchDraft(conversationId, "正在重新回答…");
         const snapshot = conversations.get(conversationId)!;
         void window.oab.agent.prompt(text, {
           conversation: forked.sessionFile || undefined,
@@ -872,12 +872,12 @@ export const AgentPanel = forwardRef<
           .then((taskId) => { if (taskId !== "queued") conversations.attach(conversationId, taskId); })
           .catch(() => {
             if (!mounted.current) return;
-            setActionError("重新生成发送失败，请重试。分叉的会话已保留。");
+            setActionError("重新回答发送失败，请重试。分叉的会话已保留。");
           });
       },
       () => {
         forkLock.current = false;
-        if (mounted.current) setActionError("重新生成失败，分叉会话未创建，请重试。");
+        if (mounted.current) setActionError("重新回答失败，分叉会话未创建，请重试。");
       },
     );
   };
@@ -954,8 +954,8 @@ export const AgentPanel = forwardRef<
                   aria-haspopup={forkable ? "menu" : undefined}
                   aria-expanded={forkable ? regenMenuKey === entry.key : undefined}
                   aria-disabled={!forkable}
-                  title={forkable ? `由 ${model} AI 生成 · 重新生成或换模型` : `由 ${model} AI 生成 · 会话保存后才能重新生成`}
-                  aria-label={forkable ? `重新生成或更换模型（当前模型：${model}）` : `当前模型：${model}（会话保存后才能重新生成）`}
+                  title={forkable ? `由 ${model} AI 生成 · 重新回答或换模型` : `由 ${model} AI 生成 · 会话保存后才能重新回答`}
+                  aria-label={forkable ? `重新回答（当前模型：${model}）` : `当前模型：${model}（会话保存后才能重新回答）`}
                   onClick={() => { if (forkable) setRegenMenuKey(regenMenuKey === entry.key ? null : entry.key); }}
                 >
                   <PanelIcon name="refresh" />
@@ -970,10 +970,10 @@ export const AgentPanel = forwardRef<
               </div>
             ) : null}
             {entry.kind === "agent" && !entry.error && regenMenuKey === entry.key ? (
-              <div className="regen-menu" role="menu" aria-label="选择重新生成的模型">
+              <div className="regen-menu" role="menu" aria-label="重新回答或选择模型">
                 <span className="regen-model">当前模型：{model}</span>
                 <button type="button" role="menuitem" className="regen-option" onClick={() => { setRegenMenuKey(null); void regenerateFromReply(entry); }}>
-                  用当前模型重新生成
+                  用当前模型重新回答
                 </button>
                 {regenOptions.map((option) => (
                   <button
@@ -1316,7 +1316,6 @@ export const AgentPanel = forwardRef<
             onOverflow={(count) => setActionError(`一次最多发送 9 张图片，其余 ${count} 张未添加。`)}
             onReadFailure={() => setActionError("读取粘贴的图片失败，请重新粘贴。")}
             onTooLarge={(limitMb) => setActionError(`图片超过 ${limitMb} MB，未添加。`)}
-            onDropped={() => setActionError("图片未能加入输入框，请点击输入框后重新粘贴。")}
             onFocus={() => setComposerActionsDismissed(false)}
             onBlur={() => setComposerComposing(false)}
             onCompositionStart={() => {

@@ -214,10 +214,21 @@ export class TabManager {
   /** Lends an ordinary tab without reloading or replacing its WebContents. */
   borrowTaskTab(id: string, revoke: () => void): () => void {
     const tab = this.lendableTab(id);
+    const previousRole = tab.taskRole;
     const release = this.lend(tab, revoke);
     tab.taskRole = "user-original";
     this.applyVisibility();
-    return release;
+    return () => {
+      release();
+      // The borrow mark is scoped to the task: once it lets go, the tab stops being "user-original".
+      // A role a receipt assigned while borrowed (a login handoff on this very page) stays visible.
+      if (tab.taskRole === "user-original") {
+        tab.taskRole = previousRole;
+        // Same invariant as setTaskRole: only a result page keeps its retention record.
+        if (tab.taskRole !== "result") tab.retainedResult = undefined;
+      }
+      this.notify();
+    };
   }
 
   /** Takes back a result page an earlier turn of the same conversation kept. Its role and place in the

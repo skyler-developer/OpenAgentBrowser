@@ -5,7 +5,7 @@
 
 import { MessageChannelMain, utilityProcess, type MessagePortMain, type UtilityProcess, type WebContents } from "electron";
 import { createRequire } from "node:module";
-import type { AgentEvent, AgentFork, AgentMode, AgentSettings, AgentToHost, DiscoverModelsRequest, DiscoverModelsResult, ModelCatalogProvider, ModelProviderSettings, TaskCompletion } from "@oab/agent-core";
+import { DISCOVER_TIMEOUT_MS, settleOrphanedJournal, type AgentEvent, type AgentFork, type AgentMode, type AgentSettings, type AgentToHost, type DiscoverModelsRequest, type DiscoverModelsResult, type ModelCatalogProvider, type ModelProviderSettings, type TaskCompletion } from "@oab/agent-core";
 import type { AgentState, ProjectRef, PromptImage, PromptReference, TaskOutcome } from "../shared/ipc";
 import type { TabManager } from "./tabs";
 import type { TaskStore } from "./task-store";
@@ -292,16 +292,23 @@ export class AgentProcess {
     return providers;
   }
 
-  /** Fetches a custom endpoint's model list through the agent process. */
+  /** Fetches a custom endpoint's model list through the agent process. Like the catalog request,
+   * a worker that never answers is settled after DISCOVER_TIMEOUT_MS instead of left pending. */
   async discoverModels(request: DiscoverModelsRequest): Promise<DiscoverModelsResult> {
     await this.start();
     const port = this.port;
     if (!port) throw new Error("agent process unavailable");
     const requestId = this.nextRequestId++;
     return new Promise<DiscoverModelsResult>((resolve) => {
+      const timer = setTimeout(() => {
+        this.pendingRequests.delete(requestId);
+        resolve({ status: "network", message: `模型发现请求超时（${DISCOVER_TIMEOUT_MS / 1000} 秒）` });
+      }, DISCOVER_TIMEOUT_MS);
+      timer.unref();
       this.pendingRequests.set(requestId, {
         kind: "discover",
         settle: (message) => {
+          clearTimeout(timer);
           if (message.type === "modelCatalog.discoverResult") resolve(message.result);
           else resolve({ status: "network", message: "agent process 已退出" });
         },
@@ -460,9 +467,10 @@ export class AgentProcess {
     try {
       const taskId = await this.prompt(next.text, { conversation, ...next.options });
       if (taskId !== "queued") this.options.onEvent(taskId, { kind: "queued", sessionFile: conversation });
-    } catch {
+    } catch (error) {
       // The queued prompt could not be sent (the agent process died): the queue behind it keeps
       // waiting for a retry, and the renderer still shows the user bubble it recorded.
+      console.warn("[agent] queued follow-up was not sent:", error instanceof Error ? error.message : error);
     }
   }
 
@@ -479,6 +487,9 @@ export class AgentProcess {
     }
     this.pendingRequests.clear();
     for (const taskId of this.tasksByPrompt.values()) {
+      // The process died mid-task, so its REPL could not close out its own receipt journal; the
+      // shell settles entries that never reached a terminal result, or they stay "running" forever.
+      settleOrphanedJournal(this.options.tasks.receiptDirectory(taskId));
       this.options.onEvent(taskId, { kind: "error", id: null, message: "agent process stopped" });
       this.options.tasks.finish(taskId, "failed");
     }

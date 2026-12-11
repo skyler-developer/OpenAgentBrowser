@@ -202,8 +202,9 @@ export class TaskBrowser {
         if (params.autoAttach !== true || params.flatten !== true || params.waitForDebuggerOnStart !== true) throw new Error("Task page auto-attachment is managed by the host");
         return target.contents.debugger.sendCommand(method, { ...params, filter: [{ type: "iframe", exclude: false }, { exclude: true }] }, native);
       }
-      // Page-local Playwright primitives. Browser/Storage/ServiceWorker/Target are not passed through.
-      if (!/^(?:Page|Runtime|DOM|DOMSnapshot|Input|Network|Emulation|Accessibility|Log|Performance|CSS|Security|Debugger|Overlay|IO)\./.test(method)) {
+      // Page-local Playwright primitives. Browser/Storage/ServiceWorker/Target/Security are not
+      // passed through: Security would let a task page ignore certificate errors.
+      if (!/^(?:Page|Runtime|DOM|DOMSnapshot|Input|Network|Emulation|Accessibility|Log|Performance|CSS|Debugger|Overlay|IO)\./.test(method)) {
         throw new Error(`CDP command unavailable on task pages: ${method}`);
       }
       return target.contents.debugger.sendCommand(method, params, native);
@@ -394,6 +395,18 @@ export class TaskBrowser {
   private async applyPolicy(contents: WebContents, emulateFocus: boolean): Promise<() => void> {
     if (this.released) throw new Error("Task browser has finished");
     const cleanup = this.own(contents);
+    // The policy commands need the page's debugger session. The network log usually holds it, but
+    // a page it could not attach to would otherwise fail with an unreadable "not attached" error,
+    // so attach here when nobody did and only ever detach the session we opened ourselves.
+    const attachedHere = !contents.isDestroyed() && !contents.debugger.isAttached();
+    if (attachedHere) {
+      try {
+        contents.debugger.attach("1.3");
+      } catch (error) {
+        cleanup();
+        throw new Error(`The task page could not be attached for its browser policy: ${(error as Error).message}`);
+      }
+    }
     const release = () => {
       cleanup();
       if (!contents.isDestroyed()) {
@@ -404,6 +417,7 @@ export class TaskBrowser {
         // sidebar from then on: once the task lets go, the page follows its real bounds again.
         void contents.debugger.sendCommand("Emulation.clearDeviceMetricsOverride").catch(() => {});
       }
+      if (attachedHere && !contents.isDestroyed()) contents.debugger.detach();
     };
     try {
       // Keep browser fetches attributable to this page even if it has an existing Service Worker.

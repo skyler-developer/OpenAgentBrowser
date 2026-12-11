@@ -87,7 +87,8 @@ async function run(port: PortLike, debuggingPort: number, initialSettings: Agent
   }
   const conversations = new Map<string, Conversation>();
   const sessionStarts = new Map<string, number>();
-  // Args of tool calls by call id, for the file events of the write tool.
+  // Args of tool calls by call id, for the file events of the write tool. Both maps drop each id
+  // when its call ends: they only ever hold in-flight calls, never the whole conversation history.
   const starts = new Map<string, unknown>();
   const cancelled = new Set<number>();
   const replays = new Map<number, BrowserRepl>();
@@ -269,6 +270,8 @@ async function run(port: PortLike, debuggingPort: number, initialSettings: Agent
           });
           // pi's built-in write tool is how markdown and HTML deliverables get produced.
           const writeArgs = starts.get(e.toolCallId) as { path?: unknown } | undefined;
+          sessionStarts.delete(e.toolCallId);
+          starts.delete(e.toolCallId);
           if (e.toolName === "write" && !e.isError && typeof writeArgs?.path === "string") {
             emit({ kind: "file", path: resolve(conversation.cwd, writeArgs.path) });
           }

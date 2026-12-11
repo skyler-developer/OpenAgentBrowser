@@ -31,6 +31,7 @@ apps/desktop/            Electron shell
     task-store.ts        task records (task.json + task.jsonl, newest 500; pasted images stored beside them)
     prompt-references.ts trust-boundary validation of the page-reference payloads a prompt IPC carries
     prompt-images.ts     validation of the images a prompt IPC carries, and their task-directory file names
+    redact.ts            redaction helpers the network log stores through: secret-looking keys and URL userinfo never reach a log file
     project-store.ts     canonical local projects, recent order and default selection (projects.json, newest 24)
     network-log.ts       per-tab API log (ADR 0008): CDP Network session per page view -> index.jsonl + <seq>.json / .jsonl
   src/preload/           Sandboxed preload exposing window.oab.{tabs,omnibox,agent,history,browserHistory,
@@ -336,7 +337,7 @@ pi drops a stopped (aborted) assistant turn from the next request's context by d
 
 The composer (`Composer.tsx`, a Lexical plain-text editor; ADR 0020) accepts clipboard bitmaps (⌘V of a screenshot or a copied web image): each one becomes an attachment card above the text — thumbnail + file name, `@image.png` as its accessible name — stacked in paste order, each removable whole through its `Remove @image.png` control (a real focusable button, so it is reachable with Tab) and showing a 256px preview on hover. The cards are not editor content, so typing and the caret stay untouched by pastes and no Backspace positioning is involved. Send works with images alone, and the bytes travel as base64 `PromptImage`s — renderer → `agent.prompt` → `AgentPrompt.images` → `session.prompt(text, { images })`. The composer reports the draft (typed text plus the card list) through `onChange`; the panel mirrors it and never keeps a second copy. When the prompt is sent the draft's text form (`markup`, each image as a trailing `@name` after the typed words) is kept with the task, and a sent message echoes its images the way Tabbit does: small inline chips (thumbnail + file name) among the words inside the user bubble, each showing the picture at its own size on hover, not a large preview. The rule is by clipboard item, not by origin: anything the clipboard offers as a file with an `image/*` type becomes a card — a screenshot or copied web image, and equally an image file copied in Finder (named after the file). Non-image files and drag-drop are not accepted (Tabbit 1.23.15, by contrast, ignores a Finder file paste). The split of work matches Tabbit's measured behaviour (keep the original at paste time, scale only when sending):
 
-- `main/prompt-images.ts` validates the IPC payload at the trust boundary: at most 9 images, `image/*` MIME type, well-formed base64, at most 20 MB decoded each and 50 MB per prompt.
+- `main/prompt-images.ts` validates the IPC payload at the trust boundary: at most 9 images, one of the four types pi resizes for the model (png, jpeg, gif, webp), well-formed base64, at most 20 MB decoded each and 50 MB per prompt.
 - `TaskStore.begin` writes `attachment-<n>.<ext>` beside `task.json` and records `{ file, name, mimeType }` in `TaskMeta.attachments`; the bytes never enter `task.json`, which every history listing parses. `readConversation` returns them as `TaskDetail.images` data URLs for the replay, `forkCopy` copies the files, and deleting or pruning a task removes them. Both only follow entries whose `file` matches `attachment-<n>.<ext>`, since `task.json` is data read back from disk.
 - pi normalises each image when the prompt is sent (PNG/JPEG/GIF/WebP pass through, other formats become PNG; auto-resize to a 2000px long edge and 4.5 MB, with a size note appended to the text). The conversation file keeps the image, so later turns and a resumed session still see it.
 - A model without `image` input gets a placeholder instead of the picture (pi-ai does this silently), so the composer refuses the send with an error when `modelAcceptsImages` is false and keeps the draft; an unknown selection is not blocked.
@@ -384,7 +385,7 @@ Everything lives under Electron's `userData` (`~/Library/Application Support/PI 
 
 ## Network log (ADR 0008)
 
-Every page view gets a CDP `Network` session through `webContents.debugger` (`network-log.ts`), attached before its first load. Only API traffic is recorded (`XHR`, `Fetch`, `EventSource`, `WebSocket`); headers are never written and values of secret-looking keys (`password`, `token`, `secret`, `apikey`, `authorization`, suffix match) are `***` in urls and bodies. Per tab, under `network/<window>/<tabId>/`:
+Every page view gets a CDP `Network` session through `webContents.debugger` (`network-log.ts`), attached before its first load. Only API traffic is recorded (`XHR`, `Fetch`, `EventSource`, `WebSocket`); headers are never written and values of secret-looking keys (`password`, `token`, `secret`, `apikey`, `authorization`, suffix match) are `***` in urls and bodies, and URL authority userinfo (`user:pass@host`) is stripped (`redact.ts`). Per tab, under `network/<window>/<tabId>/`:
 
 | File | Content |
 |---|---|

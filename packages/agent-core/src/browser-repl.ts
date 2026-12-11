@@ -77,6 +77,7 @@ const MAX_WAIT_MS = 200_000;
 const DEFAULT_DEADLINE_MS = 120_000;
 const MAX_DEADLINE_MS = 600_000;
 const INVENTORY_CODE = "return await tabList();";
+const JOURNAL_FILE = "browser-receipts.jsonl";
 
 function recoveredTransportResult(phase: "queued" | "running" = "running"): ReplResult {
   return {
@@ -89,6 +90,40 @@ function recoveredTransportResult(phase: "queued" | "running" = "running"): Repl
       retainedTabIds: [],
     },
   };
+}
+
+/** Appends a recovered transport result to every journal entry in `taskDir` that never reached one.
+ * The REPL normalizes the journal on its next open, but a killed utility process never reopens its
+ * task, so the shell calls this when it records the process death. Entries are deduplicated by id
+ * with the last line winning, exactly like the REPL's own load, so a second pass is a no-op;
+ * malformed lines are skipped: failing closed on them stays the next open's job. If a REPL worker
+ * flushes a real result after this ran, its later line simply wins on load — nothing is lost. */
+export function settleOrphanedJournal(taskDir: string): void {
+  const file = join(taskDir, JOURNAL_FILE);
+  let lines: string[];
+  try {
+    lines = readFileSync(file, "utf8").split("\n").filter(Boolean);
+  } catch {
+    return; // No journal, nothing to settle.
+  }
+  const entries = new Map<string, JournalEntry>();
+  for (const line of lines) {
+    try {
+      const entry = JSON.parse(line) as JournalEntry;
+      if (typeof entry.id === "string" && typeof entry.fingerprint === "string") entries.set(entry.id, entry);
+    } catch {
+      continue;
+    }
+  }
+  for (const entry of entries.values()) {
+    if (entry.result) continue;
+    const settled = { ...entry, at: new Date().toISOString(), result: recoveredTransportResult(entry.phase ?? "running") };
+    try {
+      appendFileSync(file, `${JSON.stringify(settled)}\n`, { mode: 0o600, flush: true });
+    } catch {
+      return; // Disk trouble: leave the rest to the next open's normalization.
+    }
+  }
 }
 
 function validateWait(value: number | undefined): number {
@@ -131,7 +166,7 @@ export class BrowserRepl {
 
   constructor(options: ReplOptions) {
     this.options = options;
-    this.file = join(options.taskDir, "browser-receipts.jsonl");
+    this.file = join(options.taskDir, JOURNAL_FILE);
     try {
       for (const line of readFileSync(this.file, "utf8").split("\n")) {
         if (!line) continue;

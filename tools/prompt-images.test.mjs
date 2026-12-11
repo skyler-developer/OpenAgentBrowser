@@ -35,6 +35,9 @@ test("parsePromptImages refuses malformed, non-image, oversized and too many ima
   assert.throws(() => parsePromptImages([null]), /格式无效/);
   assert.throws(() => parsePromptImages([image({ mimeType: "text/plain" })]), /类型无效/);
   assert.throws(() => parsePromptImages([image({ mimeType: "image/png;foo" })]), /类型无效/);
+  // Only the four types pi resizes for the model are accepted, even when they are image/*.
+  assert.throws(() => parsePromptImages([image({ mimeType: "image/svg+xml" })]), /类型无效/);
+  assert.throws(() => parsePromptImages([image({ mimeType: "image/avif" })]), /类型无效/);
   assert.throws(() => parsePromptImages([image({ data: "not base64!" })]), /数据无效/);
   assert.throws(() => parsePromptImages([image({ data: "" })]), /数据无效/);
   assert.throws(() => parsePromptImages([image({ data: "abc" })]), /数据无效/, "base64 length is a multiple of four");

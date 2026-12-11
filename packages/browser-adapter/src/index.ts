@@ -30,6 +30,8 @@ export class BrowserAdapter {
   private readonly focusSessions = new Map<Page, CDPSession>();
   private tabsById = new Map<string, TabInfo>();
   private activeTabId: string | null = null;
+  /** In-flight reindex, so concurrent pageFor calls share one pass instead of racing on the index. */
+  private reindexing?: Promise<void>;
 
   private constructor(private readonly browser: Browser) {}
 
@@ -110,8 +112,13 @@ export class BrowserAdapter {
     await session.send("Emulation.setFocusEmulationEnabled", { enabled: true });
   }
 
-  /** Rebuilds the target id -> Page index from the browser's current pages. */
-  async reindex(): Promise<void> {
+  /** Rebuilds the target id -> Page index from the browser's current pages. Concurrent calls share
+   * one pass: overlapping rebuilds would clear the index under each other and hide known pages. */
+  reindex(): Promise<void> {
+    return (this.reindexing ??= this.reindexNow().finally(() => { this.reindexing = undefined; }));
+  }
+
+  private async reindexNow(): Promise<void> {
     this.pagesByTargetId.clear();
     for (const context of this.browser.contexts()) {
       for (const page of context.pages()) {
@@ -139,10 +146,11 @@ export class BrowserAdapter {
   }
 
   /** This connection was already scoped to the task in the Electron host. */
-  scopedReplHandles() {
+  scopedReplHandles(): { browser: Browser; context: ReturnType<Page["context"]>; page: Page; pages: () => Page[] } {
     const context = this.browser.contexts()[0];
     if (!context) throw new Error("No task browser context is available");
     const page = context.pages()[0];
+    if (!page) throw new Error("No task page is available");
     return { browser: this.browser, context, page, pages: () => context.pages() };
   }
 

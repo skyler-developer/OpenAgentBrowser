@@ -8,11 +8,12 @@
 import { appendFile, mkdir, readdir, readFile, rm, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { WebContents } from "electron";
+import { MASK, isSensitive, redactText, redactUrl, redactValue } from "./redact";
+
+export { redactUrl } from "./redact";
 
 /** Bodies are cut at this many UTF-8 bytes; `truncated` says whether a body was. */
 export const MAX_BODY_BYTES = 64 * 1024;
-/** Single string values inside JSON bodies are cut here so that every line of a detail file stays short. */
-const MAX_VALUE_CHARS = 16 * 1024;
 /** Lines of non-JSON text bodies are split here, for the same reason. */
 const MAX_LINE_CHARS = 4 * 1024;
 /** The index keeps at most this many lines; past it, the oldest go together with their detail files. */
@@ -26,8 +27,6 @@ const INDEX_HOLD_MS = 2_000;
 const MAX_BUFFERED_RESOURCE_BYTES = 5 * 1024 * 1024;
 const INDEX_FILE = "index.jsonl";
 const REQUEST_TYPES = new Set(["XHR", "Fetch", "EventSource"]);
-const SENSITIVE_KEYS = ["password", "token", "secret", "apikey", "authorization"];
-const MASK = "***";
 
 type EntryType = "xhr" | "fetch" | "eventsource";
 
@@ -448,10 +447,13 @@ export class TabNetworkLog {
   /** Cuts the index back to the newest KEPT_INDEX_ENTRIES requests (by seq, close lines follow their request) and drops the detail / frame files of the removed ones. */
   private async compact(): Promise<void> {
     const path = join(this.dir, INDEX_FILE);
+    // An unparseable line (truncated write, hand edit) is dropped here instead of failing the
+    // compaction: failing would leave indexCount at the cap and retry on every later write.
     const parsed = (await readFile(path, "utf8"))
       .split("\n")
       .filter(Boolean)
-      .map((text) => ({ text, seq: seqOf(text) ?? 0, close: /"type":"[a-z]+-close"/.test(text) }));
+      .map((text) => ({ text, seq: seqOf(text), close: /"type":"[a-z]+-close"/.test(text) }))
+      .filter((line): line is { text: string; seq: number; close: boolean } => line.seq !== undefined);
     const requestSeqs = parsed.filter((p) => !p.close).map((p) => p.seq).sort((a, b) => a - b);
     const threshold = requestSeqs[Math.max(0, requestSeqs.length - KEPT_INDEX_ENTRIES)] ?? 0;
     const kept = parsed.filter((p) => p.seq >= threshold);
@@ -476,48 +478,12 @@ export class TabNetworkLog {
 
 function seqOf(line: string | undefined): number | undefined {
   if (!line) return undefined;
-  const seq: unknown = JSON.parse(line).seq;
-  return typeof seq === "number" ? seq : undefined;
-}
-
-function isSensitive(key: string): boolean {
-  const normalized = key.toLowerCase().replace(/[^a-z0-9]/g, "");
-  return SENSITIVE_KEYS.some((candidate) => normalized === candidate || normalized.endsWith(candidate));
-}
-
-/** Masks the values of secret-looking query parameters; keeps everything else as sent. */
-export function redactUrl(url: string): string {
   try {
-    const parsed = new URL(url);
-    for (const key of [...parsed.searchParams.keys()]) {
-      if (isSensitive(key)) parsed.searchParams.set(key, MASK);
-    }
-    return parsed.toString();
+    const seq: unknown = JSON.parse(line).seq;
+    return typeof seq === "number" ? seq : undefined;
   } catch {
-    return url.replace(/([?&][^=&#]*(?:password|token|secret|apikey|authorization)[^=&#]*=)[^&#]*/gi, `$1${MASK}`);
+    return undefined;
   }
-}
-
-function redactValue(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(redactValue);
-  if (value && typeof value === "object") {
-    const out: Record<string, unknown> = {};
-    for (const [key, inner] of Object.entries(value as Record<string, unknown>)) {
-      out[key] = isSensitive(key) && (typeof inner === "string" || typeof inner === "number") ? MASK : redactValue(inner);
-    }
-    return out;
-  }
-  if (typeof value === "string" && value.length > MAX_VALUE_CHARS) return `${value.slice(0, MAX_VALUE_CHARS)}…[truncated]`;
-  return value;
-}
-
-/** Masks the value of secret-looking keys in plain text: `key: "v"`, `key='v'`, `key=v`, `<key>v</key>`. */
-function redactText(text: string): string {
-  const pairs = text.replace(/(["']?[\w-]*(?:password|token|secret|apikey|authorization)["']?\s*[:=]\s*)(?:"([^"]*)"|'([^']*)'|([^\s&,;}\]]+))/gi, (_match: string, lead: string, double: string | undefined, single: string | undefined, bare: string | undefined) => {
-    if (bare !== undefined) return `${lead}${MASK}`;
-    return `${lead}${double !== undefined ? `"${MASK}"` : `'${MASK}'`}`;
-  });
-  return pairs.replace(/(<[\w-]*(?:password|token|secret|apikey|authorization)>)[^<]*(<\/[\w-]+>)/gi, `$1${MASK}$2`);
 }
 
 /** The stored form of a body for a JSONL line: the `body` / `lines` key alone, without the bookkeeping fields. */

@@ -17,7 +17,8 @@ const MAX_NAME_LENGTH = 255;
 
 const EXTENSIONS: Record<string, string> = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp" };
 
-/** Validates the `images` field of a prompt IPC call. Absent or empty means no images. */
+/** Validates the `images` field of a prompt IPC call. Absent or empty means no images. Only the
+ * four types pi resizes for the model are accepted; anything else `image/*` (SVG, AVIF) is refused. */
 export function parsePromptImages(input: unknown): PromptImage[] {
   if (input === undefined || input === null) return [];
   if (!Array.isArray(input)) throw new Error("无效的图片列表");
@@ -26,7 +27,7 @@ export function parsePromptImages(input: unknown): PromptImage[] {
     const n = index + 1;
     if (!entry || typeof entry !== "object") throw new Error(`第 ${n} 张图片格式无效`);
     const { name, mimeType, data } = entry as Record<string, unknown>;
-    if (typeof mimeType !== "string" || !/^image\/[a-z0-9][a-z0-9.+-]*$/i.test(mimeType)) throw new Error(`第 ${n} 张图片的类型无效`);
+    if (typeof mimeType !== "string" || EXTENSIONS[mimeType.toLowerCase()] === undefined) throw new Error(`第 ${n} 张图片的类型无效`);
     if (typeof data !== "string" || data.length === 0 || data.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) throw new Error(`第 ${n} 张图片的数据无效`);
     const bytes = data.length / 4 * 3 - (data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0);
     if (bytes > MAX_PROMPT_IMAGE_BYTES) throw new Error(`第 ${n} 张图片超过 ${MAX_PROMPT_IMAGE_BYTES / 1024 / 1024} MB`);

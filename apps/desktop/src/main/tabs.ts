@@ -40,6 +40,11 @@ interface Tab {
   releaseTask?: () => void;
   borrowedForTask?: () => void;
   revokeTaskBorrow?: () => void;
+  /** Set while a task controls this page: decides whether a popup the page opens may join the
+   * task's scope (absent for task pages, which may open any regular web page), and receives each
+   * popup it opens, by tab id. Cleared when the task lets the page go. */
+  taskPopupPolicy?: (details: Electron.HandlerDetails) => boolean;
+  adoptTaskPopup?: (popupTabId: string) => void;
   navigationVersion: number;
 }
 
@@ -211,18 +216,37 @@ export class TabManager {
     }
   }
 
-  /** Lends an ordinary tab without reloading or replacing its WebContents. */
-  borrowTaskTab(id: string, revoke: () => void): () => void {
+  /** Lets a task decide which popups its pages may open (a borrowed page inherits the user's site
+   * blocklist) and receive each popup its pages open, by tab id. Cleared when the task lets the
+   * page go, so the user's own popups are never routed to a task. */
+  setPopupHooks(id: string, adopt: (popupTabId: string) => void, policy?: (details: Electron.HandlerDetails) => boolean): void {
+    const tab = this.tabs.get(id);
+    if (!tab) return;
+    tab.adoptTaskPopup = adopt;
+    tab.taskPopupPolicy = policy;
+  }
+
+  clearPopupHooks(id: string): void {
+    const tab = this.tabs.get(id);
+    if (!tab) return;
+    tab.adoptTaskPopup = undefined;
+    tab.taskPopupPolicy = undefined;
+  }
+
+  /** Lends an ordinary tab without reloading or replacing its WebContents. `role` is the display
+   * role the tab carries while lent: a borrowed user page shows as the user's, a task-owned popup
+   * as scratch content. */
+  borrowTaskTab(id: string, revoke: () => void, role: TaskPageRole = "user-original"): () => void {
     const tab = this.lendableTab(id);
     const previousRole = tab.taskRole;
     const release = this.lend(tab, revoke);
-    tab.taskRole = "user-original";
+    tab.taskRole = role;
     this.applyVisibility();
     return () => {
       release();
-      // The borrow mark is scoped to the task: once it lets go, the tab stops being "user-original".
+      // The borrow mark is scoped to the task: once it lets go, the tab stops being a task page.
       // A role a receipt assigned while borrowed (a login handoff on this very page) stays visible.
-      if (tab.taskRole === "user-original") {
+      if (tab.taskRole === role) {
         tab.taskRole = previousRole;
         // Same invariant as setTaskRole: only a result page keeps its retention record.
         if (tab.taskRole !== "result") tab.retainedResult = undefined;
@@ -461,8 +485,10 @@ export class TabManager {
       if (choice === 0) event.preventDefault();
     });
     // Chrome gives what a page launches with window.open / target=_blank a tab beside the opener.
-    // With no handler Electron would create an unmanaged BrowserWindow instead.
-    view.webContents.setWindowOpenHandler((details) => (tab.releaseTask || tab.borrowedForTask) ? { action: "deny" } : this.openFromPage(tab, details));
+    // With no handler Electron would create an unmanaged BrowserWindow instead. A task page (one
+    // the task created, borrowed from the user, or kept from an earlier turn) has its popups join
+    // the task's scope instead of being denied, so the model can follow flows that leave the page.
+    view.webContents.setWindowOpenHandler((details) => (tab.releaseTask || tab.borrowedForTask) ? this.openFromTaskPage(tab, details) : this.openFromPage(tab, details));
     // With no handler Chromium cancels HTTP authentication, so a Basic-auth site could not open.
     // The id is read now: the webContents object is gone by the time the page is destroyed.
     const webContentsId = view.webContents.id;
@@ -527,16 +553,61 @@ export class TabManager {
       createWindow: (options) => {
         // Electron passes the page Chromium created; its typings leave this field out.
         const guest = (options as { webContents: WebContents }).webContents;
-        const view = new WebContentsView({ webContents: guest });
-        const tab = this.register(view, details.url, this.order.indexOf(opener.id) + 1, true);
-        tab.openerId = opener.id;
-        void this.identify(tab).catch(() => { /* The page closed before Chromium answered; it is already gone from the rail. */ });
-        if (details.disposition === "background-tab") this.notify();
-        else this.activate(tab.id);
+        this.wrapPopup(opener, details.url, details.disposition, guest);
         // Electron checks that the window built here is the page it passed in.
         return guest;
       },
     };
+  }
+
+  /** A task page (one the task created, borrowed from the user, or kept from an earlier turn) opening
+   * a link or a popup: the popup joins the task's scope automatically, so the model can follow flows
+   * that leave the page — an OAuth popup, a print preview. The task's policy decides first (a page
+   * borrowed from the user inherits the site blocklist); internal pages and external protocols behave
+   * as always. Until the adoption completes the popup is an ordinary, untracked tab. */
+  private openFromTaskPage(opener: Tab, details: Electron.HandlerDetails): Electron.WindowOpenHandlerResponse {
+    if (internalPageForUrl(details.url)) return { action: "deny" };
+    // window.open("mailto:…") has no page to show, so the application opens instead of a blank tab.
+    if (externalProtocolOf(details.url)) {
+      this.options.openExternal(details.url, true);
+      return { action: "deny" };
+    }
+    if (details.disposition !== "foreground-tab" && details.disposition !== "background-tab" && details.disposition !== "new-window") {
+      return { action: "deny" };
+    }
+    if (opener.taskPopupPolicy && !opener.taskPopupPolicy(details)) return { action: "deny" };
+    return {
+      action: "allow",
+      outlivesOpener: true,
+      createWindow: (options) => {
+        // Electron passes the page Chromium created; its typings leave this field out.
+        const guest = (options as { webContents: WebContents }).webContents;
+        // A task-created page is hidden; its popups must not surface over the user's work. A popup
+        // of the borrowed source page still activates, like a popup of any page the user is using.
+        this.openingInBackground = !opener.borrowedForTask;
+        try {
+          this.wrapPopup(opener, details.url, details.disposition, guest, (popup) => opener.adoptTaskPopup?.(popup.id));
+        } finally {
+          this.openingInBackground = false;
+        }
+        // Electron checks that the window built here is the page it passed in.
+        return guest;
+      },
+    };
+  }
+
+  /** Wraps the page Chromium created for a window.open into a rail tab beside its opener, and hands
+   * it to `adopted` once its target id is known (a debugger roundtrip; a popup that closes before
+   * that is already gone from the rail). */
+  private wrapPopup(opener: Tab, url: string, disposition: Electron.HandlerDetails["disposition"], guest: WebContents, adopted?: (popup: Tab) => void): Tab {
+    const view = new WebContentsView({ webContents: guest });
+    const tab = this.register(view, url, this.order.indexOf(opener.id) + 1, true);
+    tab.openerId = opener.id;
+    void this.identify(tab).then(() => adopted?.(tab)).catch(() => { /* The page closed before Chromium answered; it is already gone from the rail. */ });
+    // An activation suppressed by `openingInBackground` (a task page's popup) still joins the rail.
+    if (disposition === "background-tab" || this.openingInBackground) this.notify();
+    else this.activate(tab.id);
+    return tab;
   }
 
   activate(id: string | null): void {

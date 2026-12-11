@@ -107,6 +107,7 @@ export class TaskBrowser {
     this.closeConnection();
     for (const target of this.targets.values()) {
       target.removeDestroyedListener();
+      this.tabs.clearPopupHooks(target.tabId);
       this.tabs.releaseTaskTab(target.tabId);
       this.tabs.retainResult(target.tabId, this.conversation);
     }
@@ -190,7 +191,7 @@ export class TaskBrowser {
         if (params.targetId !== undefined) throw new Error("Explicit target lookup is not available on a page session");
         return { targetInfo: this.info(target) };
       }
-      if (method === "Page.close" && active.scope === "source") throw new Error("The user's original tab cannot be closed by the task");
+      if (method === "Page.close" && active.scope === "source" && session.target === active.source) throw new Error("The user's original tab cannot be closed by the task");
       if (method === "Page.bringToFront") return {}; // User focus stays in the shell's control.
       if (method === "Page.setBypassCSP" && params.enabled !== false) throw new Error("Task page security policy cannot be disabled");
       if (method === "Page.navigate") {
@@ -232,8 +233,11 @@ export class TaskBrowser {
         return { targetId: target.id };
       }
       case "Target.closeTarget": {
-        if (active.scope === "source") throw new Error("The user's original tab cannot be closed by the task");
-        this.tabs.detach(this.target(active, params.targetId).tabId);
+        // The task may close its own pages, including popups it adopted in source scope; the
+        // borrowed user page itself stays out of reach.
+        const target = this.target(active, params.targetId);
+        if (target === active.source) throw new Error("The user's original tab cannot be closed by the task");
+        this.tabs.detach(target.tabId);
         return { success: true };
       }
       case "Target.activateTarget": this.target(active, params.targetId); return {};
@@ -282,6 +286,8 @@ export class TaskBrowser {
       let revoked = false;
       let release: (() => void) | undefined;
       try {
+        // Task pages may open any regular web page, and popups they open join the scope too.
+        this.tabs.setPopupHooks(tab.id, (popupId) => void this.adoptPopup(popupId, false));
         releaseTab = this.tabs.reuseResultTab(tab.id, () => {
           revoked = true;
           const target = [...this.targets.values()].find((item) => item.tabId === tab.id);
@@ -296,6 +302,7 @@ export class TaskBrowser {
         this.targets.set(target.id, target);
         this.publishSnapshot();
       } catch (error) {
+        this.tabs.clearPopupHooks(tab.id);
         if (release) release();
         else releaseTab?.();
         // A page that cannot be attached is skipped; the others are still taken back.
@@ -310,12 +317,49 @@ export class TaskBrowser {
     target.removeDestroyedListener();
     this.adoptedReleases.get(target)?.();
     this.adoptedReleases.delete(target);
+    this.tabs.clearPopupHooks(target.tabId);
     this.tabs.retainResult(target.tabId, this.conversation);
     this.publishSnapshot();
   }
 
   private releaseAdopted(): void {
     for (const target of [...this.adoptedReleases.keys()]) this.dropAdopted(target);
+  }
+
+  /** A popup a task-controlled page opened joins the task's scope (ADR 0018): it gets the same page
+   * policy and borrow release as the page that opened it, and the model sees it like any other task
+   * page. Popups of the borrowed source page keep the user's site blocklist; popups of task-created
+   * pages may open any regular web page, and only ever join a task scope. Nothing is adopted once
+   * the task is gone. */
+  private async adoptPopup(popupTabId: string, fromSource: boolean): Promise<void> {
+    const active = this.connection;
+    const tab = this.tabs.tab(popupTabId);
+    // A popup inherits the scope of the page that opened it: source popups belong to a source
+    // connection, task popups to a task connection — never across (a later source connection must
+    // not inherit popups of an earlier task connection's pages).
+    if (!active || this.released || fromSource !== (active.scope === "source")) return;
+    if (!tab || !tab.targetId || tab.view.webContents.isDestroyed()) return;
+    if (this.targets.size >= MAX_PAGES) return;
+    let release: (() => void) | undefined;
+    try {
+      this.tabs.setPopupHooks(popupTabId, (id) => void this.adoptPopup(id, fromSource), fromSource ? (details) => !blockedTaskHost(details.url, this.blockedSites()) : undefined);
+      const releaseTab = this.tabs.borrowTaskTab(popupTabId, () => {
+        const target = [...this.targets.values()].find((item) => item.tabId === popupTabId);
+        if (target) this.dropAdopted(target);
+      }, "scratch");
+      const releasePolicy = await this.applyPolicy(tab.view.webContents, true);
+      release = () => { releasePolicy(); releaseTab(); };
+      if (this.connection !== active || this.released || tab.view.webContents.isDestroyed()) throw new Error("The popup changed while attaching");
+      const target = this.trackTarget(tab.targetId, popupTabId, tab.view.webContents, (closed) => this.dropAdopted(closed));
+      this.adoptedReleases.set(target, release);
+      this.targets.set(target.id, target);
+      this.attach(target, active);
+      this.publishSnapshot();
+    } catch {
+      // The popup closed or the task moved on before it could join; give back what was taken.
+      release?.();
+      this.tabs.clearPopupHooks(popupTabId);
+    }
   }
 
   private checkSourceUrl(url: string): void {
@@ -345,21 +389,29 @@ export class TaskBrowser {
     if (contents.isLoadingMainFrame() && tab.pendingUrl) throw new Error("The original tab is navigating; ask the user to retry once it loads");
     if (!tab.targetId) throw new Error("The original tab is not ready");
     this.checkSourceDocument(contents);
-    const releaseTab = this.tabs.borrowTaskTab(tab.id, () => {
-      this.sourceRevoked = true;
-      if (active.source) {
-        const { contents } = active.source;
-        if (!contents.isDestroyed()) void contents.debugger.sendCommand("Target.setAutoAttach", { autoAttach: false, waitForDebuggerOnStart: false, flatten: true }).catch(() => {});
-        active.source.removeDestroyedListener();
-        this.detachTarget(active.source);
-        active.source = undefined;
-      }
-      active.releaseSource?.();
-      active.releaseSource = undefined;
-    });
+    const clearHooks = () => this.tabs.clearPopupHooks(tab.id);
+    // A popup the source page opens joins the task's scope (ADR 0018): it inherits the user's site
+    // blocklist, the same page policy and the borrow release as the page it came from.
+    this.tabs.setPopupHooks(tab.id, (popupId) => void this.adoptPopup(popupId, true), (details) => !blockedTaskHost(details.url, this.blockedSites()));
+    let releaseTab: (() => void) | undefined;
     try {
+      releaseTab = this.tabs.borrowTaskTab(tab.id, () => {
+        clearHooks();
+        this.sourceRevoked = true;
+        // The user took their page back; popups it opened while borrowed go back with it.
+        this.releaseAdopted();
+        if (active.source) {
+          const { contents } = active.source;
+          if (!contents.isDestroyed()) void contents.debugger.sendCommand("Target.setAutoAttach", { autoAttach: false, waitForDebuggerOnStart: false, flatten: true }).catch(() => {});
+          active.source.removeDestroyedListener();
+          this.detachTarget(active.source);
+          active.source = undefined;
+        }
+        active.releaseSource?.();
+        active.releaseSource = undefined;
+      });
       const releasePolicy = await this.applyPolicy(contents, false);
-      active.releaseSource = () => { releasePolicy(); releaseTab(); };
+      active.releaseSource = () => { releasePolicy(); releaseTab?.(); clearHooks(); };
       if (this.connection !== active || this.originalTab() !== tab) throw new Error("The original tab changed while attaching");
       this.checkSourceDocument(contents);
       // Browser-initiated address-bar/history navigation is handled by TabManager. For renderer
@@ -374,7 +426,8 @@ export class TaskBrowser {
         contents.removeListener("did-navigate", update);
         contents.removeListener("did-navigate-in-page", updateInPage);
         releasePolicy();
-        releaseTab();
+        releaseTab?.();
+        clearHooks();
       };
       active.source = this.trackTarget(tab.targetId, tab.id, contents, (target) => {
         active.source = undefined;
@@ -385,8 +438,11 @@ export class TaskBrowser {
       });
       this.publishSnapshot();
     } catch (error) {
+      // Hooks were armed before the borrow; every failure here must take them back so the user's
+      // own popups are never routed to a task.
+      clearHooks();
       if (active.releaseSource) active.releaseSource();
-      else releaseTab();
+      else releaseTab?.();
       active.releaseSource = undefined;
       throw error;
     }
@@ -439,7 +495,10 @@ export class TaskBrowser {
     }
     const registered = this.tabs.tab(tab.id);
     if (!registered?.targetId || registered.view.webContents.isDestroyed()) throw new Error("Task page closed during startup");
+    // Task pages may open any regular web page, and popups they open join the scope too.
+    this.tabs.setPopupHooks(tab.id, (popupId) => void this.adoptPopup(popupId, false));
     const target = this.trackTarget(registered.targetId, tab.id, registered.view.webContents, (closed) => {
+      this.tabs.clearPopupHooks(closed.tabId);
       this.targets.delete(closed.id);
       this.detachTarget(closed);
       this.publishSnapshot();
@@ -463,6 +522,9 @@ export class TaskBrowser {
   }
 
   private attach(target: Target, active: Connection): void {
+    // A popup adopted while `initialize` is still attaching the rest would otherwise be attached
+    // twice — two debugger listeners and two `Target.attachedToTarget` events for one session id.
+    if (this.sessions.has(target.primary)) return;
     this.sessions.set(target.primary, { target });
     const debug = target.contents.debugger;
     const event = (_event: unknown, method: string, params: Json, native?: string) => {
@@ -496,7 +558,9 @@ export class TaskBrowser {
   }
 
   private visibleTargets(active: Connection): Target[] {
-    return active.scope === "task" ? [...this.targets.values()] : active.source ? [active.source] : [];
+    // Source scope sees the borrowed page plus popups it opened while borrowed (adoptedReleases
+    // holds exactly what this scope's borrow produced; task-created pages stay hidden).
+    return active.scope === "task" ? [...this.targets.values()] : active.source ? [...this.adoptedReleases.keys(), active.source] : [];
   }
 
   private target(active: Connection, id: unknown): Target {

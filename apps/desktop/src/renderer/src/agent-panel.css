@@ -227,7 +227,7 @@
 
 /* Task-browser receipts (P1): one compact row per browser request, updated in place while the
  * status changes; issues are single-line summaries, full context lives in the tooltip. */
-.entry.browser { display: flex; flex-direction: column; gap: 3px; padding: 8px 12px; border-radius: 10px; background: var(--agent-inset); color: var(--muted); font-size: 12px; line-height: 18px; }
+.entry.browser { display: flex; flex-direction: column; gap: 3px; padding: 8px 12px; border-radius: 8px; background: var(--agent-inset); color: var(--muted); font-size: 12px; line-height: 18px; }
 .browser-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .browser-text { min-width: 0; overflow-wrap: anywhere; }
 .entry.browser[data-receipt-status="error"] .browser-text { color: var(--danger); }
@@ -378,12 +378,14 @@
 .tool-more { margin-top: 8px; min-height: 24px; padding: 0 4px; border-radius: 4px; color: var(--fg); font-size: 12px; line-height: 16px; text-decoration: underline; text-underline-offset: 2px; }
 .tool-exit { margin: 8px 0 0; color: var(--fg); font-size: 12px; line-height: 16px; }
 @media (prefers-reduced-motion: reduce) { .tool-toggle > .panel-icon { transition: none; } }
-/* A browser receipt inside the step list: the same quiet row rhythm as a tool step, with its issue
-   lines and outcome notes indented under the row instead of a card of its own. */
-.entry.tool.browser-step { display: flex; flex-direction: column; gap: 2px; padding-bottom: 4px; }
+/* A browser receipt inside the step list: a quiet row whose issue lines and outcome notes sit in
+   one inset card below it, the same surface an execution node opens into. */
+.entry.tool.browser-step { display: flex; flex-direction: column; gap: 4px; padding-bottom: 4px; }
 .tool-block.browser-step-head { cursor: default; }
 .tool-block.browser-step-head:hover { color: var(--muted); }
-.browser-step .browser-issues, .browser-step .browser-note { padding-left: 16px; }
+/* Receipt details sit in one quiet inset card, the same surface as an execution node's output
+   (Tabbit's measured spec: 5% tint, 8px radius, 12px padding, no border). */
+.browser-step-detail { display: flex; flex-direction: column; gap: 2px; padding: 12px; border-radius: 8px; background: var(--agent-inset); }
 .entry.tool.browser-step[data-receipt-status="error"] .tool-text { color: var(--danger); }
 .entry.tool.browser-step[data-receipt-status="uncertain"] .tool-text { color: var(--warning); }
 

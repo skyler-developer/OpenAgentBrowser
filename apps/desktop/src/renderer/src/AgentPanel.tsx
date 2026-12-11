@@ -1060,24 +1060,29 @@ export const AgentPanel = forwardRef<
   /** One step of the task: a browser receipt row, or an execution node with its three blocks. */
   const renderStep = (entry: Entry) => {
     if (entry.kind === "browser") {
-      // A browser receipt is a step of the task: the same quiet row, with its issue lines and
-      // outcome notes kept underneath so a failure stays readable in place.
+      // A browser receipt is a step of the task: a quiet row whose issue lines and outcome notes
+      // sit in one inset card below it, so a failure stays readable in place.
+      const details = Boolean(entry.issues?.length || entry.incomplete || entry.receiptOutcome || entry.recovery);
       return (
         <div key={entry.key} className={`entry tool browser-step ${entry.error ? "error" : ""} ${entry.running ? "running" : ""}`} data-receipt-status={entry.receiptStatus}>
           <div className="tool-block browser-step-head">
             <span className={`dot ${entry.running ? "spin" : entry.error ? "fail" : entry.receiptStatus === "uncertain" || entry.incomplete ? "review" : "ok"}`} aria-hidden />
             <span className="tool-text">{`浏览器任务 · ${entry.incomplete ? "已结束" : entry.text}`}</span>
           </div>
-          {entry.issues?.length ? (
-            <ul className="browser-issues" aria-label="浏览器问题摘要">
-              {entry.issues.map((issue, index) => (
-                <li key={index} data-severity={issue.severity} title={browserIssueDetail(issue)}>{browserIssueLine(issue)}</li>
-              ))}
-            </ul>
+          {details ? (
+            <div className="browser-step-detail">
+              {entry.issues?.length ? (
+                <ul className="browser-issues" aria-label="浏览器问题摘要">
+                  {entry.issues.map((issue, index) => (
+                    <li key={index} data-severity={issue.severity} title={browserIssueDetail(issue)}>{browserIssueLine(issue)}</li>
+                  ))}
+                </ul>
+              ) : null}
+              {entry.incomplete ? <p className="browser-note">未收到完成结果</p> : null}
+              {entry.receiptOutcome ? <p className="browser-note">{entry.receiptOutcome}</p> : null}
+              {entry.recovery ? <p className="browser-note">{entry.recovery}</p> : null}
+            </div>
           ) : null}
-          {entry.incomplete ? <p className="browser-note">未收到完成结果</p> : null}
-          {entry.receiptOutcome ? <p className="browser-note">{entry.receiptOutcome}</p> : null}
-          {entry.recovery ? <p className="browser-note">{entry.recovery}</p> : null}
         </div>
       );
     }

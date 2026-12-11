@@ -16,8 +16,18 @@
 # ---- Tabbit 对标调研工具与抓取数据（含接口日志，仅本地）----
 /tools/tabbit-lab/
 
-# ---- 评测专区（用例/驱动/方法论/wire 证据，含登录态与模型上下文，仅本地）----
-/evaluation/
+# ---- 评测专区：驱动与方法论入库，证据/用例/README 仅本地（wire 证据含登录态与模型上下文，永不入库）----
+/evaluation/*
+!/evaluation/harness/
+!/evaluation/methodology.md
+/evaluation/harness/*
+# 已过公开边界复查的驱动与台账脚本入库；依赖本地 tools/tabbit-lab/ 的参考产品侧驱动与探针保持忽略
+!/evaluation/harness/lib.mjs
+!/evaluation/harness/lib.test.mjs
+!/evaluation/harness/ledger.mjs
+!/evaluation/harness/ledger.test.mjs
+!/evaluation/harness/run-oab.mjs
+!/evaluation/harness/mitm-capture.py
 
 # ---- 依赖与构建产物 ----
 node_modules/

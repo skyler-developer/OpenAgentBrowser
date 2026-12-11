@@ -15,6 +15,7 @@
     "typecheck": "tsc -b && pnpm --filter @oab/desktop typecheck",
     "lint": "eslint .",
     "test": "node --test \"tools/**/*.test.mjs\"",
+    "test:evaluation": "node --test \"evaluation/harness/*.test.mjs\"",
     "electron:install": "node apps/desktop/node_modules/electron/install.js",
     "verify:pi": "node packages/agent-core/verify/pi-integration.mjs",
     "verify:cdp": "pnpm --filter @oab/desktop verify:cdp",

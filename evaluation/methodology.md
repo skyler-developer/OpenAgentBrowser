@@ -1,0 +1,157 @@
+# 评测取证与对标方法论（OAB vs 参考产品）
+
+- 版本：v1.3（2026-12-11）
+- 用途：对 OAB 与参考产品（对标浏览器）做能力、速度、轮次对比评测时，**先定义证据从哪来、可信到什么程度，再跑数字**。本文沉淀 2026-12-09/10 全量对比实测（28 用例）中验证过与踩过坑的取证方式。
+- 不适用：不需要跨产品对比的单侧自测（OAB 本身只读原生日志即可）；参考产品不开放本机运行或流量不可见时，相关指标降级为「不可比」。
+
+结论沉淀位置：对比结论与优化项进 ExecPlan / ADR；本文只保留**取证方法与坑**（本文现位于 evaluation/ 评测专区，配套用例与驱动在 evaluation/{cases,harness}/，证据在 evaluation/evidence/），不保存逐次评测数据。
+
+## 1. 证据分层与对称性原则
+
+| 层 | 内容 | OAB | 参考产品（Tabbit 实测） |
+|---|---|---|---|
+| L1 wire 级 | 模型请求/响应原文、每轮工具调用、thinking | 原生日志，开箱即得 | 需代理层抓包（见 §3） |
+| L2 运行时快照 | 会话页 DOM、回复文本 | 持久化，可离线复核 | 页面会被回收，跑完即失 |
+| L3 结果级 | 墙钟耗时、页面终态、产物文件 | 双侧天然可得 | 同左 |
+
+**对称性原则**：跨产品对比指标只能取自双方都可复核的层；单侧独有的证据只用于诊断（解释为什么慢/错），不进入对比结论。反例教训：早期「轮次对比」一度用 OAB L1 对 Tabbit L3 得出结论，属于不对称证据，作废重测。
+
+## 2. OAB 侧：原生日志即证据，无需额外处理
+
+落点（dev 实例的 userData 下，目录名以本机实际为准）：
+
+- `tasks/<任务>/task.jsonl`：事件流。`kind=tool` 记录每次工具调用的名称与入参（含 `query_receipt` 的 `wait_ms`）、`durationMs`、token 用量、结果行。步数/耗时瓶颈分析用它。
+- `agent/sessions/local/*.jsonl`：pi 会话原文。完整消息链，含模型 thinking、每次 toolCall 代码与返回、回执状态。逐轮复盘用它。
+- 判定 OAB 行为时优先读这两处**原回执**，不要依赖 UI 转述（AGENTS.md 既有规则同样适用于评测）。
+
+注意：`debug-port` 文件可能滞后于实际端口；dev 重启后用 `lsof -nP -iTCP -sTCP:LISTEN | grep -i electron` 扫描最可靠。壳 UI 是单页面，所有标签页的会话 DOM 都在壳 renderer 页内（`about:blank` 原生页 + 壳绘制），驱动时勿假设每标签一个 target。
+
+## 3. 参考产品侧：CDP 抓不到 agent 通道，代理层可以
+
+实测结论（Tabbit 2.0.46，本地任务模式）：
+
+1. **CDP Network 域无效**：browser 级 `Target.setAutoAttach` + 对全部 target 开 `Network.enable` + reload 后再抓，只能看到页面资源与营销 API。原因：本地任务的控制流量走**浏览器主进程原生网络栈**，不经过任何 DevTools 可见 target；页面侧无 WebSocket/SSE。本地数据目录（`local_agent_gateway/`）只有 catalog 缓存与上传队列，不保留历史。
+2. **代理层全量可见**：该浏览器全量流量走本机 HTTP 代理（`lsof` 实证）。在代理前串 mitmproxy 即可捕获主进程通道：
+
+```sh
+# 1) 抓包代理（上游再指回本机代理）
+mitmdump -s mitm-capture.py -p 8080 --mode upstream:http://127.0.0.1:7897
+# 2) 浏览器带代理与免验签启动（免装 CA）
+open -na "<App>.app" --args --remote-debugging-port=9333 \
+  --proxy-server=127.0.0.1:8080 --ignore-certificate-errors
+```
+
+3. **通道解析口径**（Tabbit 实测，协议为纯 HTTPS）：
+   - `POST <host>/api/v1/local-agent-runtime/responses`：**每次 POST = 一轮模型往返**。body 为完整 input 数组（system prompt + 历史消息 + 本次输入）；响应为 SSE 流，`response.output_item.added` 中 `type=function_call` 即本轮工具调用（名称 + arguments），`response.output_text` 为文本输出。
+   - `POST .../audit/state/query`：执行状态高频轮询（单任务可达千次级），是墙钟的一部分，可作节奏证据。
+   - 响应流中包含全量工具目录（数十个工具定义），统计调用时须按 `output_item.added` 事件过滤，不能数整个响应里出现的工具名。
+4. **评测结束必须正常重启参考产品**（去掉 `--proxy-server` 与 `--ignore-certificate-errors`），恢复日常使用。
+
+## 4. 指标口径（双侧对齐后才可比）
+
+| 指标 | OAB 取法 | 参考产品取法 |
+|---|---|---|
+| 模型轮次 | session jsonl 的 assistant 消息数 | `responses` POST 次数 |
+| 每轮工具调用 | toolCall 条目 | SSE `output_item.added(function_call)` |
+| 每轮耗时 | 消息时间戳差 | 相邻 POST 时间戳差 |
+| 上下文完整性 | 消息链原文 | POST body input 数组 |
+| 任务墙钟 | 发送→完成（驱动计时） | 同左（注意其自报「用时」不含排队与轮询延迟，对比以墙钟为准） |
+
+公平性前提：双侧同一模型（实测将 Tabbit 本地任务从默认模型手动切到与 OAB 同代 deepseek flash）、提示词逐字一致、判定不看自述而看 DOM 终态与产物文件。
+
+## 5. 实测坑清单（复用前先读）
+
+1. **file:// 借入被拒**：OAB 本机模式只允许借入 `http(s)` 源页（安全设计）。评测 setup 页必须由本地 http server 提供；server 必须连子目录资产（如 `vendor/`）一起服务，否则组件页（canvas 终端等）静默假死，两侧都会产出「假通过」。
+2. **残留标签页污染判定**：按 URL 后缀匹配 setup 页时，先关闭同后缀旧页；「同 URL 排除」条件会漏关同 URL 旧页，导致读到上一次的 DOM 终态。
+3. **上游页面漂移**：公网页面会改版（实测 example.com 的链接文案与 h1 由其 `/s.js` 动态注入，example.org 无 h1）。期望值写死会导致正确回复被判失败；发现双侧一致「失败」时先核对该页面的当前真实 DOM。
+4. **网络瞬断归因**：DNS 污染与 API 瞬断（ENOTFOUND）会造成整批超时，属环境故障非能力差异；重跑恢复后以重跑数据为准，并在报告标注。
+5. **产物路径差异**：OAB 统一落交付根（`~/Downloads/OpenAgentBrowser/`）；参考产品落会话工作目录（可能写进任意 cwd，实测为 `~/Documents/work/data-agent-related/`）。判定前先清理双侧陈旧产物，否则存在性检查会误判；checker 检索路径需同时覆盖参考产品 agent cwd（已修）；同时注意一侧驱动的「预清理」可能误删另一侧产物——证据须在判定时即落日志。
+6. **敏感信息**：wire 抓包含登录态与 cookie，证据目录只留本地、不入 git、不进提交；报告里营销/遥测域名等无关流量脱敏或略去。
+7. **「能力失败」与「判定口径错配」必须分清**：双侧一致或单侧失败时，先核对产物是否落在 checker 之外的路径、行数口径是否把装饰行计入（实测 c32 表头外多 2 行标题行被判 FAIL，数据行实际全对；c18/c19 文件落在参考产品 agent cwd 被误判）。修复 checker 后须离线复核旧证据并修正报告结论。
+8. **OAB 侧 tools 指标口径**：run-oab 汇总的 tools 数是 UI 转写行数（≈实际调用数的 2 倍，含回执行）；跨侧工具次数对比必须用 pi session jsonl 的 toolCall 数与 wire 的 function_call 数，不要用驱动汇总值。
+9. **评测代理可读仓库与 harness 源码（证据污染）**：OAB 本机模式 bash 有全盘访问，实测 c33 代理用 lsof/ps 找到 fixture server 后 `cd` 进仓库读了 harness、cases.json 与页面源码，可能影响行为可信度。今日缓解：无（产物判定仍以 DOM 终态与文件为准，未因自述变化）；根治方向：评测在隔离的临时 checkout/独立构建上跑（P2，待用户确认）。
+10. **环境残留与超时打断**：旧 mitmdump 可能残留占用 8080（启动前先 lsof 检查）；bash 工具单命令 10 分钟上限会杀全量跑——驱动已逐用例落盘 jsonl，被杀后用 `--only` 补跑剩余用例并合并；OAB 侧首跑被杀后全量重跑，runs 目录会残留孤儿 partial 文件，归档时以完整 20 条为准。
+11. **run-tabbit 过滤 skip 用例**：`skip:"tabbit"` 的用例（如 c25）此前未在驱动中过滤，会在 Tabbit 侧误报 FAIL（已修）。
+12. **首跑超时 ≠ 能力失败**：同用例首跑超时、重跑通过属环境抖动（实测 Tabbit c33）。机制：驱动对 timeout 形失败自动重跑一次，重跑结果生效并落 `stability: "rerun-after-timeout"`，报告将此类用例单独标注为稳定性问题，不计入能力差异。
+
+## 6. 机制化工具（2026-12-11 落地，驱动的内置能力）
+
+共享库 `evaluation/harness/lib.mjs`（单测 `lib.test.mjs`），双侧驱动均已接入：
+
+- **口径归一**：每用例记录新增 `toolCalls` 字段（实际调用数）：OAB 取 pi session jsonl 的 toolCall 条目，Tabbit 取 wire（mitm.jsonl）`"type":"function_call"` 计数。报告消费 `toolCalls`；`tools`（UI 转写行数）仅作留存，坑 8 作废。Tabbit 需 mitm 抓包在跑才可得，未抓包时为 null 并提示。
+- **污染检测（隔离的检测半边）**：扫描代理侧证据（OAB session jsonl 的 tool 参数/结果；Tabbit wire req/resp body）命中 `personal/OpenAgentBrowser`、`evaluation/`、`run-oab/run-tabbit`、`mitm-capture` 等标记时，该用例标 `contaminated: true`，汇总行打印 `CONTAMINATED` 并从能力对比剔除。根治（真正隔离）需产品侧会话工作区沙箱或独立用户账号跑评测，待用户决策；在此之前检测是唯一可自动化的一半。
+- **失败证据快照**：任一用例 FAIL 时自动落 `evaluation/evidence/runs/<跑次名>/failures/<case>.json`：原始 record、代理侧 trace（session 文件路径、uiTools）、开放页面 URL、交付目录文件清单（Tabbit 侧另有 session 目录清单与 checker 搜索过的候选路径）。目的：把坑 7 的「能力失败 vs 判定口径错配」区分变成离线可判，不必重跑。快照不复制 wire body（坑 6 红线）。
+- **断点续跑**：`--out FILE` 固定跑次文件；被杀后 `--resume FILE` 续跑，已记录用例跳过（截断的末行容忍）；`--force` 全量重跑（历史行仍保留在文件里）。
+- **就绪探针与自动拉起**：`run-oab.mjs --launch`：先按 debug-port 文件与全部 Electron 监听端口探测壳 UI（避免与他人实例冲突、port 文件陈旧时不再盲目 spawn），无健康实例才 `pnpm dev`，含「0 页面闪退重试一次」与就绪超时报错；日志落 `/tmp/oab-dev-eval.log`。
+- **mitm 守卫**：`run-tabbit.mjs` 启动时检查 8080（`--mitm-port` 可改）：在听的 mitmdump 直接复用（抓包已开）；陌生进程占用则报错不杀；无抓包时 toolCalls/contaminated 口径缺失并在汇总提示。
+
+用法示例：
+
+```sh
+node evaluation/harness/run-oab.mjs --launch --out evaluation/evidence/runs/oab-YYYYMMDD.jsonl --timeout 420
+# 被杀后续跑：
+node evaluation/harness/run-oab.mjs --launch --resume evaluation/evidence/runs/oab-YYYYMMDD.jsonl
+node evaluation/harness/run-tabbit.mjs --out evaluation/evidence/runs/tabbit-YYYYMMDD.jsonl
+```
+
+## 7. 工件位置与入库边界
+
+- 入库（已过公开边界复查）：本文、共享库与台账脚本 `evaluation/harness/lib.mjs`、`ledger.mjs`、OAB 侧驱动 `run-oab.mjs`、抓包脚本 `mitm-capture.py`，以及单测 `lib.test.mjs`、`ledger.test.mjs`（`pnpm test:evaluation`，不连浏览器、不调模型）。
+- 仅本地（不入库）：用例集 `evaluation/cases/cases.json`、`evaluation/README.md`、参考产品侧驱动 `run-tabbit.mjs` 与探针 `wire-probe.mjs`（两者依赖本地的参考产品实验工具目录）、全部证据 `evaluation/evidence/`。
+- wire 证据流：`evaluation/evidence/wire/`（含完整模型上下文与登录态，永不入库）。
+- 评测报告与汇总数据：`evaluation/evidence/<跑次>/`；实验台账：`evaluation/evidence/ledger.tsv`。
+
+## 8. 固定回归组与实验台账
+
+改动是否有效，只看同一组用例在改动前后的数字，不看单次跑次，也不拿用例集滚动前后的两轮相比。
+
+**固定回归组**：用例集 `_meta.pinned` 列出的用例（共 10 个；用例上同时标 `pinned: true`，便于阅读）。它们不参与滚动淘汰，不改 prompt 与 setup；新增用例不自动加入。选取标准是核心、通用、真实会话频次高：打开页面读取、总结页面、纯问答、查事实、多标签页、表单交互、弹窗处理、表格取数计算、表格导出文件、调研后写报告。
+
+**前后对比流程**：
+
+```sh
+# 基线：环境就绪后、改动任何代码之前；每例 3 轮
+node evaluation/harness/run-oab.mjs --port <调试端口> --pinned --repeat 3 --out evaluation/evidence/runs/pinned-base-<日期>.jsonl
+node evaluation/harness/ledger.mjs add evaluation/evidence/runs/pinned-base-<日期>.jsonl --description "基线"
+# 改动后：确认 dev 实例已加载新代码（必要时重启），同一条命令换输出文件名
+node evaluation/harness/ledger.mjs add evaluation/evidence/runs/pinned-after-<日期>.jsonl --against <基线行号> --description "<本次改了什么>"
+node evaluation/harness/ledger.mjs show
+```
+
+**判定规则**（由 `ledger.mjs` 计算，不经人工判断）：
+
+1. 通过情况：某用例基线每轮都通过、改动后每轮都失败，记为回退；反过来记为改进。个别一轮失败不算。
+2. 耗时与工具调用数：把各用例的平均差异加总，与这批重复跑次自身的波动比较，超出 2.5 倍才算数；耗时按对数比较。只统计通过的轮次，因为失败轮次的耗时量的是超时而不是任务。
+3. 单个用例的差值只用于归因，不单独构成判定：3 轮下，单个用例靠偶然越过自身波动是常态（模拟中每天约有 80% 的概率出现至少一个这样的用例）。
+4. 每例只有 1 轮通过时无法估计波动，无变化判定记为 `unreliable`。
+5. 判定共四种：`improved`、`no_change`、`regressed`、`unreliable`。
+6. 被标记为上下文污染的跑次不参与判定，与能力对比剔除污染跑次的口径一致。
+
+`ledger.mjs add` 默认按上述规则自动判定；`--status` 只用于人工改判，并在改动描述里写明原因。
+
+**已知限制**：模拟显示，未改动时出现误判的概率约为 5%；只改善单个用例且幅度不大（如 30%）的改动，多数会被判为 `no_change`。判定以第一次改动后跑次为准，不为得到 `improved` 反复重跑。
+
+**处置**：
+
+- `regressed`：修复或撤回本次改动后重测，不得带着回退进入 CR。
+- `no_change`：报告里不得写成有实测收益的优化；机制归因清楚且不增加复杂度时才保留，否则撤回。
+- `unreliable`：补跑后重新判定。
+- `improved`：把逐用例对照表写入当次 report.md。
+- 当天没有落码改动时，基线行仍要记入台账，用于跟踪同一组用例的逐日趋势。
+
+**台账**：`evaluation/evidence/ledger.tsv`，只追加不修改，每次测量一行：行号、时间、提交号（工作区有未提交改动时带 `+dirty`）、跑次文件、每例轮数、通过数与总轮数、通过率、平均耗时、平均工具调用数、两项判定的统计量、判定、对照的基线行号、改动描述。平均耗时与平均工具调用数是各用例均值的平均，因此每个用例权重相同。`ledger.mjs show` 列出全部行，并给出各基线中最快与工具调用最少的一行；连续几轮基线没有改善，说明优化已经停滞。
+
+## 9. 评测器修改的提交规则
+
+评测器指 `evaluation/harness/` 下的驱动与共享库、本文的口径，以及用例集里的固定回归组。它们决定了数字怎么产生，所以不能与被它评判的产品改动混在一起。
+
+- 分开提交：一次提交只含评测器修改，或只含产品优化，不在同一提交里各改一部分。
+- 改过评测器的下一轮，在改动任何产品代码之前先重跑一次基线（即流程里的固定回归组基线），前后对比只与同一版本评测器产出的基线比较。
+- 改动固定回归组里任一用例的 prompt、setup 或判定，或增减固定用例，同样按评测器修改处理，并在 `cases.json` 的 `_meta.notes` 写明。
+
+## 更新记录
+
+- 2026-12-10 v1.0：首次沉淀。来源：28 用例全量对比（2026-12-09/10）与 Tabbit wire 抓包探通实测。
+- 2026-12-11 v1.1：新增坑 7–11（判定口径 vs 能力失败、tools 口径、评测代理读仓库、环境残留/超时打断、skip 过滤）；坑 5 补参考产品实际 agent cwd。来源：用例集 v2.0（20 例）首次双侧全量 + wire 抓包。
+- 2026-12-11 v1.2：坑 8（tools 口径）由驱动归一解决，新增坑 12（首跑超时口径）；新增 §6 机制化工具：lib.mjs 共享库（toolCalls 归一、污染检测、失败快照、续跑、就绪探针、mitm 守卫）+ 单测。后续跑次直接消费 `toolCalls`/`contaminated`/`stability` 字段。
+- 2026-12-11 v1.3：harness（除依赖本地工具的参考产品侧驱动与探针）与本文纳入 git，§7 改为入库边界；新增 §8 固定回归组与实验台账（每例 3 轮、`--pinned`/`--repeat`、按噪声判定四种结论及处置）和 §9 评测器修改的提交规则。

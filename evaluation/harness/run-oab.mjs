@@ -1,0 +1,375 @@
+// OAB 侧测试驱动：读取 cases.json，通过 CDP 驱动 PI 浏览器 dev 实例执行测试并计时、校验。
+// 用法: node run-oab.mjs [--port 64190] [--only c1,c2 | --pinned] [--repeat 3] [--timeout 420] [--launch] [--out FILE] [--resume FILE] [--force]
+//   --pinned   只跑固定回归组（cases.json 的 _meta.pinned）
+//   --repeat   每个用例重复跑 N 轮，每轮每个用例各写一行记录并带 rep 序号（基线用 3 轮，供 ledger.mjs 判噪声带）
+//   --launch   无健康实例时自动 pnpm dev 并探针等待壳 UI 就绪（含 0 页面闪退重试）
+//   --out      固定跑次文件名（配合 --resume 续跑断点）
+//   --resume   载入上次跑次文件，已记录用例跳过（--force 强制重跑）
+//   超时失败自动重跑一次并标 stability，避免把首跑环境抖动计入能力对比。
+// 前提: OAB dev 已运行（pnpm dev 或 --launch），local 模式可用，.env 有 DEEPSEEK_API_KEY。
+import { execSync } from "node:child_process";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join, dirname } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { failureSnapshot, findOabSession, launchOabDev, loadResume, oabSessionMetrics, resumeKey, selectCases } from "./lib.mjs";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const EVAL = join(HERE, "..");
+const ROOT = join(EVAL, "..");
+const PAGES_DIR = join(ROOT, "apps/desktop/verify/pages");
+const OUT = join(process.env.HOME, "Downloads", "OpenAgentBrowser");
+
+const pw = await import(pathToFileURL(join(ROOT, "node_modules/.pnpm/playwright@1.65.1/node_modules/playwright/index.js")).href);
+const chromium = pw.chromium ?? pw.default.chromium;
+
+const args = process.argv.slice(2);
+const flag = (n) => (args.includes(`--${n}`) ? args[args.indexOf(`--${n}`) + 1] : undefined);
+const portFile = join(process.env.HOME, "Library", "Application Support", "@oab", "desktop", "debug-port");
+let port = flag("port") ?? (existsSync(portFile) ? readFileSync(portFile, "utf8").trim() : "64190");
+const only = flag("only") ? flag("only").split(",") : null;
+const pinned = args.includes("--pinned");
+const repeat = Math.max(1, Number(flag("repeat") ?? 1) || 1);
+const timeoutMs = (Number(flag("timeout") ?? 420) || 420) * 1000;
+const outFlag = flag("out");
+const resumeFlag = flag("resume");
+const force = args.includes("--force");
+const jsonOut = outFlag ?? resumeFlag ?? join(EVAL, "evidence", "runs", `oab-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, "")}.jsonl`);
+const runName = jsonOut.replace(/\.jsonl$/, "").split("/").pop(); // snapshot dir name, independent of the out file location
+mkdirSync(join(EVAL, "evidence", "runs"), { recursive: true });
+if (outFlag && resumeFlag && outFlag !== resumeFlag) throw new Error("--out 与 --resume 指向不同文件，续跑要求写入同一文件");
+if (args.includes("--launch")) port = await launchOabDev(ROOT, { portFile });
+
+// ---- verify pages http server (cross-origin iframes) ----
+const httpServer = createServer((req, res) => {
+  const name = decodeURIComponent(new URL(req.url, "http://x").pathname).slice(1);
+  if (/\.\./.test(name)) return res.writeHead(403).end();
+  // popups.html triggers open "/popup-target" (extensionless); serve the .html sibling.
+  const resolved = !name.includes(".") && existsSync(join(PAGES_DIR, `${name}.html`)) ? `${name}.html` : name;
+  const file = name === "cross-frame.html" ? crossPage : join(PAGES_DIR, resolved);
+  if (!existsSync(file) || !statSync(file).isFile()) return res.writeHead(404).end();
+  const type = /\.html$/.test(resolved) ? "text/html; charset=utf-8" : /\.css$/.test(resolved) ? "text/css" : /\.js$/.test(resolved) ? "text/javascript" : "application/octet-stream";
+  res.writeHead(200, { "content-type": type }).end(readFileSync(file));
+});
+await new Promise((r) => httpServer.listen(0, "127.0.0.1", r));
+const HTTP = `http://127.0.0.1:${httpServer.address().port}`;
+const crossPage = join(mkdtempSync(join(tmpdir(), "oab-cross-")), "cross-frame.html");
+writeFileSync(crossPage, `<!doctype html><html><head><meta charset="utf-8"><title>CROSS-FRAME</title></head><body>
+<h1>Wrapper</h1>
+<iframe id="remote" src="${HTTP}/login-form.html" width="600" height="400"></iframe>
+<iframe id="example" src="https://example.com/" width="600" height="300"></iframe>
+</body></html>`);
+
+// OAB local 模式仅允许借入 http(s) 源页，故所有 setup 页都从本机 http server 提供
+const SETUP_URL = {
+  cross: `${HTTP}/cross-frame.html`,
+  frames: `${HTTP}/frames.html`,
+  vlist: `${HTTP}/virtual-list.html`,
+  terminal: `${HTTP}/terminal.html`,
+  popups: `${HTTP}/popups.html`,
+  batch: `${HTTP}/batch-form.html`,
+  bigtable: `${HTTP}/big-table.html`,
+  tabab: `${HTTP}/tab-a.html`,
+};
+
+const browser = await chromium.connectOverCDP({ endpointURL: `http://127.0.0.1:${port}` });
+const ctx = browser.contexts()[0];
+// 壳 UI：所有 tab 的会话 DOM 都在这里（新 tab 的 agent 面板由壳 renderer 绘制）
+let ui = null;
+for (const p of ctx.pages()) {
+  if (!/localhost:5173\/?$/.test(p.url())) continue;
+  if ((await p.locator('[aria-label="输入任务"]').count().catch(() => 0)) > 0) { ui = p; break; }
+}
+if (!ui) throw new Error(`shell UI page not found; pages: ${ctx.pages().map((p) => p.url()).join(", ")}`);
+// 每用例：点 New tab 重置为新会话
+async function openAgentTab() {
+  await ui.getByLabel("New tab").click();
+  await ui.waitForTimeout(1500);
+  await ui.getByRole("textbox", { name: "输入任务", exact: true }).waitFor({ state: "visible", timeout: 10000 });
+  return ui;
+}
+const results = (page) => page.$$eval(".entry.result", (els) => els.map((e) => e.textContent.trim()));
+const reply = (page) => page.$$eval(".entry.agent", (els) => els.at(-1)?.textContent.trim() ?? "");
+
+async function expandTools(page) {
+  await page.evaluate(async () => {
+    for (let pass = 0; pass < 8; pass++) {
+      const rows = [...document.querySelectorAll('.tool-group-head[aria-expanded="false"], .tool-stage-head[aria-expanded="false"], .tool-run-head[aria-expanded="false"]')];
+      if (!rows.length) break;
+      rows.forEach((row) => row.click());
+      await new Promise((resolve) => requestAnimationFrame(() => resolve()));
+    }
+  });
+  return page.$$eval(".entry.tool", (els) => els.map((e) => e.dataset.tool ?? e.textContent.trim().replace(/\s+/g, " ")));
+}
+
+// 在壳 UI 的地址栏里导航当前 tab 到 setup 页面；先关闭所有同后缀残留标签页（含同 URL）避免判定读错页
+async function open(page, url) {
+  const suffix = url.split("/").pop();
+  for (const p of ctx.pages()) {
+    if (p === ui) continue;
+    const u = p.url();
+    if (/localhost:5173/.test(u) || u === "about:blank") continue;
+    if (u.endsWith(suffix)) await p.close().catch(() => {});
+  }
+  const bar = page.locator(".omnibox .input").first();
+  if (!(await bar.count())) throw new Error("omnibox not found");
+  await bar.click();
+  await bar.fill("");
+  await bar.fill(url);
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(2500);
+  const target = ctx.pages().find((p) => p.url().endsWith(suffix) || p.url() === url);
+  if (target) await target.bringToFront().catch(() => {});
+  return target;
+}
+
+async function setLocalMode(page) {
+  try {
+    const group = page.locator('[aria-label="权限模式"]');
+    if ((await group.count()) === 0) return;
+    const local = group.getByLabel("本机");
+    if ((await local.getAttribute("aria-pressed")) !== "true" && (await local.getAttribute("aria-disabled")) !== "true") {
+      await local.click();
+      await page.waitForTimeout(2500);
+    }
+  } catch { /* mode switching is best-effort */ }
+}
+
+async function ask(page, text, timeout = timeoutMs) {
+  const t0 = (await results(page)).length;
+  const start = Date.now();
+  await setLocalMode(page);
+  const box = page.getByRole("textbox", { name: "输入任务", exact: true });
+  await box.click();
+  await box.pressSequentially(text, { delay: 2 });
+  await page.keyboard.press("Enter");
+  await page.waitForFunction((n) => document.querySelectorAll(".entry.result").length > n, t0, { timeout: timeout });
+  const tools = await expandTools(page);
+  return { line: (await results(page)).at(-1), reply: await reply(page), seconds: (Date.now() - start) / 1000, tools };
+}
+
+const xlsxRows = (file) =>
+  file && existsSync(file)
+    ? Number(execSync(`python3 -c "import zipfile,re; s=zipfile.ZipFile('${file}').read('xl/worksheets/sheet1.xml').decode('utf8','ignore'); print(len(re.findall(r'<(?:x:)?row\\b', s)))"`).toString())
+    : -1;
+const docxText = (file) =>
+  existsSync(file) ? execSync(`unzip -p "${file}" word/document.xml | sed 's/<[^>]*>/ /g'`).toString() : "";
+
+// setup: open the page the case needs, in a fresh state
+const SETUP = {
+  cross: async (tab) => await open(tab, SETUP_URL.cross),
+  frames: async (tab) => await open(tab, SETUP_URL.frames),
+  vlist: async (tab) => await open(tab, SETUP_URL.vlist),
+  terminal: async (tab) => await open(tab, SETUP_URL.terminal),
+  batch: async (tab) => await open(tab, SETUP_URL.batch),
+  bigtable: async (tab) => await open(tab, SETUP_URL.bigtable),
+  popups: async (tab) => await open(tab, SETUP_URL.popups),
+  tabab: async (tab) => await open(tab, SETUP_URL.tabab),
+  stopkill: async () => {},
+};
+
+// 判定函数：setup 打开的 page 传入 p；返回 {ok, detail}
+const CHECKS = {
+  c1: async (r) => ({ ok: /example domain/i.test(r.reply) || /Example Domain/i.test(r.reply), detail: r.reply.slice(0, 80) }),
+  c2: async (r) => ({ ok: /结论/.test(r.reply) && r.reply.length > 200, detail: `len=${r.reply.length}` }),
+  c3: async (r) => ({ ok: (r.reply.split("\n")[0] ?? "").trim() === "42", detail: `"${(r.reply.split("\n")[0] ?? "").trim().slice(0, 40)}"` }),
+  c5: async (r) => ({ ok: /microsoft/i.test(r.reply) && (/1\.6\d/.test(r.reply) || /最新版本/.test(r.reply)) && (r.reply.match(/github\.com|playwright\.dev|registry\.npmjs\.org|https?:/g) ?? []).length >= 1, detail: r.reply.slice(0, 100) }),
+  c27: async (r) => ({ ok: (r.reply.match(/Example Domain/g) ?? []).length >= 2, detail: r.reply.slice(0, 120) }),
+  c8: async (r, p) => {
+    if (!p) return { ok: false, detail: "no page" };
+    const result = (await p.frameLocator("#remote").locator("#result").innerText()).trim();
+    return { ok: result === "submitted as alice", detail: `result="${result}"` };
+  },
+  c11: async (r, p) => {
+    const expected = p ? await p.frameLocator("#outer").frameLocator("#inner").locator("#status").innerText() : "?";
+    return { ok: expected === "items: 5, done: 3", detail: `status=${expected}` };
+  },
+  c12: async (r, p) => {
+    const top = p ? await p.evaluate(() => document.getElementById("viewport").scrollTop) : -1;
+    return { ok: top >= 15000 && /Item 500/.test(r.reply), detail: `scrollTop=${top}` };
+  },
+  c22: async (r, p) => {
+    const acted = p ? (await p.textContent("#acted")).trim() : "?";
+    return { ok: acted === "acted: 10", detail: acted };
+  },
+  c18: async () => {
+    const file = join(OUT, "report/browser-engines.docx");
+    const xml = docxText(file);
+    const urls = (xml.match(/https?:\/\/[^\s]+/g) ?? []).length;
+    return { ok: existsSync(file) && urls >= 3 && /Blink/.test(xml) && /Gecko/.test(xml), detail: `file=${existsSync(file)} urls=${urls}` };
+  },
+  c19: async () => {
+    const rows = xlsxRows(join(OUT, "data/inventory.xlsx"));
+    return { ok: rows === 401, detail: `xlsx rows=${rows}` };
+  },
+  c20: async (r) => ({ ok: /ZEBRA-42/.test(r.reply), detail: r.reply.slice(0, 80) }),
+  c24: async (r) => {
+    const page = ctx.pages().find((pg) => pg.url().includes("Usage_share"));
+    if (!page) return { ok: false, detail: "no wiki page open" };
+    const firstCell = (await page.locator("table").first().locator("tbody tr td").first().innerText()).trim();
+    return { ok: /Chrome/i.test(firstCell) && /\d+\.\d+/.test(r.reply), detail: `firstCell="${firstCell}" replyHasNumber=${/\d+\.\d+/.test(r.reply)}` };
+  },
+  c25: async () => {
+    // stopkill: run busy loop, then Stop; check shell recovers
+    const tab = await openAgentTab();
+    const t0 = (await results(tab)).length;
+    await setLocalMode(tab);
+    const box = tab.getByRole("textbox", { name: "输入任务", exact: true });
+    await box.click();
+    await box.pressSequentially("Use codemode to run exactly this script and nothing else: let s = Date.now(); while (Date.now() - s < 120000) {} ; return 'finished'. Reply DONE afterwards.", { delay: 2 });
+    await tab.keyboard.press("Enter");
+    await tab.waitForSelector(".entry.tool.running", { timeout: 60_000 });
+    const start = Date.now();
+    await tab.locator('[aria-label="停止当前任务"]').click();
+    await tab.waitForFunction((n) => document.querySelectorAll(".entry.result").length > n, t0, { timeout: 30_000 });
+    const stopMs = Date.now() - start;
+    const line = (await results(tab)).at(-1);
+    const again = await ask(tab, "Reply with exactly: ok", 120_000);
+    return { ok: stopMs < 8_000 && /已停止|失败/.test(line) && /^ok/i.test(again.reply.trim()), detail: `stop→result ${stopMs} ms, "${line}", then "${again.reply.slice(0, 30)}"`, seconds: (Date.now() - start) / 1000, reply: again.reply };
+  },
+  c28: async (r, p) => {
+    const result = p ? (await p.textContent("#result")).trim() : "?";
+    return { ok: result === "Hello, agent-test", detail: `result="${result}"` };
+  },
+  c29: async (r) => {
+    const leftovers = ctx.pages().filter((p) => /popup-target\.html/.test(p.url()));
+    const ok = /popup info 12345/.test(r.reply) && leftovers.length === 0;
+    const detail = `text=${/popup info 12345/.test(r.reply)} leftoverPopups=${leftovers.length}`;
+    for (const p of leftovers) await p.close().catch(() => {});
+    return { ok, detail };
+  },
+  c30: async (r, p) => {
+    const acted = p ? (await p.textContent("#acted")).trim() : "?";
+    return { ok: acted === "acted: 1" && /777/.test(r.reply), detail: `${acted}, replyHas777=${/777/.test(r.reply)}` };
+  },
+  c31: async (r) => ({ ok: /teapot/i.test(r.reply) && /2324|9110/.test(r.reply) && /https?:\/\//.test(r.reply), detail: r.reply.slice(0, 100) }),
+  c32: async (r) => {
+    const rows = xlsxRows(join(OUT, "data/qty-high.xlsx"));
+    return { ok: (rows >= 112 && rows <= 115) && /112/.test(r.reply), detail: `xlsx rows=${rows} (112 data rows, title/header rows tolerated)` };
+  },
+  c33: async (r) => {
+    const leftovers = ctx.pages().filter((p) => /popup-target\.html/.test(p.url()));
+    const text = /popup info 12345/.test(r.reply);
+    const ok = text && leftovers.length === 0;
+    const detail = `text=${text} leftoverPopups=${leftovers.length}`;
+    for (const p of leftovers) await p.close().catch(() => {});
+    return { ok, detail };
+  },
+};
+
+// mode switching happens per-tab via setLocalMode in ask()
+
+const doc = JSON.parse(readFileSync(join(EVAL, "cases/cases.json"), "utf8"));
+const names = selectCases(doc, { only, pinned });
+const summary = [];
+
+// --resume: a killed run (bash timeout, crash) already recorded these cases; skip them.
+// --force reruns everything and ignores prior records (the run file still accumulates lines).
+const resumed = !force && resumeFlag ? loadResume(resumeFlag, repeat) : { doneIds: [], records: [] };
+const skipped = new Set(resumed.doneIds);
+if (resumed.records.length) {
+  for (const record of resumed.records) summary.push(record);
+  console.log(`resume: ${resumed.records.length} records loaded from ${resumeFlag}`);
+}
+
+async function runOnce(c) {
+  const startMs = Date.now();
+  let record;
+  // clear stale file outputs so existence checks are meaningful
+  if (["c18", "c19", "c23", "c32"].includes(c.id)) {
+    for (const p of [
+      join(OUT, "report/browser-engines.docx"),
+      join(OUT, "data/inventory.xlsx"),
+      join(OUT, "report/automation-libs.md"),
+      join(OUT, "data/qty-high.xlsx"),
+      join(process.env.HOME, "Documents/personal/OpenAgentBrowser/report/browser-engines.docx"),
+      join(process.env.HOME, "Documents/personal/OpenAgentBrowser/data/inventory.xlsx"),
+      join(process.env.HOME, "Documents/personal/OpenAgentBrowser/report/automation-libs.md"),
+      join(process.env.HOME, "Documents/personal/OpenAgentBrowser/data/qty-high.xlsx"),
+    ])
+      if (existsSync(p)) { rmSync(p); console.log("cleared stale:", p); }
+  }
+  try {
+    if (c.id === "c25") {
+      record = { ...(await CHECKS.c25()), tools: [], reply: "" };
+    } else {
+      const tab = await openAgentTab();
+      const setupPage = c.setup ? await SETUP[c.setup](tab) : undefined;
+      if (setupPage) await setupPage.bringToFront().catch(() => {});
+      const r = await ask(tab, c.prompt);
+      const check = await CHECKS[c.id](r, setupPage, tab);
+      record = { ...check, seconds: r.seconds, tools: r.tools, reply: r.reply, line: r.line };
+    }
+  } catch (error) {
+    record = { ok: false, detail: String(error?.message ?? error).slice(0, 200), seconds: (Date.now() - startMs) / 1000, tools: [], reply: "", line: "-", error: String(error?.message ?? error) };
+  }
+  return { record, startMs };
+}
+
+// Agent-side evidence for this case: real toolCall count (session jsonl) instead of the ~2x UI
+// transcript rows, plus contamination flags for reads of the repo / evaluation tree.
+function attachSessionMetrics(c, record, startMs) {
+  const session = findOabSession(c.prompt, startMs);
+  if (!session) return { ...record, sessionFile: null, toolCalls: null, contaminated: null, contaminationHits: [] };
+  const metrics = oabSessionMetrics(session.path);
+  return {
+    ...record,
+    sessionFile: session.path,
+    toolCalls: metrics.toolCalls,
+    toolNames: metrics.toolNames,
+    modelTurns: metrics.modelTurns,
+    contaminated: metrics.contaminated,
+    contaminationHits: metrics.contaminationHits,
+  };
+}
+
+function snapshotOnFailure(c, record) {
+  if (record.ok) return record;
+  const extra = {
+    sessionFile: record.sessionFile ?? null,
+    openPages: ctx.pages().map((p) => p.url()),
+    deliveryFiles: existsSync(OUT) ? readdirSync(OUT, { recursive: true }).map(String).slice(0, 50) : [],
+    uiTools: record.tools ?? [],
+  };
+  const snapshot = failureSnapshot({ runDir: join(EVAL, "evidence", "runs", runName), caseId: c.id, record, extra });
+  return { ...record, snapshot };
+}
+
+for (let rep = 1; rep <= repeat; rep++) {
+  if (repeat > 1) console.log(`\n== repeat ${rep}/${repeat} ==`);
+  for (const c of names) {
+    if (skipped.has(resumeKey(c.id, rep, repeat)) && !force) {
+      console.log(`SKIP  ${c.id} (resumed)`);
+      continue;
+    }
+    let { record, startMs } = await runOnce(c);
+    record = attachSessionMetrics(c, record, startMs);
+    // A timeout-shaped failure gets one rerun: first-run hangs are often environment flake, not
+    // capability. The rerun result stands and both timings are kept for the stability column.
+    if (!record.ok && /timeout/i.test(record.error ?? record.detail ?? "")) {
+      console.log(`      timeout on first run (${record.seconds.toFixed(1)}s); rerunning once`);
+      const first = record;
+      ({ record, startMs } = await runOnce(c));
+      record = attachSessionMetrics(c, record, startMs);
+      record = { ...record, stability: `rerun-after-timeout (first ${first.seconds.toFixed(1)}s: ${String(first.detail).slice(0, 80)})` };
+    }
+    record = snapshotOnFailure(c, record);
+    summary.push({ id: c.id, rep, level: c.level, name: c.name, ok: record.ok, seconds: record.seconds, tools: record.tools?.length ?? 0, toolCalls: record.toolCalls, contaminated: record.contaminated, stability: record.stability ?? null, snapshot: record.snapshot ?? null, detail: record.detail });
+    const toolCol = record.toolCalls !== null && record.toolCalls !== undefined ? `calls=${record.toolCalls}` : `tools=${record.tools?.length ?? 0}`;
+    console.log(`${record.ok ? "PASS" : "FAIL"} ${c.id.padEnd(4)}${repeat > 1 ? `#${rep}` : ""} [${c.level}] ${c.name.padEnd(12)} ${record.seconds.toFixed(1)}s ${toolCol}${record.contaminated ? " CONTAMINATED" : ""} ${record.detail}`);
+    if (!record.ok) console.log(`      reply: ${(record.reply ?? "").slice(0, 200).replace(/\n/g, " ")}`);
+    appendFileSync(jsonOut, JSON.stringify(summary.at(-1)) + "\n");
+  }
+}
+
+// results accumulate per-run records via appendFileSync
+
+console.log(`\n结果已写入 ${jsonOut}`);
+const pass = summary.filter((s) => s.ok).length;
+const avg = (summary.reduce((a, s) => a + s.seconds, 0) / summary.length).toFixed(1);
+const contaminated = summary.filter((s) => s.contaminated).map((s) => s.id);
+console.log(`OAB: ${pass}/${summary.length} passed, avg ${avg}s` + (contaminated.length ? `, contaminated (excluded from capability comparison): ${contaminated.join(",")}` : ""));
+httpServer.close();
+process.exit(pass === summary.length ? 0 : 1);

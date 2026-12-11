@@ -1,0 +1,180 @@
+// Unit tests for evaluation/harness/lib.mjs — no browser, no provider, no live environment.
+// Run: node evaluation/harness/lib.test.mjs
+
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+
+const { aggregateRun, compareRuns, compareStatistics, failureSnapshot, findOabSession, loadResume, oabSessionMetrics, resumeKey, selectCases, wireWindowMetrics } = await import("./lib.mjs");
+
+function tempDir() {
+  return mkdtempSync(join(tmpdir(), "oab-eval-lib-"));
+}
+
+test("oabSessionMetrics counts toolCall items, model turns, and flags contamination", () => {
+  const dir = tempDir();
+  const session = join(dir, "s.jsonl");
+  writeFileSync(session, [
+    JSON.stringify({ type: "session", cwd: "/tmp" }),
+    JSON.stringify({ type: "message", message: { role: "user", content: [{ type: "text", text: "do the thing" }] } }),
+    JSON.stringify({ type: "message", message: { role: "assistant", content: [{ type: "thinking" }, { type: "toolCall", name: "bash", arguments: { command: "cat /x" } }] } }),
+    JSON.stringify({ type: "message", message: { role: "assistant", content: [{ type: "text", text: "done" }] } }),
+    JSON.stringify({ type: "message", message: { role: "toolResult", content: "found in personal/OpenAgentBrowser/docs" } }),
+    "not json at all",
+  ].join("\n") + "\n");
+  const metrics = oabSessionMetrics(session);
+  assert.equal(metrics.toolCalls, 1);
+  assert.equal(metrics.modelTurns, 2);
+  assert.equal(metrics.toolNames.bash, 1);
+  assert.equal(metrics.contaminated, true);
+  assert.ok(metrics.contaminationHits.includes("personal/OpenAgentBrowser"));
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test("oabSessionMetrics tolerates a missing file", () => {
+  const metrics = oabSessionMetrics(join(tempDir(), "missing.jsonl"));
+  assert.equal(metrics.toolCalls, 0);
+  assert.equal(metrics.contaminated, false);
+});
+
+test("findOabSession matches the newest prompt-matching file after sinceMs", () => {
+  const dir = tempDir();
+  const old = join(dir, "old.jsonl");
+  const fresh = join(dir, "fresh.jsonl");
+  const prompt = "The active tab has a button #scripted";
+  for (const f of [old, fresh]) writeFileSync(f, JSON.stringify({ type: "message", message: { role: "user", content: [{ type: "text", text: prompt + " and more" }] } }) + "\n");
+  const now = Date.now();
+  utimesSync(old, new Date(now - 60_000), new Date(now - 60_000));
+  utimesSync(fresh, new Date(now), new Date(now));
+  assert.equal(findOabSession(prompt, now - 5000, dir).path, fresh);
+  assert.equal(findOabSession(prompt, now + 60_000, dir), null); // nothing new enough
+  assert.equal(findOabSession("completely different prompt", now - 120_000, dir), null); // no text match
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test("wireWindowMetrics counts function_call items and flags contamination in the window", () => {
+  const dir = tempDir();
+  const wire = join(dir, "mitm.jsonl");
+  const entries = [
+    { at: 1000, kind: "resp", url: "https://x/responses", body: '{"a":[{"type":"function_call"},{"type":"function_call"}]}' },
+    { at: 1005, kind: "resp", url: "https://x/responses", body: '{"a":[{"type":"function_call"}]}' },
+    { at: 2000, kind: "resp", url: "https://x/responses", body: '{"a":[{"type":"function_call"}]}' }, // outside window
+    { at: 1002, kind: "resp", url: "https://x/other", body: '{"type":"function_call"}' }, // not a responses call
+    { at: 1001, kind: "req", url: "https://x/responses", body: 'input mentions evaluation/cases' },
+  ];
+  writeFileSync(wire, entries.map((e) => JSON.stringify(e)).join("\n") + "\n");
+  const metrics = wireWindowMetrics({ fromSec: 1000, toSec: 1010, wireFile: wire });
+  assert.equal(metrics.functionCalls, 3);
+  assert.equal(metrics.responses, 2);
+  assert.equal(metrics.contaminated, true);
+  assert.ok(metrics.contaminationHits.includes("evaluation/cases"));
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test("loadResume returns records and ids, ignoring a truncated last line", () => {
+  const dir = tempDir();
+  const file = join(dir, "run.jsonl");
+  writeFileSync(file, JSON.stringify({ id: "c1", ok: true }) + "\n" + JSON.stringify({ id: "c2", ok: false }) + "\n" + '{"id": "c3", ok');
+  const { doneIds, records } = loadResume(file);
+  assert.deepEqual(doneIds, ["c1", "c2"]);
+  assert.equal(records.length, 2);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test("failureSnapshot writes a json file and returns its path", () => {
+  const dir = tempDir();
+  const path = failureSnapshot({ runDir: dir, caseId: "c33", record: { ok: false, detail: "x" }, extra: { openPages: ["about:blank"] } });
+  const snapshot = JSON.parse(readFileSync(path, "utf8"));
+  assert.equal(snapshot.case, "c33");
+  assert.equal(snapshot.record.ok, false);
+  assert.deepEqual(snapshot.extra.openPages, ["about:blank"]);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+const CASES = {
+  _meta: { pinned: ["c1", "c9"] },
+  cases: [
+    { id: "c1", prompt: "one" },
+    { id: "c2", prompt: "two" },
+    { id: "c3", prompt: "skip me" },
+    { id: "c9", prompt: "nine" },
+  ],
+};
+
+test("selectCases takes all cases, a listed subset, or the pinned set, never two selections", () => {
+  assert.deepEqual(selectCases(CASES).map((c) => c.id), ["c1", "c2", "c9"]); // skip-prompt cases stay out
+  assert.deepEqual(selectCases(CASES, { only: ["c2"] }).map((c) => c.id), ["c2"]);
+  assert.deepEqual(selectCases(CASES, { pinned: true }).map((c) => c.id), ["c1", "c9"]);
+  assert.deepEqual(selectCases({ cases: [] }, { pinned: true }), []); // no _meta.pinned
+  assert.throws(() => selectCases(CASES, { only: ["c1"], pinned: true }), /--only/);
+});
+
+test("loadResume keys repeated records per repeat and keeps single-run keys bare", () => {
+  const dir = tempDir();
+  const file = join(dir, "run.jsonl");
+  writeFileSync(file, [{ id: "c1", rep: 1 }, { id: "c1", rep: 2 }, { id: "c2" }].map((r) => JSON.stringify(r)).join("\n") + "\n");
+  assert.deepEqual(loadResume(file, 3).doneIds, ["c1#1", "c1#2", "c2#1"]); // records without rep count as repeat 1
+  assert.deepEqual(loadResume(file).doneIds, ["c1", "c1", "c2"]);
+  assert.equal(resumeKey("c1", 2, 1), "c1");
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test("aggregateRun drops contaminated records, counts the rest for pass rate and passing records only for time and calls", () => {
+  const records = [
+    { id: "c1", ok: true, seconds: 10, toolCalls: 2 },
+    { id: "c1", ok: true, seconds: 14, toolCalls: 4 },
+    { id: "c2", ok: false, seconds: 420, toolCalls: null, contaminated: true },
+    { id: "c2", ok: true, seconds: 30, toolCalls: 1 },
+    { id: "c3", ok: true, seconds: 5, toolCalls: null }, // no wire calls: time counts, calls do not
+  ];
+  const summary = aggregateRun(records);
+  assert.equal(summary.cases[0].id, "c1");
+  assert.equal(summary.cases[0].runs, 2);
+  assert.equal(summary.cases[0].passes, 2);
+  assert.equal(summary.cases[0].passRate, 1);
+  assert.deepEqual(summary.cases[0].seconds, [10, 14]);
+  assert.equal(summary.cases[0].meanSeconds, 12);
+  assert.deepEqual(summary.cases[0].toolCalls, [2, 4]);
+  assert.equal(summary.cases[0].meanToolCalls, 3);
+  assert.equal(summary.cases[1].meanSeconds, 30); // the 420s timeout is not a task duration
+  assert.deepEqual(summary.cases[1].seconds, [30]);
+  assert.equal(summary.cases[2].meanToolCalls, null);
+  assert.equal(summary.runs, 4); // the contaminated record is left out
+  assert.equal(summary.passes, 4);
+  assert.equal(summary.minRepeats, 1);
+  assert.equal(summary.passRate, 1);
+  assert.equal(summary.meanSeconds, (12 + 30 + 5) / 3); // each case weighs the same
+  assert.equal(summary.meanToolCalls, 2); // (3 + 1) / 2: the case without wire data is left out
+  assert.equal(summary.contaminatedRuns, 1);
+  assert.deepEqual(aggregateRun([]).cases, []);
+});
+
+test("compareRuns judges the summed per-case differences against the pooled run-to-run scatter", () => {
+  const run = (seconds, toolCalls) =>
+    aggregateRun(seconds.flatMap((xs, i) => xs.map((seconds, rep) => ({ id: `c${i + 1}`, rep, ok: true, seconds, toolCalls: toolCalls[i][rep] }))));
+  // Run-to-run scatter is large relative to the means, as it is in real runs.
+  const same = [[10, 22, 13], [25, 14, 21], [9, 19, 12], [30, 18, 24], [16, 27, 19]];
+  const calls = same.map((xs) => xs.map(() => 3));
+  const baseline = run(same, calls);
+  assert.equal(compareRuns(baseline, baseline), "no_change");
+  assert.equal(compareRuns(baseline, run(same.map((xs) => xs.map((x) => x * 1.1)), calls)), "no_change"); // a 10% shift for every case is within the scatter
+  assert.equal(compareRuns(baseline, run(same.map((xs) => xs.map((x) => x * 0.6)), calls)), "improved"); // every case 40% faster
+  assert.equal(compareRuns(baseline, run(same.map((xs) => xs.map((x) => x * 1.6)), calls)), "regressed");
+  const oneCase = same.map((xs, i) => (i === 2 ? xs.map((x) => x * 0.2) : xs));
+  assert.equal(compareRuns(baseline, run(oneCase, calls)), "improved"); // one case 80% faster
+  assert.equal(compareRuns(baseline, run(same, calls.map((xs, i) => (i === 1 ? xs.map(() => 2) : xs)))), "improved"); // fewer calls, no scatter
+  assert.equal(compareRuns(baseline, run(same, calls.map((xs, i) => (i === 1 ? xs.map(() => 4) : xs)))), "regressed");
+  const failing = (from, to) => ({ ...from, cases: from.cases.map((c, i) => (i === 0 ? { ...c, passes: c.runs - (to ? c.runs : 0) } : c)) });
+  assert.equal(compareRuns(baseline, failing(baseline, true)), "regressed"); // 3/3 -> 0/3
+  assert.equal(compareRuns(failing(baseline, true), baseline), "improved"); // 0/3 -> 3/3
+  assert.equal(compareRuns(baseline, { ...baseline, cases: baseline.cases.map((c, i) => (i === 0 ? { ...c, passes: 2 } : c)) }), "no_change"); // 3/3 -> 2/3 is noise
+  const single = run([[10]], [[3]]);
+  assert.equal(compareRuns(single, single), "unreliable"); // one record per side: no scatter to estimate
+  assert.equal(compareRuns(run([[10]], [[3]]), baseline), "no_change"); // the baseline's scatter is enough to judge
+  const none = (cases) => cases.map((c, i) => (i === 2 ? { ...c, passes: 0, seconds: [], toolCalls: [] } : c));
+  assert.equal(compareRuns({ ...baseline, cases: none(baseline.cases) }, baseline), "improved"); // 0/3 -> 3/3 with no baseline time to compare
+  assert.equal(compareRuns(baseline, { ...baseline, cases: none(baseline.cases) }), "regressed"); // 3/3 -> 0/3 with no after time to compare
+  assert.equal(Number.isNaN(compareStatistics({ ...baseline, cases: none(baseline.cases) }, baseline).time.t), false);
+});

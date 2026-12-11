@@ -26,6 +26,8 @@ function filterSearchableOptions(options: ReadonlyArray<SearchableOption>, norma
     : [...options];
 }
 
+const OPEN_KEYS = ["ArrowDown", "ArrowUp", "Enter", " "];
+
 /** Groups consecutive options sharing a `section`; indices are positions in the filtered list. */
 function groupSearchableOptions(filtered: ReadonlyArray<SearchableOption>): SearchableGroup[] {
   const groups: SearchableGroup[] = [];
@@ -38,16 +40,22 @@ function groupSearchableOptions(filtered: ReadonlyArray<SearchableOption>): Sear
 }
 
 // A themed dropdown for long lists (model catalog, provider catalog): same shell tokens and open/
-// flip/close behavior as SettingsSelect, plus an in-menu search field. Choosing an option is the
-// only commit path; Escape and outside presses close without changing the saved value.
-export function SearchableSelect({ id, value, options, onChange, describedBy, disabled = false, searchPlaceholder, emptyText = "无匹配项", loadingText = "正在加载…", status = "ready", onRetry, footerLabel, onFooterSelect, selectedLabel, className, forceUp = false, note }: {
+// flip/close behavior as SettingsSelect, plus an in-menu search field. With `searchable={false}`
+// the search field is left out (short menus, e.g. the Agent panel's quick model switcher) and the
+// trigger keeps focus for keyboard navigation. Choosing an option is the only commit path; Escape
+// and outside presses close without changing the saved value.
+export function SearchableSelect({ id, value, options, onChange, describedBy, disabled = false, searchable = true, searchPlaceholder, listLabel, emptyText = "无匹配项", loadingText = "正在加载…", status = "ready", onRetry, footerLabel, onFooterSelect, selectedLabel, className, forceUp = false, note }: {
   id: string;
   value: string;
   options: ReadonlyArray<SearchableOption>;
   onChange: (value: string) => void;
   describedBy?: string;
   disabled?: boolean;
+  /** `false` leaves out the search field and keeps keyboard navigation on the trigger. */
+  searchable?: boolean;
   searchPlaceholder?: string;
+  /** Accessible name of the option list; the search placeholder names it when searching. */
+  listLabel?: string;
   emptyText?: string;
   loadingText?: string;
   /** `loading` disables search and picking; `error` shows a retry instead of the list. */
@@ -79,7 +87,7 @@ export function SearchableSelect({ id, value, options, onChange, describedBy, di
   const openScrollTop = useRef(0);
 
   const selected = options.find((option) => option.value === value);
-  const normalizedQuery = query.trim().toLocaleLowerCase();
+  const normalizedQuery = searchable ? query.trim().toLocaleLowerCase() : "";
   const filtered = useMemo(() => filterSearchableOptions(options, normalizedQuery), [options, normalizedQuery]);
 
   // Clamp at the consumption point: options may shrink while the menu is open, without an effect
@@ -115,6 +123,51 @@ export function SearchableSelect({ id, value, options, onChange, describedBy, di
     setActive(index >= 0 ? index : 0);
   };
 
+  /** Arrow/Home/End/Enter/Escape/Tab handling shared by the search field and, without it, the
+   * open trigger (the only focused element in a non-searching menu, where Space also picks: the
+   * button's native click activation would otherwise close the menu instead). */
+  const onMenuKeyDown = (event: ReactKeyboardEvent<HTMLElement>, spacePicks = false) => {
+    if (event.nativeEvent.isComposing) return;
+    const key = spacePicks && event.key === " " ? "Enter" : event.key;
+    const count = filtered.length + (footerLabel ? 1 : 0);
+    if (key === "Escape") {
+      event.preventDefault();
+      // Consume Escape so the settings surface does not also close (top layer first).
+      event.stopPropagation();
+      close(true);
+    } else if (key === "ArrowDown" && count) {
+      event.preventDefault();
+      setActive((current) => (current + 1) % count);
+    } else if (key === "ArrowUp" && count) {
+      event.preventDefault();
+      setActive((current) => (current - 1 + count) % count);
+    } else if (key === "Home" && count) {
+      event.preventDefault();
+      setActive(0);
+    } else if (key === "End" && count) {
+      event.preventDefault();
+      setActive(count - 1);
+    } else if (key === "Enter") {
+      if (footerActive) {
+        event.preventDefault();
+        close(true);
+        onFooterSelect?.();
+      } else {
+        const option = filtered[activeIndex];
+        if (option) {
+          event.preventDefault();
+          choose(option);
+        }
+      }
+    } else if (key === "Tab") {
+      // In the searching form the menu holds all focusable content, so Tab closes it back onto the
+      // trigger; without the search field the trigger already holds focus, so Tab keeps its default
+      // and moves focus out while the menu closes.
+      if (!spacePicks) event.preventDefault();
+      close(!spacePicks);
+    }
+  };
+
   // Focus the search field for keyboard use and flip the menu above the trigger when the settings
   // body has no room below (same placement contract as SettingsSelect).
   useLayoutEffect(() => {
@@ -131,8 +184,11 @@ export function SearchableSelect({ id, value, options, onChange, describedBy, di
       setUp(forceUp || (above > below && below < menuRect.height));
       openScrollTop.current = (scroller ?? document.documentElement).scrollTop;
     }
-    searchRef.current?.focus({ preventScroll: true });
-  }, [open, forceUp]);
+    // The search field takes focus when present; without it the trigger takes focus, so keyboard
+    // use starts at a deterministic place however the menu was opened.
+    if (searchable) searchRef.current?.focus({ preventScroll: true });
+    else triggerRef.current?.focus({ preventScroll: true });
+  }, [open, forceUp, searchable]);
 
   // Close on presses outside the control and on ancestor scrolling (the menu is anchored to the
   // trigger, so scrolling would detach it).
@@ -179,49 +235,15 @@ export function SearchableSelect({ id, value, options, onChange, describedBy, di
 
   const onTriggerKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
     if (disabled) return;
-    if (event.key === "ArrowDown" || event.key === "ArrowUp" || event.key === "Enter" || event.key === " ") {
-      event.preventDefault();
-      if (!open) openMenu();
-    }
-  };
-
-  const onSearchKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
-    if (event.nativeEvent.isComposing) return;
-    const count = filtered.length + (footerLabel ? 1 : 0);
-    if (event.key === "Escape") {
-      event.preventDefault();
-      // Consume Escape so the settings surface does not also close (top layer first).
-      event.stopPropagation();
-      close(true);
-    } else if (event.key === "ArrowDown" && count) {
-      event.preventDefault();
-      setActive((current) => (current + 1) % count);
-    } else if (event.key === "ArrowUp" && count) {
-      event.preventDefault();
-      setActive((current) => (current - 1 + count) % count);
-    } else if (event.key === "Home" && count) {
-      event.preventDefault();
-      setActive(0);
-    } else if (event.key === "End" && count) {
-      event.preventDefault();
-      setActive(count - 1);
-    } else if (event.key === "Enter") {
-      if (footerActive) {
+    if (!open) {
+      if (OPEN_KEYS.includes(event.key)) {
         event.preventDefault();
-        close(true);
-        onFooterSelect?.();
-      } else {
-        const option = filtered[activeIndex];
-        if (option) {
-          event.preventDefault();
-          choose(option);
-        }
+        openMenu();
       }
-    } else if (event.key === "Tab") {
-      // The menu holds all focusable content; leaving it closes the menu back onto the trigger.
-      event.preventDefault();
-      close(true);
+      return;
     }
+    // In a non-searching menu the trigger stays focused and owns the option list's keys.
+    if (!searchable) onMenuKeyDown(event, true);
   };
 
   return (
@@ -232,10 +254,14 @@ export function SearchableSelect({ id, value, options, onChange, describedBy, di
         ref={triggerRef}
         className="settings-select-trigger"
         data-value={value}
-        aria-haspopup="listbox"
+        // The select-only combobox pattern: without the search field the trigger itself owns the
+        // listbox keys, so it takes the combobox role and names the active option directly.
+        role={searchable ? undefined : "combobox"}
+        aria-haspopup={searchable ? "listbox" : undefined}
         aria-expanded={open}
-        aria-controls={open ? `${id}-menu` : undefined}
+        aria-controls={open ? (searchable ? `${id}-menu` : `${id}-list`) : undefined}
         aria-describedby={describedBy}
+        aria-activedescendant={open && !searchable && filtered[activeIndex] ? `${id}-option-${activeIndex}` : undefined}
         title={selected ? selected.label : (selectedLabel ?? value)}
         disabled={disabled}
         onClick={() => (open ? close(true) : openMenu())}
@@ -250,28 +276,30 @@ export function SearchableSelect({ id, value, options, onChange, describedBy, di
         <div id={`${id}-menu`} className="settings-select-menu settings-searchable-menu" ref={menuRef}>
           {status === "ready" ? (
             <>
-              <div className="settings-select-search">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m15.5 15.5 4 4" /></svg>
-                <input
-                  ref={searchRef}
-                  type="text"
-                  value={query}
-                  placeholder={searchPlaceholder}
-                  aria-label={searchPlaceholder}
-                  role="combobox"
-                  aria-expanded="true"
-                  aria-controls={`${id}-list`}
-                  aria-autocomplete="list"
-                  aria-activedescendant={filtered[activeIndex] ? `${id}-option-${activeIndex}` : undefined}
-                  autoCapitalize="off"
-                  autoComplete="off"
-                  autoCorrect="off"
-                  spellCheck={false}
-                  onChange={(event) => onQueryChange(event.target.value)}
-                  onKeyDown={onSearchKeyDown}
-                />
-              </div>
-              <div className="settings-select-list" id={`${id}-list`} role="listbox" aria-label={searchPlaceholder} ref={listRef}>
+              {searchable ? (
+                <div className="settings-select-search">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" /><path d="m15.5 15.5 4 4" /></svg>
+                  <input
+                    ref={searchRef}
+                    type="text"
+                    value={query}
+                    placeholder={searchPlaceholder}
+                    aria-label={searchPlaceholder}
+                    role="combobox"
+                    aria-expanded="true"
+                    aria-controls={`${id}-list`}
+                    aria-autocomplete="list"
+                    aria-activedescendant={filtered[activeIndex] ? `${id}-option-${activeIndex}` : undefined}
+                    autoCapitalize="off"
+                    autoComplete="off"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    onChange={(event) => onQueryChange(event.target.value)}
+                    onKeyDown={onMenuKeyDown}
+                  />
+                </div>
+              ) : null}
+              <div className="settings-select-list" id={`${id}-list`} role="listbox" aria-label={searchPlaceholder ?? listLabel ?? "选项列表"} ref={listRef}>
                 {filtered.length ? groupSearchableOptions(filtered).map((group, groupIndex) => (
                   <div key={group.section ?? `group-${groupIndex}`}>
                     {group.section ? <div className="settings-select-group-label">{group.section}</div> : null}

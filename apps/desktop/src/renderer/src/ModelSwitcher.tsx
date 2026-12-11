@@ -1,7 +1,8 @@
 // The Agent composer's quick model switcher (ExecPlan 模型供应商目录 §5.1): a SearchableSelect
-// restyled as a quiet panel control. The menu only lists models the user can actually run —
-// built-in providers with a stored key plus custom endpoints (whose key is optional) — never the
-// full pi catalog; the full catalog lives in the settings page behind the pinned footer action.
+// restyled as a quiet panel control, without the search field — the menu only lists models the
+// user can actually run (built-in providers with a stored key plus custom endpoints, whose key is
+// optional), never the full pi catalog, so the list stays short enough to scan (the reference
+// browser's form; full-catalog browsing lives in the settings page behind the pinned footer action).
 
 import { useMemo, useRef } from "react";
 import type { CustomProviderConfig, ModelSelectionUpdate } from "../../shared/ipc";
@@ -100,13 +101,14 @@ export function ModelSwitcher({ id, view, onOpenSettings, onSave, onError }: {
       id={id}
       className="model-switcher"
       forceUp
+      searchable={false}
+      listLabel="可选模型"
       value={view ? optionValue(view.selectedModel.providerId, view.selectedModel.modelId) : ""}
       selectedLabel={selectedLabel}
       options={options}
       onChange={choose}
       status={status}
       onRetry={catalog.retry}
-      searchPlaceholder="搜索模型"
       emptyText="还没有可选模型，可先在设置中配置供应商 Key 或添加自定义端点"
       loadingText="正在读取模型…"
       note="用于之后发送的消息"

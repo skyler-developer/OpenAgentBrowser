@@ -591,13 +591,12 @@ async function verifyModelSwitcher(window, js, settingsFile) {
       menu.textContent.includes("用于之后发送的消息") &&
       [...menu.querySelectorAll("button")].some((button) => button.textContent === "管理供应商与 Key…");
   }));
-  await until("the search field takes focus when the menu opens", () => js(() => document.querySelector("#agent-model-switcher-menu input") === document.activeElement));
-  // No accent highlight: the open trigger and the focused search keep a neutral border; once the keyboard
-  // position moves off it, the current model is marked only by the check mark.
+  await until("the menu has no search field and focus stays on the trigger", () => js(() => !document.querySelector("#agent-model-switcher-menu input") && document.activeElement?.id === "agent-model-switcher"));
+  // No accent highlight: the open trigger and the moved keyboard position keep a neutral look; once
+  // the keyboard position moves off it, the current model is marked only by the check mark.
   await key("ArrowDown");
-  await until("the switcher highlights neither the search field nor the current model with the accent color", () => js(() => {
+  await until("the switcher highlights neither the trigger nor the current model with the accent color", () => js(() => {
     const root = document.querySelector(".model-switcher");
-    const search = root.querySelector(".settings-select-search");
     const selected = root.querySelector('.settings-select-option[aria-selected="true"]');
     const probe = document.createElement("span");
     probe.style.color = "var(--accent-ink)";
@@ -605,7 +604,6 @@ async function verifyModelSwitcher(window, js, settingsFile) {
     const accent = getComputedStyle(probe).color;
     probe.remove();
     return getComputedStyle(root.querySelector(".settings-select-trigger")).borderColor !== accent &&
-      getComputedStyle(search).outlineStyle === "none" && getComputedStyle(search).borderColor !== accent &&
       !selected.classList.contains("active") && getComputedStyle(selected).backgroundColor === "rgba(0, 0, 0, 0)" &&
       getComputedStyle(selected.querySelector("strong")).color !== accent &&
       getComputedStyle(selected.querySelector(".settings-select-check")).color === getComputedStyle(selected.querySelector("strong")).color;
@@ -618,11 +616,18 @@ async function verifyModelSwitcher(window, js, settingsFile) {
   await key("Escape");
   await until("Escape closes the switcher and returns focus", () => js(() => !document.querySelector("#agent-model-switcher-menu") && document.activeElement?.id === "agent-model-switcher"));
 
-  // Keyboard-only switch: search narrows, Enter picks, and the save reaches settings.json with the
-  // remembered model for the provider.
+  // Keyboard-only switch: the trigger keeps focus, the arrows move the active row (named through
+  // aria-activedescendant), Enter picks, and the save reaches settings.json with the remembered
+  // model for the provider. The selected default sits last, so one ArrowUp lands on the second
+  // custom endpoint.
   await click("#agent-model-switcher");
-  await setInput('input[aria-label="搜索模型"]', "beta");
-  await until("search narrows the switcher to one model", () => js(() => document.querySelectorAll("#agent-model-switcher-menu [role='option']").length === 1));
+  await key("ArrowUp");
+  await until("the active row is the second custom endpoint, named by the trigger", () => js(() => {
+    const trigger = document.querySelector("#agent-model-switcher");
+    const active = document.querySelector('#agent-model-switcher-menu [role="option"].active');
+    const named = trigger?.getAttribute("aria-activedescendant") ? document.getElementById(trigger.getAttribute("aria-activedescendant")) : null;
+    return active?.dataset.value === "custom-b\nmodel-b" && Boolean(trigger?.getAttribute("aria-activedescendant")) && named === active;
+  }));
   await key("Enter");
   await until("keyboard selection saves the new default", async () => {
     const saved = await readSettings();
@@ -905,7 +910,7 @@ async function verifyModelSwitcher(window, js, settingsFile) {
   // The other tabs stay (Ctrl-Tab cycling needs more than one).
   await js(() => window.oab.tabs.create());
   await until("a fresh blank tab is active", () => js(() => Boolean(document.querySelector(".agent-panel.new-tab.empty [role='textbox'][aria-label='输入任务']"))));
-  console.log("PASS: model switcher opens upward with search, keyboard, failure recovery and the settings entry; tasks show their actual model and parallel conversations never cross");
+  console.log("PASS: model switcher opens upward without a search field, keyboard, failure recovery and the settings entry; tasks show their actual model and parallel conversations never cross");
 }
 
 // Project selection through the real main/preload IPC and renderer: native cancel is a no-op, a

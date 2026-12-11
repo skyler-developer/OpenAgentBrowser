@@ -141,7 +141,7 @@
 
 ## 6. Electron 实现边界
 
-- `WebContentsView` 是原生视图，React 不能靠 `z-index` 盖在它上面。设置、历史、下载等需占网页区域的壳内页面，按照 [源码地图的 Shell UI 约定](../../ARCHITECTURE.md#shell-ui-chrome-aligned-tabbit-shaped-agent-panel) 由主进程隐藏或替换页面视图；打开、切换、关闭时要验证没有闪黑、露出底层网页或点击穿透。不能保证同步时，优先即时切换，省略跨区域动画。需要盖在网页之上的小浮层（站点信息、地址栏建议下拉）同样由主进程用独立的原生视图叠在页面之上，壳层只保留状态与焦点，见 [ARCHITECTURE.md](../../ARCHITECTURE.md#shell-ui-chrome-aligned-tabbit-shaped-agent-panel)。
+- `WebContentsView` 是原生视图，React 不能靠 `z-index` 盖在它上面。设置、历史、下载等需占网页区域的壳内页面，按照 [源码地图的 Shell UI 约定](../../ARCHITECTURE.md#shell-ui-chrome-aligned-tabbit-shaped-agent-panel) 由主进程隐藏或替换页面视图；打开、切换、关闭时要验证没有闪黑、露出底层网页或点击穿透。不能保证同步时，优先即时切换，省略跨区域动画。需要盖在网页之上的小浮层（站点信息、地址栏建议下拉、悬停链接的状态气泡）同样由主进程用独立的原生视图叠在页面之上，壳层只保留状态与焦点，见 [ARCHITECTURE.md](../../ARCHITECTURE.md#shell-ui-chrome-aligned-tabbit-shaped-agent-panel)。
 - 影响网页矩形的几何（标签栏、书签栏、侧栏）使用共享 `LAYOUT` 与 `contentBounds` 契约。不要在渲染端单独给侧栏 `width` 加过渡；默认先同步真实布局，动效只在壳内区域发生。拖拽柄留在侧栏内，拖动时同步调整原生网页，不靠隐藏网页或定时 IPC 模拟逐帧滑入。
 - 优先复用 React 组件、`app.css` / `agent-panel.css` 的语义变量和现有状态；视觉层不另存一份权限或任务状态。通用样式优先共用，不为了常规动效引入动画库。
 - 键盘焦点、原生菜单、真实页面边界和窗口行为不能用普通网页预览代替验收；必须在真实 Electron 窗口覆盖受影响路径。

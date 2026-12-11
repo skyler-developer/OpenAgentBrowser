@@ -1,5 +1,6 @@
 // Deliverable tools for the local mode: create_docx and create_xlsx. The agent passes structured
-// content; the files are written under the deliverables directory only, and every produced file is
+// content; the files are written under the session's working directory (the selected project, else
+// the deliverables directory), and every produced file is
 // reported so the shell can show it. Plain text, markdown and self-contained HTML go through pi's
 // built-in `write` tool instead.
 

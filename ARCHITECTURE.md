@@ -53,7 +53,7 @@ apps/desktop/            Electron shell
     product-plugins/     static registration list; imports plugin packages and their CSS by package name
     installed-plugin-ui/ settings UI and subscriptions for sandboxed third-party plugins
   src/shared/            IPC channel names, payload shapes and the LAYOUT constants shared with the main process
-  verify/                Electron checks; extensions*.cjs covers local MV3 and opt-in real-store verification;
+  verify/                Electron checks; store-extensions.cjs covers local MV3 and opt-in real-store verification;
                          composer.cjs drives the Lexical composer for the scripts; composer-images.cjs drives pasted
                          images through the real agent to a local fake model
 packages/agent-core/     Agent core on the pi SDK. No Electron, no Playwright.
@@ -70,12 +70,13 @@ packages/agent-core/     Agent core on the pi SDK. No Electron, no Playwright.
   src/fork-session.ts    forks a saved session file whole or up to a user turn; the source is never modified
   src/interrupted-reply.ts re-injects a stopped turn's partial text so "继续" resumes it (idempotent)
   src/tab-title.ts       bounded tab-title fetch for task inventories (5 s cap, degrades to URL)
-  src/deliverables.ts    create_docx / create_xlsx tools, written under the deliverables directory only
+  src/deliverables.ts    create_docx / create_xlsx tools, written under the session's working directory —
+                         the selected project, else the deliverables directory (~/Downloads/OpenAgentBrowser)
   src/prompt.ts          Personas per mode: CHAT_PROMPT (read and browse), LOCAL_PROMPT (act)
   src/protocol.ts        MessagePort message shapes between shell and agent (types only)
   src/model-catalog.ts   Offline pi provider/chat-model catalog and single-key eligibility rules
   src/model-discovery.ts Explicit OpenAI/Anthropic custom-endpoint model discovery
-  src/worker.ts          Utility-process entry: owns the BrowserAdapter and the pi session
+  src/worker.ts          Utility-process entry: hosts the BrowserAdapter and one pi session per conversation
   src/working-directory.ts Resolves one conversation's validated project cwd or legacy mode fallback
   verify/                Phase 1 script, the phase 4 agent worker, and the capability benchmark driver (bench.mjs)
 packages/browser-adapter/ Browser access layer. The only place that imports Playwright.
@@ -97,7 +98,7 @@ top-level patches/       pnpm patches: electron-chrome-extensions, electron-chro
 ```
 +--------------------- apps/desktop (Electron) --------------------+
 |  main process: window, TabManager, remote debugging :PORT        |
-|     ^  IPC (tabs)                  | MessagePort (tabs, confirm)   |
+|     ^  IPC (tabs)                  | MessagePort (tabs)            |
 |  renderer (React)                 v                               |
 +-------------------------------- agent utility process -----------+
 |  agent-core (pi session, tools, codemode)                        |
@@ -180,15 +181,16 @@ turn and its result. Conversations belong to tabs (ADR 0020): switching tabs swa
 tab's conversation, and a tab that never sent one stays in its default state instead of showing
 another tab's conversation. Each conversation owns its composer snapshot across tab, history, fork,
 regeneration and deletion-driven switches. Choosing a mode returns focus to the composer; Escape
-closes the reference picker from either the toolbar or editor and returns focus there. 新对话 stays
-available in every header state, including the empty new tab. The composer also has a project menu (ADR 0016): open a native folder or search the 24
+closes the reference picker from either the toolbar or editor and returns focus there. 新对话 lives
+in the sidebar header in every state, including the empty new tab; the session surface itself has no
+page header (guidelines §4.3) — its only control is the top-left 展开侧边栏 toggle, and 新对话与搜索对话 sit inside the collapsible sidebar's own header. The composer also has a project menu (ADR 0016): open a native folder or search the 24
 recent projects, with a no-project fallback. Empty drafts change in place; choosing another project in
 an existing conversation opens a new draft and leaves running work in the background. At 280px the
 project stays beside mode/send and the model/token row wraps below instead of overflowing. The history
 drawer uses the same structure: back to the conversation, an 全部/对话/本机
 scope filter, title search, and date-grouped rows (今天/昨天/近 7 天/更早) carrying a status dot and a
-relative time instead of cards. On the new-tab surface the drawer is a left column behind one header
-toggle (the composer stays usable beside it); its edge drags between 240 and 480px (capped at 45% of
+relative time instead of cards. On the new-tab surface the drawer is a left column behind the single
+top-left 展开侧边栏 control (the composer stays usable beside it); its edge drags between 240 and 480px (capped at 45% of
 the surface) and the width persists in settings; the narrow sidebar keeps the full overlay with a
 back button. In native macOS fullscreen the system hides the traffic lights
 until the menu bar reveals; the shell draws stand-in lights in the strip's clearance and blanks
@@ -226,7 +228,7 @@ The [parity matrix](docs/reference/ui-parity-matrix.md) keeps specs, acceptance 
 - **Page services (E)**: the page context menu follows `context-menu` params (link / image / selection / blank / text field). ⌘F uses `findInPage` with a shell findbar (x/y count, ⌘G / ⇧⌘G, Esc clears). Per-site zoom persists in `zoom.json`. Permission requests go through a session-level handler into a renderer dialog (allow once / always / deny). Failed main-frame loads render `navigation-error` in the shell (above). `will-prevent-unload` uses a blocking dialog, HTTP auth an inline form in the header, and ⌘P the system print panel.
 - **History, bookmarks, downloads (H)**: ⌘Y opens the grouped history page with search, single delete and clear. ⌘D and the address-bar star stay in sync through `bookmarks.onChanged`. The bookmarks bar is a 32px band whose favicons fall back from the icon captured at bookmark time to `/favicon.ico` to an initial-letter block. Downloads show a bottom-right bubble plus a ⌘⇧J list page, and files land in the system Downloads folder.
 - **Navigation and windows (G)**: `target=_blank` and `window.open` open beside the opener instead of in a new window, and a popup-style `about:blank` is not overwritten by the new-tab surface. In the address bar ⌘-Enter opens in the background, ⌘⇧-Enter in the foreground and ⌥/⇧-Enter in a new window; ⌘-clicking a suggestion or history row opens in the background and ⌘⇧V pastes and opens. Esc stops loading, ⌘⌥←/→ switch tabs and ⌘←/→ go back/forward. ⌘T opens to the right of the current tab while the strip's `+` appends. The window title follows the page, and closing a tab returns to the opener or else the right neighbour. A tab dragged out of the window opens a new window, one dragged into another window joins it, and a link dragged onto the strip opens a tab. `mailto:` / `tel:` hand off to the system after confirmation (typing them in the address bar does not ask), certificate errors offer "仍要访问" remembered per host until quit, and dropped files or `file://` links open a new tab.
-- **Agent panel (F)**: see above. Execution steps render as a pill row (icon, action, status, duration, chevron; the raw tool name stays in `title` and `data-tool`) that expands into one tinted block holding the command, its return value (capped at 256px with internal scrolling and an expand/collapse toggle for long output) and the exit code when the tool reported one; the node expands while running and collapses when it ends. The `tool` event carries `exitCode`, `input` is no longer cut to 200 characters and `output` is the tool's own return text.
+- **Agent panel (F)**: see above. Execution steps render as four layers (DESIGN §7.6): a turn row (title → chevron → `用时 …`), per-phase rows (category icon + summary + real status), same-kind aggregate rows (`名称 ×N`, only when a kind repeats, their container capped at 384px with internal scrolling) and command nodes. A command node is the pill row (icon, action, status, duration, chevron; the raw tool name stays in `title` and `data-tool`) that expands into one tinted block holding the command, its return value — by default only the latest segment (last 12 lines, at most 2000 characters), capped at 256px with internal scrolling and an expand/collapse toggle for long output — and the exit code when the tool reported one; the node expands while running and collapses when it ends. The `tool` event carries `exitCode`, `input` is no longer cut to 200 characters and `output` is the tool's own return text.
 - **Settings (S)**: the left navigation has five groups including plugins, with cross-group search and centred group cards; ordinary preferences save immediately, text saves on blur or Enter, API keys save separately and never echo a stored value, and clearing browsing data confirms in place. Model settings use a searchable provider/model dropdown plus the custom-provider modal described under "User data and settings".
 
 ## Boundaries (enforced by ESLint, asserted by `pnpm test`)
@@ -259,7 +261,11 @@ Run from the repository root with Node 24 (`.nvmrc`) and the pnpm version pinned
 | `pnpm verify:cdp` | Phase 2 check: Playwright over CDP from a utility process (opens a window briefly) |
 | `pnpm verify:task-browser` | Real shell, utility, pi and scoped REPL with loopback fixtures: HTTP/API/navigation issues, auth handoff, content review, async receipts, deadline/Stop recovery, roles, tab inventory, reuse of kept result pages, settling a duplicate onto the original tab, idempotency and chat parity |
 | `pnpm verify:agent` | Historical Phase 4 real-model fixture for the mirror/codemode path (needs `DEEPSEEK_API_KEY` in `.env`); not an acceptance check for the current local REPL |
-| `pnpm verify:bench [--repeat N] [--only a,b] [--json file]` | Historical capability suite against a running shell. Some fixtures assume the older mirror/codemode tools or changes to the original tab. They need adaptation before comparing real-model local REPL performance. |
+| `pnpm verify:extensions` | Real Electron check of the bundled/local MV3 extension lifecycle: install, disable/enable restore across process boundaries, one disposable profile; `OAB_VERIFY_EXTENSION_DIR` opts into an unpacked third-party smoke, `OAB_VERIFY_EXTENSION_DNR=1` adds modifyHeaders |
+| `pnpm verify:extensions:store` | Opt-in network check against the real Chrome Web Store (store markup, versions and remote rules can change; kept separate from the deterministic suite) |
+| `pnpm verify:ui` | Built shell in Electron with a disposable profile and local pages: tab visuals, shell surfaces and the panel (stubs the model catalog and never starts the agent) |
+| `pnpm test:evaluation` | `node --test` over the evaluation harness (`evaluation/harness/*.test.mjs`) |
+| `pnpm verify:bench [--repeat N] [--only a,b] [--json file]` | Historical capability suite against a running shell. Some fixtures assume the older mirror/codemode tools or changes to the original tab. They need adaptation before comparing real-model local REPL performance. Requires `DEEPSEEK_API_KEY` in `.env` and a prior `pnpm --filter @oab/desktop vendor`; the `<debugPort>` argument is optional (the port is auto-read from the debug-port file). |
 | `pnpm --filter @oab/desktop verify:images` | After `pnpm build`: pasted images in the composer through the real agent process to a local fake model — attachment cards (thumbnail + file name, `Remove`, hover preview, focusable removal), image-only send, the wire request, the user bubble, history replay, the text-only-model guard and the 280/360/560px sidebars (opens a window briefly; `shell-ui.cjs` stubs the catalog and never starts the agent, so real-agent checks go here) |
 | `node packages/agent-core/verify/cross-gate.mjs <debugPort>` | Historical hard-gate fixture for a cross-origin iframe, not evidence of a browser-side hard gate in local REPL mode |
 
@@ -322,7 +328,7 @@ Each prompt ends with an outcome summary in the panel, alongside elapsed time an
 - shell -> agent: `init` (debugging port, agent settings — selected provider/model/key, `workspaceDir`, `blockedSites` —, agent directory, the window's network log directory), `settings` (on every change; releases idle conversations and retires stale running ones after completion), `tabs`, `prompt` (mode, optional conversation file, main-validated `projectPath`, optional `taskDir` and `sourcePage` for local runs, `images` as base64 of the pasted originals, page `references` and structured `htmlContent`, optional `continued` marker for history continuations, optional `provider`/`apiKey` override for regenerate-with-another-model), `reset`, `release` (dispose one idle conversation before the shell deletes its session file), `cancel`, `fork` (copy a saved session file whole or up to a user turn, request-ID based), request-ID-based `modelCatalog.list` / `modelCatalog.discover`, and `task.browser.response` / `task.browser.targets` / `task.browser.sourceResult` answering the transport requests below
 - agent -> shell: `ready`, `tabs.request`, `task.browser.command` / `task.browser.readSource` / `task.browser.close` / `task.browser.finish` (the local-mode transport the REPL thread drives through the shell's `TaskBrowser`), `fork.result` (turn counts so the shell can refuse a misaligned fork) / `fork.failure`, catalog/discovery responses, and `event` carrying one `AgentEvent` tagged with the owning prompt id (`null` only outside any prompt): `model` (the prompt's provider/model snapshot), `tool` (raw name, arguments and a scrubbed result summary), assistant `message`, transient `text_delta` streaming, `usage`, `handoff`, `blocked`, `file`, `session`, `done`, `cancelled`, `error`, plus shell-synthetic `queued` / `queued-dropped` (never sent by the worker). The model event is task metadata, not a chat message; `browser-receipt` events carry the receipt snapshots described under Browser tools.
 
-Stop is two-step: `cancel` asks the session to abort; if it has not finished within 2 s the shell kills the process — a last resort for a stuck worker that also ends every other conversation running in it (ADR 0020's parallel sessions die with it, each recorded as failed). The next prompt starts a fresh one. Verified with the process frozen: the panel reports `失败 · agent process stopped` about 4 s after Stop and the next prompt works.
+Stop is two-step: `cancel` asks the session to abort; if it has not finished within 2 s the shell kills the process — a last resort for a stuck worker that also ends every other conversation running in it (ADR 0020's parallel sessions die with it, each recorded as failed). The next prompt starts a fresh one. Verified manually with the process frozen (not script-checked): the panel reports `失败 · agent process stopped` about 4 s after Stop and the next prompt works.
 
 pi drops a stopped (aborted) assistant turn from the next request's context by design, so the model cannot see what it already wrote. Before each prompt the worker re-injects the interrupted draft as a custom, UI-hidden message (`salvageInterruptedReply`), so "继续" resumes the partial text; the check is idempotent and also runs on a session reloaded from disk after a kill.
 
@@ -351,7 +357,7 @@ Everything lives under Electron's `userData` (`~/Library/Application Support/PI 
 
 | Path | What | Cleared by |
 |---|---|---|
-| `settings.json` | selected provider/model, model memory per provider, custom providers, default mode, deliverables directory, blocked sites | — |
+| `settings.json` | selected provider/model, model memory per provider, custom providers, default mode, workspace dir (deliverables fallback), blocked sites, history drawer width (`historyColumnWidth`), quit warning, search engine, full-URL display, bookmarks bar, tab layout, theme, panel width | — |
 | `projects.json` | stable project ids, canonical paths, names, recent order and default for new conversations (max 24; retained task history re-registers an evicted project on resume) | 选择「不关联项目」只清默认，不删除最近记录 |
 | `secrets.json` | API keys by provider id, encrypted with Electron `safeStorage` (OS keychain); saved keys never return to the renderer | 保存新 Key / 清除 Key / 删除自定义供应商 |
 | `Partitions/oab-main` | the persistent browser profile (logins, storage, cache); temporary windows use in-memory `oab-temp-*` partitions | 设置 → 清除浏览数据 |

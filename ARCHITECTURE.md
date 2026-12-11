@@ -25,16 +25,26 @@ apps/desktop/            Electron shell
     agent.ts             AgentProcess: forks the agent utility process and relays MessagePort events
     task-browser.ts      local-mode target ownership and page-scoped CDP over the agent MessagePort
     settings.ts          settings.json / secrets.json (safeStorage) and the dev .env loader
+    keychain.ts          OS-keychain adapter SettingsStore uses to encrypt provider keys
+    discovery-request.ts hardened model-discovery requests (keeps a stored key from being redirected to another endpoint)
+    status-bubble.ts     link status bubble: Chrome-style docked view at the page area's bottom-left
     task-store.ts        task records (task.json + task.jsonl, newest 500; pasted images stored beside them)
+    prompt-references.ts trust-boundary validation of the page-reference payloads a prompt IPC carries
     prompt-images.ts     validation of the images a prompt IPC carries, and their task-directory file names
     project-store.ts     canonical local projects, recent order and default selection (projects.json, newest 24)
     network-log.ts       per-tab API log (ADR 0008): CDP Network session per page view -> index.jsonl + <seq>.json / .jsonl
   src/preload/           Sandboxed preload exposing window.oab.{tabs,omnibox,agent,history,browserHistory,
-                         bookmarks,downloads,permissions,settings,projects,shell,plugins,chromeExtensions};
-                         extension-compat.ts aligns browser.* with the enhanced chrome.* APIs
+                         bookmarks,downloads,permissions,auth,settings,projects,shell,plugins,chromeExtensions};
+                         three standalone globals (window.oabSiteInfo, window.oabOmniboxPopup,
+                         window.oabStatusBubble) feed the site-info panel, omnibox suggestions and the
+                         status bubble; extension-compat.ts aligns browser.* with the enhanced chrome.* APIs
   src/renderer/src/      React shell and UI composition
     main.tsx, App.tsx     app assembly, window snapshot, slot geometry and capability injection
     AgentPanel.tsx       conversation, task events, shared session-bar toolbar (reference, mode pills, project, model); mirrors the composer draft and sends it; Markdown.tsx renders safe Markdown
+    conversations.ts     ConversationStore (ADR 0020): one snapshot per conversation, pure reducer over task events; routes task-less queued-dropped events by session file
+    agent-entries.ts     pure entry model for the panel: one entry per user message, mode line, tool call and receipt
+    HistoryDrawer.tsx    history drawer: search, scope filter and continuation of a past conversation
+    ModelSwitcher.tsx    composer model quick switcher (no search box, A12); the regenerate-with-another-model entry lives in AgentPanel
     Composer.tsx         the composer: Lexical plain-text editor; pasted images become attachment cards above the text (React state, not editor nodes); reports the draft
     PanelIcon.tsx        the panel's stroke icons
     ProjectPicker.tsx    recent-project/native-folder menu; ConversationStore fixes the project per conversation
@@ -48,12 +58,18 @@ apps/desktop/            Electron shell
                          images through the real agent to a local fake model
 packages/agent-core/     Agent core on the pi SDK. No Electron, no Playwright.
   src/index.ts           createBrowserAgentSession: pi session with coding-agent defaults off
-  src/browser-tools.ts   Browser tools as a pi extension, mirroring Playwright's page API (BROWSER_TOOL_NAMES)
+  src/browser-tools.ts   Browser tools as a pi extension, mirroring Playwright's page API (CHAT_TOOL_NAMES;
+                         the exported BROWSER_TOOL_NAMES superset is currently unused)
   src/permission-gate.ts Minimal URL-allowlist policy on the tool_call event (unused; kept as a verified example)
   src/terminal-gate.ts  The local bash destructive-command gate (ADR 0006 / 0018)
   src/browser-repl*.ts   per-task Playwright REPL thread, queued/running waits, deadline/Stop and persistent receipts
   src/browser-evidence.ts runtime navigation/network/page issues, outcome, recovery and page roles
   src/browser-js-tool.ts  the local browser_js tool, including query_receipt and structured receipt events
+  src/references.ts      resolves the pages a prompt references into inline content (bounded reads, 15 s each)
+  src/site-blocklist.ts  user-declared off-limits domains; tool-level refusal in chat, navigation checks in local
+  src/fork-session.ts    forks a saved session file whole or up to a user turn; the source is never modified
+  src/interrupted-reply.ts re-injects a stopped turn's partial text so "继续" resumes it (idempotent)
+  src/tab-title.ts       bounded tab-title fetch for task inventories (5 s cap, degrades to URL)
   src/deliverables.ts    create_docx / create_xlsx tools, written under the deliverables directory only
   src/prompt.ts          Personas per mode: CHAT_PROMPT (read and browse), LOCAL_PROMPT (act)
   src/protocol.ts        MessagePort message shapes between shell and agent (types only)
@@ -64,6 +80,7 @@ packages/agent-core/     Agent core on the pi SDK. No Electron, no Playwright.
   verify/                Phase 1 script, the phase 4 agent worker, and the capability benchmark driver (bench.mjs)
 packages/browser-adapter/ Browser access layer. The only place that imports Playwright.
   src/index.ts           BrowserAdapter: connect over CDP, tab registry, tab -> Page by target id
+  src/page-context.ts    generic DOM -> markdown renderer plus per-site content recipes (bilibili etc.)
   verify/                Utility-process CDP worker used by the phase 2 verification
 packages/plugin-sdk/     Public product UI contracts and theme defaults; no desktop or Electron dependency
 packages/plugin-top-tabs/ Default horizontal tab view
@@ -71,6 +88,8 @@ packages/plugin-vertical-tabs/ Default vertical tab view
 packages/plugin-tab-groups/ Optional provider for both tab regions
 tools/                   Repository-level tests (package boundary rules)
 docs/reference/          Tracked desktop UI and interaction guidelines; not part of the build
+evaluation/              Cross-version capability/latency harness and archived evidence runs
+top-level patches/       pnpm patches: electron-chrome-extensions, electron-chrome-web-store
 ```
 
 ## Process model (ADR 0003)
@@ -300,8 +319,8 @@ Each prompt ends with an outcome summary in the panel, alongside elapsed time an
 
 `packages/agent-core/src/protocol.ts`. The main process forks `@oab/agent-core/worker` (resolved by path, never imported), hands it a `MessagePort`, and then:
 
-- shell -> agent: `init` (debugging port, selected provider/model/key, agent directory, the window's network log directory), `settings` (on every change; releases idle conversations and retires stale running ones after completion), `tabs`, `prompt` (mode, optional conversation file, main-validated `projectPath`, optional `images` as base64 of the pasted originals, optional page `references` and structured `htmlContent`), `reset`, `cancel`, and request-ID-based `modelCatalog.list` / `modelCatalog.discover`
-- agent -> shell: `ready`, `tabs.request`, catalog/discovery responses, `event` (`model` (the prompt's provider/model snapshot), `tool`, assistant `message`, `usage`, `handoff`, `blocked`, `file`, `session`, `done`, `cancelled`, `error`). Tool events include the raw name, arguments and a scrubbed result summary; the model event is task metadata, not a chat message.
+- shell -> agent: `init` (debugging port, agent settings — selected provider/model/key, `workspaceDir`, `blockedSites` —, agent directory, the window's network log directory), `settings` (on every change; releases idle conversations and retires stale running ones after completion), `tabs`, `prompt` (mode, optional conversation file, main-validated `projectPath`, optional `taskDir` and `sourcePage` for local runs, `images` as base64 of the pasted originals, page `references` and structured `htmlContent`, optional `continued` marker for history continuations, optional `provider`/`apiKey` override for regenerate-with-another-model), `reset`, `release` (dispose one idle conversation before the shell deletes its session file), `cancel`, `fork` (copy a saved session file whole or up to a user turn, request-ID based), request-ID-based `modelCatalog.list` / `modelCatalog.discover`, and `task.browser.response` / `task.browser.targets` / `task.browser.sourceResult` answering the transport requests below
+- agent -> shell: `ready`, `tabs.request`, `task.browser.command` / `task.browser.readSource` / `task.browser.close` / `task.browser.finish` (the local-mode transport the REPL thread drives through the shell's `TaskBrowser`), `fork.result` (turn counts so the shell can refuse a misaligned fork) / `fork.failure`, catalog/discovery responses, and `event` carrying one `AgentEvent` tagged with the owning prompt id (`null` only outside any prompt): `model` (the prompt's provider/model snapshot), `tool` (raw name, arguments and a scrubbed result summary), assistant `message`, transient `text_delta` streaming, `usage`, `handoff`, `blocked`, `file`, `session`, `done`, `cancelled`, `error`, plus shell-synthetic `queued` / `queued-dropped` (never sent by the worker). The model event is task metadata, not a chat message; `browser-receipt` events carry the receipt snapshots described under Browser tools.
 
 Stop is two-step: `cancel` asks the session to abort; if it has not finished within 2 s the shell kills the process — a last resort for a stuck worker that also ends every other conversation running in it (ADR 0020's parallel sessions die with it, each recorded as failed). The next prompt starts a fresh one. Verified with the process frozen: the panel reports `失败 · agent process stopped` about 4 s after Stop and the next prompt works.
 

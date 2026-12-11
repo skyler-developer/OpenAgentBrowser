@@ -1,6 +1,6 @@
 ---
 name: OpenAgentBrowser Design System
-version: "1.5"
+version: "1.6"
 description: 克制、清晰、可访问的桌面浏览器与 Agent 工作区视觉系统。
 colors:
   window:

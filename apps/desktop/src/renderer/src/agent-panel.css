@@ -217,7 +217,7 @@
 .message-time { flex: none; white-space: nowrap; color: var(--muted); font-size: 12px; line-height: 16px; }
 .entry.agent { align-self: stretch; padding: 0 8px; background: none; font-size: 15px; line-height: 26px; }
 .entry.agent .md > * + * { margin-top: 8px; }
-.entry.agent.error, .entry.result.error, .entry.tool.error .tool-block { color: var(--danger); }
+.entry.agent.error, .entry.result.error, .entry.tool.error .tool-block, .entry.tool.error .tool-toggle, .entry.tool.error .tool-toggle .tool-state, .entry.tool.error .tool-toggle .tool-time { color: var(--danger); }
 .entry.mode { align-self: stretch; padding: 0 8px; color: var(--muted); font-size: 12px; line-height: 16px; text-align: left; }
 .entry.result { display: flex; align-items: center; justify-content: flex-start; gap: 7px; padding: 0 8px; color: var(--muted); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; }
 .entry.result.warn { color: var(--warning); }

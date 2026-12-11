@@ -969,6 +969,8 @@ export class ShellApp {
 
   private extensionHost(): ChromeExtensionHost {
     if (!this.chromeExtensions) throw new Error("扩展宿主尚未就绪");
+    const startError = this.chromeExtensions.startupError();
+    if (startError) throw new Error(`扩展宿主启动失败：${startError}`);
     return this.chromeExtensions;
   }
 

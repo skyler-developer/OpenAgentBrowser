@@ -328,7 +328,7 @@ The draft is also sent in its structured form (`htmlContent`, `segmentsHtml` in 
 
 ## User data and settings
 
-Everything lives under Electron's `userData` (`~/Library/Application Support/@oab/desktop` on macOS):
+Everything lives under Electron's `userData` (`~/Library/Application Support/PI 浏览器` on macOS, derived from `app.setName("PI 浏览器")` in `src/main/index.ts`):
 
 | Path | What | Cleared by |
 |---|---|---|
@@ -370,7 +370,7 @@ Every page view gets a CDP `Network` session through `webContents.debugger` (`ne
 - Writes go through one async queue per tab; a finished line waits up to 2 s for earlier requests still in flight, so the index stays in seq order.
 - Caps: the index is cut to the newest 1500 requests at 2000 lines (their detail files go too); frame files stop at 20 MB.
 - The agent reads the log with pi's `read` (both modes) or `bash` (local mode); the directory is passed in `init.networkDir` and spelled out in the system prompt (`networkLogSection`). There is no dedicated tool.
-- Verified by a standalone Electron check (26 checks: masking, truncation, binary, redirect, WS/SSE, ordering, compaction, close cleanup) and `node packages/agent-core/verify/network-log-session.mjs` (chat session exposes `read`, prompts carry the directory). A real-model run of a diagnosis prompt is still open.
+- Verified by `node packages/agent-core/verify/network-log-session.mjs` (chat session exposes `read`, prompts carry the directory). The original standalone Electron check (masking, truncation, binary, redirect, WS/SSE, ordering, compaction, close cleanup) is not checked in, so those behaviours have no automated regression; a real-model run of a diagnosis prompt is still open.
 
 ## Build outputs and resolution
 

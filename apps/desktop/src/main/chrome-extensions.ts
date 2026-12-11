@@ -65,6 +65,7 @@ export class ChromeExtensionHost {
   private revision = 0;
   private api: ElectronChromeExtensions | null = null;
   private started = false;
+  private startError: string | null = null;
 
   constructor(private readonly options: ChromeExtensionHostOptions) {
     this.browserSession = session.fromPartition(options.partition);
@@ -76,79 +77,92 @@ export class ChromeExtensionHost {
   async start(): Promise<void> {
     if (this.started) return;
     this.started = true;
-    await mkdir(this.extensionsPath, { recursive: true });
-    await this.checkManagedDirectory(this.extensionsPath);
-    await mkdir(this.localPath, { recursive: true });
-    await this.checkManagedDirectory(this.localPath);
-    await this.readRecords();
-    this.api = new ElectronChromeExtensions({
-      session: this.browserSession,
-      createTab: this.options.createTab,
-      selectTab: this.options.selectTab,
-      removeTab: this.options.removeTab,
-      createWindow: this.options.createWindow,
-      removeWindow: this.options.removeWindow,
-      assignTabDetails: this.options.assignTabDetails,
-      requestPermissions: async (extension, permissions) => {
-        const owner = this.options.promptOwner();
-        if (!owner) return false;
-        const requested = [...(permissions.permissions ?? []), ...(permissions.origins ?? [])];
-        const { response } = await dialog.showMessageBox(owner, {
-          type: "warning",
-          buttons: ["拒绝", "允许"],
-          defaultId: 0,
-          cancelId: 0,
-          message: `允许“${extension.name}”使用额外权限？`,
-          detail: permissionDetails(requested),
-        });
-        return response === 1;
-      },
-    });
-    const compatibilityPreload = join(import.meta.dirname, "../preload/extension-compat.js");
-    this.browserSession.registerPreloadScript({ id: "oab-crx-browser-alias", type: "frame", filePath: compatibilityPreload });
-    this.browserSession.registerPreloadScript({ id: "oab-crx-browser-alias-worker", type: "service-worker", filePath: compatibilityPreload });
-    // The shell renderer lives in the default session but requests icons for the main partition.
-    ElectronChromeExtensions.handleCRXProtocol(session.defaultSession);
+    try {
+      await mkdir(this.extensionsPath, { recursive: true });
+      await this.checkManagedDirectory(this.extensionsPath);
+      await mkdir(this.localPath, { recursive: true });
+      await this.checkManagedDirectory(this.localPath);
+      await this.readRecords();
+      this.api = new ElectronChromeExtensions({
+        session: this.browserSession,
+        createTab: this.options.createTab,
+        selectTab: this.options.selectTab,
+        removeTab: this.options.removeTab,
+        createWindow: this.options.createWindow,
+        removeWindow: this.options.removeWindow,
+        assignTabDetails: this.options.assignTabDetails,
+        requestPermissions: async (extension, permissions) => {
+          const owner = this.options.promptOwner();
+          if (!owner) return false;
+          const requested = [...(permissions.permissions ?? []), ...(permissions.origins ?? [])];
+          const { response } = await dialog.showMessageBox(owner, {
+            type: "warning",
+            buttons: ["拒绝", "允许"],
+            defaultId: 0,
+            cancelId: 0,
+            message: `允许“${extension.name}”使用额外权限？`,
+            detail: permissionDetails(requested),
+          });
+          return response === 1;
+        },
+      });
+      const compatibilityPreload = join(import.meta.dirname, "../preload/extension-compat.js");
+      this.browserSession.registerPreloadScript({ id: "oab-crx-browser-alias", type: "frame", filePath: compatibilityPreload });
+      this.browserSession.registerPreloadScript({ id: "oab-crx-browser-alias-worker", type: "service-worker", filePath: compatibilityPreload });
+      // The shell renderer lives in the default session but requests icons for the main partition.
+      ElectronChromeExtensions.handleCRXProtocol(session.defaultSession);
 
-    await installChromeWebStore({
-      session: this.browserSession,
-      extensionsPath: this.extensionsPath,
-      // Restore selectively below so a disabled extension never runs briefly during startup.
-      loadExtensions: false,
-      // The upstream updater removes the old version outside our registry transaction.
-      autoUpdate: false,
-      minimumManifestVersion: 3,
-      beforeInstall: (details) => this.serializeMutation(async () => {
-        const { frame, id } = details;
-        if (frame.isDestroyed()) return { action: "deny" };
-        const sender = webContents.fromFrame(frame);
-        if (!sender) return { action: "deny" };
-        const owner = this.storeOwner(sender, frame);
-        if (!owner || !EXTENSION_ID.test(id)) return { action: "deny" };
-        // The pinned dependency patch treats handled as success without a second install.
-        const accepted = await this.installStore(id, owner, () => this.storeOwner(sender, frame) === owner);
-        return { action: accepted ? "handled" : "deny" };
-      }),
-    });
-    // v0.13.0 ignores the store's showConfirmDialog flag. Route removal through the same
-    // confirmation and durable state transitions as Settings. No other session/frame may use it.
-    ipcMain.removeHandler(STORE_UNINSTALL);
-    ipcMain.handle(STORE_UNINSTALL, async ({ sender, senderFrame }, id: unknown) => {
-      const owner = senderFrame && this.storeOwner(sender, senderFrame);
-      if (!owner || !senderFrame) return "unknown_error";
-      const stillOnStore = () => this.storeOwner(sender, senderFrame) === owner;
-      try {
-        if (!await this.serializeMutation(() => this.uninstallExclusive(owner, id, stillOnStore))) return "user_cancelled";
+      await installChromeWebStore({
+        session: this.browserSession,
+        extensionsPath: this.extensionsPath,
+        // Restore selectively below so a disabled extension never runs briefly during startup.
+        loadExtensions: false,
+        // The upstream updater removes the old version outside our registry transaction.
+        autoUpdate: false,
+        minimumManifestVersion: 3,
+        beforeInstall: (details) => this.serializeMutation(async () => {
+          const { frame, id } = details;
+          if (frame.isDestroyed()) return { action: "deny" };
+          const sender = webContents.fromFrame(frame);
+          if (!sender) return { action: "deny" };
+          const owner = this.storeOwner(sender, frame);
+          if (!owner || !EXTENSION_ID.test(id)) return { action: "deny" };
+          // The pinned dependency patch treats handled as success without a second install.
+          const accepted = await this.installStore(id, owner, () => this.storeOwner(sender, frame) === owner);
+          return { action: accepted ? "handled" : "deny" };
+        }),
+      });
+      // v0.13.0 ignores the store's showConfirmDialog flag. Route removal through the same
+      // confirmation and durable state transitions as Settings. No other session/frame may use it.
+      ipcMain.removeHandler(STORE_UNINSTALL);
+      ipcMain.handle(STORE_UNINSTALL, async ({ sender, senderFrame }, id: unknown) => {
+        const owner = senderFrame && this.storeOwner(sender, senderFrame);
+        if (!owner || !senderFrame) return "unknown_error";
+        const stillOnStore = () => this.storeOwner(sender, senderFrame) === owner;
         try {
-          if (stillOnStore()) senderFrame.send("chrome.management.onUninstalled", id);
-        } catch { /* The initiating frame can disappear after the uninstall commits. */ }
-        return "success";
-      } catch (error) {
-        console.error("[extensions] store uninstall failed:", error);
-        return "unknown_error";
-      }
-    });
-    await this.serializeMutation(() => this.restore());
+          if (!await this.serializeMutation(() => this.uninstallExclusive(owner, id, stillOnStore))) return "user_cancelled";
+          try {
+            if (stillOnStore()) senderFrame.send("chrome.management.onUninstalled", id);
+          } catch { /* The initiating frame can disappear after the uninstall commits. */ }
+          return "success";
+        } catch (error) {
+          console.error("[extensions] store uninstall failed:", error);
+          return "unknown_error";
+        }
+      });
+      await this.serializeMutation(() => this.restore());
+    } catch (error) {
+      // Extension startup must never keep the browser from launching: a bad extensions directory
+      // degrades to a session without extensions (every entry point guards on `api`), while the
+      // failure stays visible here and in the settings page's host error.
+      this.startError = error instanceof Error ? error.message : String(error);
+      console.error("[extensions] startup failed; extensions are disabled for this session:", error);
+    }
+  }
+
+  /** Why startup degraded to a session without extensions, for surfaces that report host state. */
+  startupError(): string | null {
+    return this.startError;
   }
 
   addTab(tab: WebContents, window: BrowserWindow): void {

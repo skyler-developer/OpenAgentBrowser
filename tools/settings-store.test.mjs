@@ -4,7 +4,7 @@
 // view is derived, never authoritative. Run with: pnpm test
 
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { register } from "node:module";
@@ -153,6 +153,35 @@ test("modelByProvider merges on load and the default selection is recorded", asy
   });
   const settings = store.load();
   assert.deepEqual(settings.modelByProvider, { openai: "gpt-x", deepseek: "deepseek-flash" });
+});
+
+test("a corrupted settings.json falls back to defaults instead of failing the launch", async () => {
+  const { store, dir } = newStore();
+  writeFileSync(join(dir, "settings.json"), '{"selectedModel": {"providerId": "de');
+  const settings = store.load();
+  assert.deepEqual(settings.selectedModel, { providerId: "deepseek", modelId: "deepseek-flash" });
+  // The corrupt file is kept aside for inspection and the next save writes a clean file.
+  assert.equal(existsSync(join(dir, "settings.json.corrupt")), true);
+  store.save(settings);
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, "settings.json"), "utf8")).selectedModel, settings.selectedModel);
+});
+
+test("a corrupted secrets.json reads as empty instead of throwing on every key access", async () => {
+  const { store, dir } = newStore();
+  writeFileSync(join(dir, "secrets.json"), "{not json");
+  assert.deepEqual(store.listStoredKeys(), []);
+  assert.equal(await store.loadApiKey("deepseek"), null);
+  await store.saveApiKey("openai", "sk-after-corruption");
+  assert.deepEqual(store.listStoredKeys(), ["openai"]);
+});
+
+test("hand-edited settings fields are narrowed at the disk boundary", async () => {
+  const { store, dir } = newStore();
+  write(dir, "settings.json", { blockedSites: "x.com", panelWidth: "wide", searchEngine: "baidu" });
+  const settings = store.load();
+  assert.deepEqual(settings.blockedSites, []);
+  assert.equal(settings.panelWidth, 360);
+  assert.equal(settings.searchEngine, "google");
 });
 
 // Cleanup helpers leave temp dirs behind; the OS reaps tmpdir, matching repo test conventions.

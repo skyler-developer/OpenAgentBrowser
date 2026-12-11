@@ -431,6 +431,17 @@ export class ConversationStore {
   };
 
   private apply(taskId: string | null, event: AgentEvent): void {
+    // A queued follow-up that dies with the agent process never becomes a task: its drop notice
+    // arrives with no task id and is routed by session file like "queued", not to the tab that
+    // happens to be on screen. Cancellation keeps its task id and takes the normal route below.
+    if (event.kind === "queued-dropped" && taskId === null) {
+      const owner = [...this.snapshots].find(([, snapshot]) => snapshot.sessionFile === event.sessionFile)?.[0];
+      if (owner) {
+        this.snapshots.set(owner, reduce(this.snapshots.get(owner)!, event));
+        this.emit();
+      }
+      return;
+    }
     // Events raised outside any prompt belong to the conversation on screen.
     if (taskId === null) {
       this.snapshots.set(this.current, reduce(this.snapshots.get(this.current)!, event));

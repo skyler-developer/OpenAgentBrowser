@@ -5,7 +5,7 @@
 // custom provider. SettingsStore itself stays Electron-free so node:test can drive it with a fake
 // keychain.
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { LAYOUT, type AgentMode, type CustomProviderConfig, type ModelProviderSettings, type SearchEngine, type TabLayout, type ThemePreference } from "../shared/ipc";
@@ -140,6 +140,20 @@ interface SecretsFile {
   keys?: Record<string, string>;
 }
 
+/** Writes JSON through a temp file + rename, so a crash mid-write cannot leave a truncated file
+ * that would keep the app from starting (settings.json is parsed unconditionally on launch). The
+ * temp name carries the pid: two app windows may save concurrently and must not share one tmp. */
+function writeJsonAtomic(file: string, value: unknown, indent?: 2): void {
+  writeFileSync(`${file}.${process.pid}.tmp`, JSON.stringify(value, null, indent));
+  renameSync(`${file}.${process.pid}.tmp`, file);
+}
+
+/** blockedSites feeds a webRequest callback in the main process, where a hand-edited non-array
+ * would crash the whole browser; narrow it at the disk boundary instead of trusting the file. */
+function readBlockedSites(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((site): site is string => typeof site === "string") : [];
+}
+
 /** Where this build keeps settings; passed in so this module stays testable. */
 export class SettingsStore {
   private readonly userData: string;
@@ -156,7 +170,18 @@ export class SettingsStore {
 
   load(): AppSettings {
     const file = join(this.userData, "settings.json");
-    const parsed = (existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as LegacySettingsFile) : {}) as LegacySettingsFile;
+    let parsed: LegacySettingsFile = {};
+    if (existsSync(file)) {
+      try {
+        parsed = JSON.parse(readFileSync(file, "utf8")) as LegacySettingsFile;
+        // `null` parses fine and would crash the model migration below instead of the parser.
+        if (parsed === null || typeof parsed !== "object") parsed = {};
+      } catch {
+        // A truncated or hand-corrupted settings.json must not keep the browser from launching:
+        // move it aside and fall back to defaults; the next save writes a clean file.
+        renameSync(file, `${file}.corrupt`);
+      }
+    }
     const { selectedModel, customProviders } = migrateModelSelection(parsed);
     const modelByProvider: Record<string, string> = {};
     if (parsed.modelByProvider && typeof parsed.modelByProvider === "object") {
@@ -173,7 +198,9 @@ export class SettingsStore {
       modelByProvider,
       customProviders,
       provider: legacyProviderView({ selectedModel, customProviders, provider: parsed.provider ?? DEFAULT_SETTINGS.provider }),
-      blockedSites: parsed.blockedSites ?? [],
+      blockedSites: readBlockedSites(parsed.blockedSites),
+      searchEngine: parsed.searchEngine === "duckduckgo" || parsed.searchEngine === "bing" ? parsed.searchEngine : DEFAULT_SETTINGS.searchEngine,
+      panelWidth: typeof parsed.panelWidth === "number" && Number.isFinite(parsed.panelWidth) ? parsed.panelWidth : DEFAULT_SETTINGS.panelWidth,
       theme: isThemePreference(parsed.theme) ? parsed.theme : DEFAULT_SETTINGS.theme,
       historyColumnWidth: clampHistoryColumnWidth(parsed.historyColumnWidth),
     };
@@ -183,7 +210,7 @@ export class SettingsStore {
 
   save(settings: AppSettings): void {
     mkdirSync(this.userData, { recursive: true });
-    writeFileSync(join(this.userData, "settings.json"), JSON.stringify(settings, null, 2));
+    writeJsonAtomic(join(this.userData, "settings.json"), settings, 2);
   }
 
   /** One-time migration of the pre-multi-provider secrets.json: the single encrypted key moves to
@@ -191,21 +218,28 @@ export class SettingsStore {
   private migrateSecrets(oldProviderId: string): void {
     const file = this.secretsFile;
     if (!existsSync(file)) return;
-    const parsed = JSON.parse(readFileSync(file, "utf8")) as SecretsFile;
+    const parsed = this.readSecrets();
     if (parsed.apiKey === undefined || parsed.keys) return;
     const keys: Record<string, string> = { [oldProviderId]: parsed.apiKey };
     mkdirSync(this.userData, { recursive: true });
-    writeFileSync(file, JSON.stringify({ keys }));
+    writeJsonAtomic(file, { keys });
   }
 
   private readSecrets(): SecretsFile {
     const file = this.secretsFile;
-    return existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as SecretsFile) : {};
+    if (!existsSync(file)) return {};
+    try {
+      return JSON.parse(readFileSync(file, "utf8")) as SecretsFile;
+    } catch {
+      // Corrupt secrets: the stored keys are unreadable either way; treat the file as empty so
+      // key reads and writes keep working instead of throwing on every loadApiKey.
+      return {};
+    }
   }
 
   private writeSecrets(secrets: SecretsFile): void {
     mkdirSync(this.userData, { recursive: true });
-    writeFileSync(this.secretsFile, JSON.stringify(secrets));
+    writeJsonAtomic(this.secretsFile, secrets);
   }
 
   /** Provider ids with a stored key, without decrypting anything. */

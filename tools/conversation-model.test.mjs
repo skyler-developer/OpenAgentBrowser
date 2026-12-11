@@ -251,3 +251,20 @@ test("dropSession removes every snapshot of a deleted conversation and falls bac
   store.dropSession("/tmp/sessions/chat/missing.jsonl");
   assert.equal(store.active().entries.length, 0, "dropping an unknown session is a no-op");
 });
+
+test("a process death drops queued bubbles in their owning conversation, even off screen", () => {
+  const store = new ConversationStore();
+  const bg = store.beginPrompt("后台任务");
+  store.attach(bg, "task-bg");
+  emit("task-bg", { kind: "session", sessionFile: "/tmp/sessions/chat/bg.jsonl", mode: "chat" });
+  store.beginPrompt("排队的追问");
+  assert.equal(store.get(bg).entries.some((entry) => entry.kind === "user" && entry.queued), true, "the follow-up sits queued while the task runs");
+  // The user is looking at another conversation when the agent process dies.
+  const fg = store.startDraft();
+  store.activate(fg);
+  store.beginPrompt("前台任务");
+  emit(null, { kind: "queued-dropped", sessionFile: "/tmp/sessions/chat/bg.jsonl", count: 1 });
+  assert.equal(store.get(bg).entries.some((entry) => entry.kind === "user" && entry.queued), false, "the queued bubble is dropped in its owner");
+  assert.equal(store.get(bg).running, false);
+  assert.deepEqual(store.get(fg).entries.filter((entry) => entry.kind === "user").map((entry) => entry.text), ["前台任务"], "the on-screen conversation keeps its entries");
+});

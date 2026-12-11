@@ -127,6 +127,10 @@ export class AgentProcess {
     const { project = null, images, markup, references, htmlContent, modelOverride, mode: promptMode, source = this.captureSourceTab(), ...resume } = options;
     await this.start();
     if (!this.port) throw new Error("agent process unavailable");
+    // Resolve the settings before the queue check: from here on the check, the task registration
+    // and the postMessage below run back to back with no await between them, so two prompts for
+    // the same conversation can no longer both pass the busy test while the other is awaiting.
+    const settings = await this.options.settings();
     // A running task on the same session file keeps its turn: the follow-up queues behind it.
     if (resume.conversation && this.busyFor(resume.conversation)) {
       const queue = this.queued.get(resume.conversation) ?? [];
@@ -137,7 +141,6 @@ export class AgentProcess {
     this.pushTabs();
     // The model the task actually runs with is resolved once, from the settings in effect now;
     // saving settings mid-run never rewrites this record. An override wins over the settings.
-    const settings = await this.options.settings();
     const provider = modelOverride?.provider ?? settings.provider;
     const model = {
       providerId: provider.id,
@@ -251,6 +254,10 @@ export class AgentProcess {
     const promptId = this.promptsByTask.get(taskId);
     if (promptId === undefined) return;
     this.port?.postMessage({ type: "cancel", id: promptId });
+    // A second cancel replaces the grace timer; without clearing the old one it stays armed and
+    // kills the process (and every other running conversation) even after the worker yielded.
+    const previous = this.cancelTimers.get(promptId);
+    if (previous) clearTimeout(previous);
     const timer = setTimeout(() => this.kill(), CANCEL_GRACE_MS);
     timer.unref();
     this.cancelTimers.set(promptId, timer);
@@ -481,6 +488,11 @@ export class AgentProcess {
     this.cancelTimers.clear();
     this.conversationsByPrompt.clear();
     this.taskProgress.clear();
+    // Queued follow-ups die with the process the same way cancelled tasks drop theirs: without
+    // this event the renderer keeps their bubbles forever with nothing left to run them.
+    for (const [conversation, queue] of this.queued) {
+      if (queue.length) this.options.onEvent(null, { kind: "queued-dropped", sessionFile: conversation, count: queue.length });
+    }
     this.queued.clear();
     this.setState("stopped");
   }

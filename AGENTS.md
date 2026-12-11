@@ -20,7 +20,7 @@
 | 3 | `docs/README.md` | 文档地图：什么问题去哪份文档找，新内容写到哪里 |
 | 4 | `docs/product/开源Agent浏览器-需求文档-v0.1.md` | 产品范围与验收；§10 保留 M0 Demo 验收及决策沿革 |
 
-随 Git 分发的只有 `README.md`、`AGENTS.md`、`ARCHITECTURE.md`、`DESIGN.md` 与 `docs/reference/ui-interaction-guidelines.md`。`docs/` 下其余文档（PRD、ADR、ExecPlan、技术设计、调研、任务模板）是维护者的本地知识库，不入库：本文中它们的路径一律以代码形式给出，干净克隆中不存在，需要时向用户索取。干净克隆没有本地知识库时，从 `ARCHITECTURE.md`、`DESIGN.md` 与 UI 与交互规范开始。
+随 Git 分发的只有 `README.md`、`AGENTS.md`、`ARCHITECTURE.md`、`DESIGN.md` 与 `docs/reference/` 下的 UI 与交互规范、UI 对齐矩阵。`docs/` 下其余文档（PRD、ADR、ExecPlan、技术设计、调研、任务模板）是维护者的本地知识库，不入库：本文中它们的路径一律以代码形式给出，干净克隆中不存在，需要时向用户索取。干净克隆没有本地知识库时，从 `ARCHITECTURE.md`、`DESIGN.md` 与 UI 与交互规范开始。
 
 按任务查阅 ADR、ExecPlan、技术设计和对标调研，不把调研或历史计划当作当前实现规范。
 

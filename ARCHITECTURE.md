@@ -200,7 +200,7 @@ Consequences worth remembering:
 
 ### Shell behaviour by parity batch
 
-The parity matrix (`docs/reference/ui-parity-matrix.md`) keeps specs, acceptance criteria, open items and known deviations; this section keeps what is actually wired.
+The [parity matrix](docs/reference/ui-parity-matrix.md) keeps specs, acceptance criteria, open items and known deviations; this section keeps what is actually wired.
 
 - **Tab strip (C)**: Chrome-style tab fill, separators, round close buttons and a drag insertion indicator; the vertical rail shares selected / hover / pressed, pinned and collapsed states and scrolls the active tab into view. Grouping is a product plugin: in-place coloured group headers, inline rename with nine colours, collapse and dissolve from the header menu, and drag in/out that keeps real tab order contiguous in both layouts. `verify/tab-visual.cjs` covers light/dark, both layouts and a narrow window.
 - **Omnibox (D)**: `address.ts` resolves input with a known-scheme allowlist plus host:port / TLD / IPv4 / IPv6 / localhost rules. Suggestions are two-stage: history rows return immediately, engine suggestions merge after 180 ms, and inline completion applies only when the first row is a search suggestion. The reload control offers normal / hard / empty-cache-and-hard reload; the last one is session-wide because Electron cannot clear a single origin. The site-info panel is a React popup whose site-settings and cookie rows are disabled. Zoom steps through `setZoomLevel` and the indicator resets it.

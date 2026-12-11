@@ -5,6 +5,7 @@
 !/docs/reference/
 /docs/reference/*
 !/docs/reference/ui-interaction-guidelines.md
+!/docs/reference/ui-parity-matrix.md
 !/DESIGN.md
 !/ARCHITECTURE.md
 !/README.md

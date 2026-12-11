@@ -1,6 +1,6 @@
 // Owns one agent utility process per window: starts it, carries settings and the tab registry to it,
 // relays prompts in and events out, records every task, and makes "stop" mean "kill the process"
-// when the agent does not yield. Several conversations may run at once (ADR 0013): every event
+// when the agent does not yield. Several conversations may run at once (ADR 0020): every event
 // carries the prompt it belongs to, and this class maps prompts to task records.
 
 import { MessageChannelMain, utilityProcess, type MessagePortMain, type UtilityProcess, type WebContents } from "electron";
@@ -323,7 +323,7 @@ export class AgentProcess {
     return this.mode;
   }
 
-  /** Applies to prompts sent from now on; running conversations keep their mode (ADR 0013). */
+  /** Applies to prompts sent from now on; running conversations keep their mode (ADR 0020). */
   setMode(mode: AgentMode): void {
     this.mode = mode;
     this.options.onMode(mode);

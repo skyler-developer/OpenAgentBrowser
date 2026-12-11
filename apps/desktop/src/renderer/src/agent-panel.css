@@ -621,7 +621,7 @@ where typing goes, and the check mark alone marks the current model. */
 .entry.agent.streaming .md > :last-child::after { display: inline-block; width: 3px; height: 1.05em; margin-left: 3px; border-radius: 2px; background: var(--agent-accent); vertical-align: -0.15em; content: ""; animation: stream-caret-blink 1s steps(2, start) infinite; }
 @keyframes stream-caret-blink { to { visibility: hidden; } }
 
-/* Conversations still running while another one is on screen (ADR 0013). */
+/* Conversations still running while another one is on screen (ADR 0020). */
 .background-note { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 8px var(--panel-gutter) 0; padding: 5px 6px 5px 10px; border-radius: 10px; background: var(--agent-accent-soft); color: var(--agent-accent); font-size: 12px; line-height: 18px; }
 .background-switch { flex: none; padding: 2px 8px; border-radius: 7px; color: var(--agent-accent); font-size: 12px; font-weight: 500; }
 .background-switch:hover { background: color-mix(in srgb, var(--agent-accent) 14%, transparent); }

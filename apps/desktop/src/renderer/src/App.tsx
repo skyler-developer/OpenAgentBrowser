@@ -197,7 +197,7 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
     return () => { useInitial = false; off(); };
   }, []);
 
-  // Conversations belong to tabs (ADR 0014): switching tabs puts that tab's conversation on
+  // Conversations belong to tabs (ADR 0020): switching tabs puts that tab's conversation on
   // screen; a tab that never sent one shows its default state.
   const activeTabId = active?.id ?? null;
   useEffect(() => {

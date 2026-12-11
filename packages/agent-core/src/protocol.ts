@@ -178,7 +178,7 @@ export interface AgentPrompt {
   apiKey?: string;
 }
 
-/** Releases every conversation that is not running a prompt (ADR 0013). */
+/** Releases every conversation that is not running a prompt (ADR 0020). */
 export interface AgentReset {
   type: "reset";
 }
@@ -296,5 +296,5 @@ export type AgentToHost =
   | { type: "modelCatalog.result"; requestId: number; providers: ModelCatalogProvider[] }
   | { type: "modelCatalog.failure"; requestId: number; message: string }
   | { type: "modelCatalog.discoverResult"; requestId: number; result: DiscoverModelsResult }
-  /** `id` is the prompt the event belongs to (ADR 0013); null only outside any prompt. */
+  /** `id` is the prompt the event belongs to (ADR 0020); null only outside any prompt. */
   | { type: "event"; id: number | null; event: AgentEvent };

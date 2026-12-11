@@ -662,7 +662,7 @@ async function verifyModelSwitcher(window, js, settingsFile) {
   await until("closing settings restores the previous tab's switcher", () => js(() => !document.querySelector(".settings") && Boolean(document.querySelector(".agent-panel.new-tab #agent-model-switcher"))));
 
   // The message footer shows the model the task actually announced (the `model` event), not the
-  // current default; each tab's conversation keeps its own model (ADR 0014).
+  // current default; each tab's conversation keeps its own model (ADR 0020).
   ipcMain.removeHandler("agent:prompt");
   let promptSeq = 0;
   const respondWithModel = () => {
@@ -1092,7 +1092,7 @@ async function verifyNewTabComposerActions(window, js) {
 
   const prompts = [];
   let promptSeq = 0;
-  // Prompts resolve to a task id and finish at once (ADR 0013), so the conversation can take the next one.
+  // Prompts resolve to a task id and finish at once (ADR 0020), so the conversation can take the next one.
   window.webContents.ipc.handle("agent:prompt", (_event, text) => {
     prompts.push(text);
     const taskId = `composer-${++promptSeq}`;
@@ -2222,7 +2222,7 @@ async function verifyShellUi(window, js) {
   await verifyParallelConversations(window, js, until);
 }
 
-// Parallel conversations (ADR 0013): events are routed by task id, so two conversations can run at
+// Parallel conversations (ADR 0020): events are routed by task id, so two conversations can run at
 // once without mixing, a new conversation moves the running one to the background, and the history
 // list switches back to a running conversation. The real prompt handler is replaced with a fake that
 // returns task ids, so no model or key is involved.
@@ -2323,7 +2323,7 @@ async function verifyParallelConversations(window, js, until) {
   await verifyPerTabConversations(window, js, until);
 }
 
-// Conversations belong to tabs (ADR 0014): a blank tab that never sent a conversation keeps its
+// Conversations belong to tabs (ADR 0020): a blank tab that never sent a conversation keeps its
 // default state, and switching tabs swaps the panel to each tab's own conversation.
 async function verifyPerTabConversations(window, js, until) {
   const { ipcMain } = require("electron");

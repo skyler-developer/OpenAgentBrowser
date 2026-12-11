@@ -82,7 +82,7 @@ export function HistoryDrawer({ variant, closing, width, onResize, live, onSwitc
   /** Current column width in CSS pixels; the parent owns and persists it. */
   width: number;
   onResize: (width: number) => void;
-  /** Conversations still running in memory (ADR 0013); they are switched to, not resumed. */
+  /** Conversations still running in memory (ADR 0020); they are switched to, not resumed. */
   live: ReadonlyArray<{ id: string; title: string; active: boolean }>;
   onSwitchLive: (id: string) => void;
   onClose: () => void;

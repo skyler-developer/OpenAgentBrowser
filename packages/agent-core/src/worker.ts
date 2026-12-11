@@ -64,7 +64,7 @@ async function run(port: PortLike, debuggingPort: number, initialSettings: Agent
   mkdirSync(agentDir, { recursive: true });
 
   let settings = initialSettings;
-  // One conversation = one file-backed pi session, kept in memory while in use (ADR 0013). Every
+  // One conversation = one file-backed pi session, kept in memory while in use (ADR 0020). Every
   // event a session raises is tagged with the prompt that is running in it, so the shell can route it.
   interface Conversation {
     session: AgentSession;

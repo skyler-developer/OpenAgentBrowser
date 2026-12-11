@@ -117,7 +117,7 @@ export const AgentPanel = forwardRef<
   { activeTab?: TabSummary; modelView: ModelSelectionView | null; onModelSave: (patch: ModelSelectionUpdate) => Promise<void>; onOpenSettings: () => void; panelWidth: number; panelMaxWidth: number; variant?: "sidebar" | "newTab"; onPanelWidthChange: (width: number) => void; historyOpen: boolean; onToggleHistory: (trigger: HTMLButtonElement) => void; onPromptSent: () => void; inert?: boolean }
 >(function AgentPanel({ activeTab, modelView, onModelSave, onOpenSettings, panelWidth, panelMaxWidth, variant = "sidebar", onPanelWidthChange, historyOpen, onToggleHistory, onPromptSent, inert = false }, ref) {
   // Entries and usage come from the conversation on screen; other conversations keep recording
-  // in the store while the panel shows this one (ADR 0013).
+  // in the store while the panel shows this one (ADR 0020).
   const active = useSyncExternalStore(conversations.subscribe, conversations.active);
   const activeId = useSyncExternalStore(conversations.subscribe, conversations.activeId);
   const entries = active.entries;
@@ -314,7 +314,7 @@ export const AgentPanel = forwardRef<
       () => { if (!cancelled) setActionError("无法读取权限模式，请重试读取。"); },
     );
     // Entries are recorded by the conversation store for every conversation; the panel only reacts
-    // to the conversation on screen (ADR 0013).
+    // to the conversation on screen (ADR 0020).
     const offEvent = window.oab.agent.onEvent((taskId, event) => {
       if (event.kind === "handoff" && conversations.owns(taskId)) setStatus("需要接管");
       // The queued message just fired ("queued") or was dropped with a cancelled task
@@ -487,7 +487,7 @@ export const AgentPanel = forwardRef<
   };
 
   // A new conversation only switches the panel to an empty one; whatever is running keeps going
-  // in the background and stays reachable from the history list (ADR 0013).
+  // in the background and stays reachable from the history list (ADR 0020).
   const newConversation = () => {
     if (!active.running && !active.entries.length && !input && !attachments.length && !active.sessionFile) return;
     conversations.startDraft();

@@ -1,7 +1,7 @@
-// Conversation store (ADR 0013): one snapshot per conversation, updated by a pure reducer from
+// Conversation store (ADR 0020): one snapshot per conversation, updated by a pure reducer from
 // agent events routed by task id. It lives at module level so it survives panel unmounts and keeps
 // recording background conversations while the panel is hidden or another one is active.
-// Each tab shows its own conversation (ADR 0014): switching tabs swaps the conversation on screen,
+// Each tab shows its own conversation (ADR 0020): switching tabs swaps the conversation on screen,
 // and a tab that never sent one starts on a fresh draft instead of another tab's conversation.
 import type { AgentEvent, AgentMode, ConversationDetail, ProjectRef, TaskOutcome } from "../../shared/ipc";
 import { applyBrowserReceipt, entriesFor, replayEntries, type BrowserReceiptStatus, type Entry, type TaskCounters, type TaskModelInfo } from "./agent-entries";

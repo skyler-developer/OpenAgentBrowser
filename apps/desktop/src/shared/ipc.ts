@@ -364,7 +364,7 @@ export interface AgentApi {
    * still running — the prompt then fires when it ends, and a "queued" event carries its new
    * task id to the conversation that owns the session file (F5). Without `conversation` a new
    * conversation starts; `continued` appends the continuation note for a conversation loaded from
-   * history (ADR 0013). `projectId` is resolved to a canonical cwd by main; null keeps the
+   * history (ADR 0020). `projectId` is resolved to a canonical cwd by main; null keeps the
    * unassociated fallback. `images` are the pasted images of this prompt, validated by main before
    * they reach the agent. `markup` is the draft's text form with each image as `@name` where it
    * sat, kept for the replay. `model` picks the provider+model this prompt runs with (regenerate

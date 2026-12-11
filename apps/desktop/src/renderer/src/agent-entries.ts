@@ -2,7 +2,7 @@ import type { AgentEvent, AgentMode, ConversationDetail, TaskOutcome } from "../
 
 // Pure entry model for the Agent panel: one entry per user message, mode line, tool call, agent
 // reply or result, built from agent events. Shared by the panel and the conversation store, so
-// background conversations record the same rows the live panel would show (ADR 0013).
+// background conversations record the same rows the live panel would show (ADR 0020).
 export interface Entry {
   key: number;
   kind: "user" | "agent" | "tool" | "handoff" | "mode" | "file" | "result" | "blocked" | "browser";

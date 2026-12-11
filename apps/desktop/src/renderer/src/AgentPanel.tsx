@@ -435,8 +435,9 @@ export const AgentPanel = forwardRef<
    * running task, and the prompts queued behind it, run in that mode until the conversation ends. */
   const modeLocked = stickyMode !== null && stickyMode !== mode;
   const draft = input.trim();
-  // Tabbit parity (matrix N2): a URL typed into the new-tab composer navigates this tab instead of
-  // becoming a task; the resolver is the same one the address bar uses. Chips make it a task again.
+  // Tabbit parity (matrix N1): a URL typed into the new-tab composer navigates this tab instead of
+  // becoming a task; the resolver is the same one the address bar uses. Attachments (or a chip's
+  // spaces in the text) make it a task again.
   const draftIsUrl = variant === "newTab" && !attachments.length && Boolean(draft) && resolveInput(draft, "bing").kind === "url";
   const showComposerActions = variant === "newTab" && Boolean(draft) && !composerActionsDismissed;
   const tabId = activeTab?.id;
@@ -470,9 +471,9 @@ export const AgentPanel = forwardRef<
     setRegenMenuKey(null);
   }, [activeId]);
 
-  // Tabbit shows the hosted conversation as the tab's title (a session is a tab). The first prompt
-  // becomes the conversation title, and an empty one restores the plain new-tab title; a navigation
-  // clears the override in the main process.
+  // Tabbit shows the hosted conversation as the tab's title (matrix N7: a session is a tab). The
+  // first prompt becomes the conversation title, and an empty one restores the plain new-tab
+  // title; a navigation clears the override in the main process.
   const sessionTitle = active.title;
   useEffect(() => {
     if (variant !== "newTab") return;

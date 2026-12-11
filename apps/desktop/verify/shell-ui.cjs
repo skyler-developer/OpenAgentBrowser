@@ -5,7 +5,7 @@ const { copyFile, mkdtemp, mkdir, readFile, realpath, unlink, writeFile } = requ
 const { createServer } = require("node:http");
 const { readFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
-const { join } = require("node:path");
+const { join, dirname } = require("node:path");
 const { promisify } = require("node:util");
 const { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, screen, session, webContents: allWebContents } = require("electron");
 const { removeProfile } = require("./cleanup-profile.cjs");
@@ -87,9 +87,10 @@ async function main() {
     await writeFile(settingsFile, JSON.stringify({ workspaceDir }));
     const { window, js } = await launchShell(profile);
     const only = process.env.OAB_VERIFY_ONLY;
-    if (only && only !== "model" && only !== "downloads" && only !== "shell") throw new Error(`Unknown OAB_VERIFY_ONLY: ${only}`);
+    if (only && only !== "model" && only !== "downloads" && only !== "shell" && only !== "newtab") throw new Error(`Unknown OAB_VERIFY_ONLY: ${only}`);
     if (only === "model") await verifyModelSwitcher(window, js, settingsFile);
     else if (only === "downloads") await verifyDownloadsTab(window, js, profile);
+    else if (only === "newtab") await verifyNewTabWindow(window, js);
     else if (only === "shell") {
       await verifyModelSwitcher(window, js, settingsFile);
       await verifyShellUi(window, js);
@@ -636,15 +637,22 @@ async function verifyModelSwitcher(window, js, settingsFile) {
   });
 
   // A failed save keeps the previous selection on screen and in the file, with a retryable error.
-  await chmod(settingsFile, 0o444);
-  await click("#agent-model-switcher");
-  await js(() => [...document.querySelectorAll("#agent-model-switcher-menu [role='option']")].find((option) => option.dataset.value === "custom-a\nmodel-a").click());
-  await until("a failed save reports a retryable error and keeps the selection", async () => {
-    const saved = await readSettings();
-    return await js(() => (document.querySelector(".agent-action-error")?.textContent ?? "").includes("模型切换保存失败")) &&
-      (await switcher()).label === "Beta Model" && saved.selectedModel.providerId === "custom-b";
-  });
-  await chmod(settingsFile, 0o644);
+  // settings.json is written through tmp+rename, so a read-only file no longer blocks the save
+  // (rename only needs the directory's write permission); the directory must be read-only instead.
+  const settingsDir = dirname(settingsFile);
+  await chmod(settingsDir, 0o555);
+  try {
+    await click("#agent-model-switcher");
+    await js(() => [...document.querySelectorAll("#agent-model-switcher-menu [role='option']")].find((option) => option.dataset.value === "custom-a\nmodel-a").click());
+    await until("a failed save reports a retryable error and keeps the selection", async () => {
+      const saved = await readSettings();
+      return await js(() => (document.querySelector(".agent-action-error")?.textContent ?? "").includes("模型切换保存失败")) &&
+        (await switcher()).label === "Beta Model" && saved.selectedModel.providerId === "custom-b";
+    });
+  } finally {
+    // mkdtemp's original mode; a leftover 555 would break the profile cleanup for any failure.
+    await chmod(settingsDir, 0o700);
+  }
   await click("#agent-model-switcher");
   await js(() => [...document.querySelectorAll("#agent-model-switcher-menu [role='option']")].find((option) => option.dataset.value === "custom-a\nmodel-a").click());
   await until("retrying the same selection saves it", async () => {
@@ -1118,6 +1126,11 @@ async function verifyNewTabComposerActions(window, js) {
     await until("plain Enter still dispatches a prompt", () => prompts.length === 2);
     assert.deepEqual(prompts, [query, "用回车发送"]);
     assert.deepEqual(searches, [], "sending a chat does not navigate to Bing");
+    // Tabbit parity (matrix N7): the hosted conversation becomes the tab's title (a session is a tab).
+    await until("the tab takes the conversation's title", () => js(async (query) => {
+      const active = (await window.oab.tabs.list()).find((tab) => tab.active);
+      return active?.title === query;
+    }, query));
 
     for (const [draft, useShortcut] of [[query, false], ["https://example.com/path?x=1&y=2", true]]) {
       await setDraft(draft);
@@ -1129,10 +1142,30 @@ async function verifyNewTabComposerActions(window, js) {
         return url?.origin === "https://www.bing.com" && url.pathname === "/search" && url.searchParams.get("q") === draft &&
           !document.querySelector(".agent-panel.new-tab, .composer-actions");
       }, draft));
+      await until("navigation restores the page's own title", () => js(async () => {
+        const active = (await window.oab.tabs.list()).find((tab) => tab.active);
+        return active?.title === "Bing fixture";
+      }));
       await js(() => window.oab.tabs.create());
       await until("another new tab is ready", () => js(() => Boolean(document.querySelector('.agent-panel.new-tab.empty .mode-pills button[aria-label="对话"]:not([aria-disabled="true"])'))));
     }
     assert.deepEqual(prompts, [query, "用回车发送"], "Bing click and shortcut do not submit a prompt");
+
+    // A URL-like draft navigates this tab instead of becoming a task (matrix N1); the menu gains 打开网址
+    // as the Enter action and the chat action loses its Enter hint.
+    await setDraft("example.org/compose?q=1");
+    assert.deepEqual(await actionLabels(), ["打开网址", "发送对话", "Microsoft Bing 搜索"], "a URL draft offers 打开网址 first");
+    await key("ArrowDown");
+    assert(await js(() => document.activeElement.matches(".composer-action:first-child")), "Down from a URL draft selects 打开网址");
+    await js((selector) => document.querySelector(selector).focus(), selector);
+    await key("Enter");
+    await until("Enter on a URL draft navigates the active tab in place", () => js(async () => {
+      const active = (await window.oab.tabs.list()).find((tab) => tab.active);
+      return active?.url === "https://example.org/compose?q=1" && !document.querySelector(".agent-panel.new-tab, .composer-actions");
+    }));
+    assert.deepEqual(prompts, [query, "用回车发送"], "Enter on a URL draft never submits a prompt");
+    await js(() => window.oab.tabs.create());
+    await until("another new tab is ready", () => js(() => Boolean(document.querySelector('.agent-panel.new-tab.empty .mode-pills button[aria-label="对话"]:not([aria-disabled="true"])'))));
   } finally {
     protocol.unhandle("https");
     window.webContents.ipc.removeHandler("agent:prompt");

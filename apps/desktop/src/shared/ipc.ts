@@ -635,6 +635,10 @@ export interface SiteInfoPopupState {
 export interface ShellApi {
   /** Hides or shows the page views for the browser history overlay. */
   setPageHidden(hidden: boolean): Promise<void>;
+  /** Shows the hosted conversation's title as the new-tab tab's display title (Tabbit parity:
+   * a session is a tab); null restores the plain new-tab title. Only applies while the active tab
+   * is a real new tab, and a navigation clears it. */
+  setTabTitle(title: string | null): Promise<void>;
   newTemporaryWindow(): Promise<void>;
   /** Opens the native tab context menu, optionally including bounded product-provider items. */
   popupTabMenu(id: string, items?: readonly ProductMenuItem[]): Promise<string | null>;
@@ -758,6 +762,7 @@ export const IPC = {
   CHROME_EXTENSIONS_OPEN_STORE: "chrome-extensions:open-store",
   CHROME_EXTENSIONS_CHANGED: "chrome-extensions:changed",
   SHELL_SET_PAGE_HIDDEN: "shell:set-page-hidden",
+  SHELL_SET_TAB_TITLE: "shell:set-tab-title",
   SHELL_NEW_TEMP_WINDOW: "shell:new-temp-window",
   SHELL_POPUP_TAB_MENU: "shell:popup-tab-menu",
   SHELL_POPUP_PRODUCT_MENU: "shell:popup-product-menu",

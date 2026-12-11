@@ -29,6 +29,9 @@ interface Tab {
   pinned: boolean;
   /** Opened by the page itself (window.open / target=_blank), so its about:blank is page content. */
   fromPage: boolean;
+  /** Display title set by the new-tab surface while it hosts a conversation (Tabbit parity: a
+   * session is a tab); cleared on any main-frame navigation, so a web page always shows its own. */
+  titleOverride?: string;
   /** The tab that opened this one; Chrome returns to it when this tab closes. */
   openerId?: string;
   /** Persistent display role; independent of whether the task still controls this tab. */
@@ -382,6 +385,8 @@ export class TabManager {
       tab.navigationVersion++;
       if (isSameDocument) return;
       tab.pendingUrl = url;
+      // The new document shows its own title (a session tab navigating away is no longer a session).
+      delete tab.titleOverride;
       this.notify();
     });
     view.webContents.on("did-stop-loading", () => {
@@ -968,6 +973,24 @@ export class TabManager {
     this.applyVisibility();
   }
 
+  /** Names the active tab after the conversation its new-tab surface hosts (Tabbit parity: a session
+   * is a tab). Only a real new tab takes it — a web page or a page-opened popup always shows its own
+   * title — and any main-frame navigation clears it (did-start-navigation). */
+  setSessionTitle(title: string | null): void {
+    const tab = this.activeTab();
+    if (!tab || tab.fromPage) return;
+    if (!isNewTabPage(tab.view.webContents.getURL())) return;
+    // A navigation that has started but not committed would pass the getURL() check above, yet the
+    // tab is already leaving the new-tab page; its override would outlive the commit (did-start-
+    // navigation already ran) and misname the page that lands.
+    if (tab.pendingUrl) return;
+    const text = title?.trim();
+    // Tabbit truncates the session title; a raw first prompt would flood the strip and window title.
+    // Slice by code points so a boundary does not split an emoji's surrogate pair.
+    tab.titleOverride = text ? ([...text].length > 60 ? `${[...text].slice(0, 60).join("")}…` : text) : undefined;
+    this.notify();
+  }
+
   /** Internal pages and the new-tab page are drawn by the shell; their native views stay hidden.
    * A page-opened popup on about:blank is content the opener wrote, not the new-tab page.
    * When the shell owns the whole page area (new tab, internal page, navigation error or a window
@@ -1027,7 +1050,7 @@ export class TabManager {
       webContentsId: webContents.id,
       url: internal && !tab.pendingUrl ? internal.url : url,
       ...(page ? { internalPage: page } : {}),
-      title: internal?.title ?? (tab.navigationError ? hostOf(tab.navigationError.url) || "无法访问此网站" : webContents.getTitle()),
+      title: tab.titleOverride ?? (internal?.title ?? (tab.navigationError ? hostOf(tab.navigationError.url) || "无法访问此网站" : webContents.getTitle())),
       active: tab.id === this.activeId,
       canGoBack: history.canGoBack(),
       canGoForward: history.canGoForward(),

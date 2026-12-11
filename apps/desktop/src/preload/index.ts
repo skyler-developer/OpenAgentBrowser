@@ -139,6 +139,7 @@ const projects: ProjectsApi = {
 
 const shell: ShellApi = {
   setPageHidden: (hidden) => ipcRenderer.invoke(IPC.SHELL_SET_PAGE_HIDDEN, hidden),
+  setTabTitle: (title) => ipcRenderer.invoke(IPC.SHELL_SET_TAB_TITLE, title ?? null),
   newTemporaryWindow: () => ipcRenderer.invoke(IPC.SHELL_NEW_TEMP_WINDOW),
   popupTabMenu: (id, items) => ipcRenderer.invoke(IPC.SHELL_POPUP_TAB_MENU, id, items),
   popupProductMenu: (request) => ipcRenderer.invoke(IPC.SHELL_POPUP_PRODUCT_MENU, request),

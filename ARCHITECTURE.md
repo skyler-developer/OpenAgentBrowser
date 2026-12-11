@@ -15,7 +15,8 @@ apps/desktop/            Electron shell
     plugin-host.ts       installed plugin catalog, namespaced commands and opaque per-window state
     plugin-contract.ts  validates manifests, inputs and outputs; plugin-worker.ts embeds QuickJS/WASM
     chrome-extensions.ts Chrome Web Store/unpacked install, restore, permissions and tab/window bridge
-    address.ts           omnibox input resolution (URL vs search) and engine search URLs
+    address.ts           re-exports the shared URL-vs-search resolver (src/shared/address.ts) for the
+                         omnibox; the same rules also drive the new-tab composer's URL detection
     history-store.ts     browser history (500 entries) behind omnibox suggestions and the Cmd-Y page
     search.ts            engine suggestion proxy (Google / DuckDuckGo / Bing) for the omnibox
     bookmarks.ts         flat bookmark store (Cmd-D, bookmarks bar)
@@ -54,7 +55,9 @@ apps/desktop/            Electron shell
     product-plugin-host/ bundled provider selection, slot mounting and desktop-to-SDK capability adapter
     product-plugins/     static registration list; imports plugin packages and their CSS by package name
     installed-plugin-ui/ settings UI and subscriptions for sandboxed third-party plugins
-  src/shared/            IPC channel names, payload shapes and the LAYOUT constants shared with the main process
+  src/shared/            IPC channel names, payload shapes, the LAYOUT constants shared with the
+                       main process, and the pure URL-vs-search resolver shared by the address bar
+                       and the new-tab composer (address.ts)
   verify/                Electron checks; store-extensions.cjs covers local MV3 and opt-in real-store verification;
                          composer.cjs drives the Lexical composer for the scripts; composer-images.cjs drives pasted
                          images through the real agent to a local fake model
@@ -381,7 +384,15 @@ Everything lives under Electron's `userData` (`~/Library/Application Support/PI 
   not shown alongside it; creating another blank tab starts a fresh conversation, and switching
   tabs switches the panel to each tab's own conversation (ADR 0020). The address bar
   resolves input through `address.ts` — explicit schemes and host-like input navigate, everything
-  else searches the configured engine (Google by default, DuckDuckGo or Bing selectable).
+  else searches the configured engine (Google by default, DuckDuckGo or Bing selectable). In the
+  new-tab composer a URL-like draft (same shared resolver, no attachments) navigates this tab in
+  place instead of becoming a task (Tabbit's NTP is an address bar for URLs): Enter opens it, the
+  action menu lists 打开网址 above a still-available 发送对话, and ⌘↵ keeps forcing the Bing
+  search (the new-tab search is always Bing, independent of the address-bar engine).
+  A session is a tab (Tabbit): while the tab is the new-tab page its title shows the hosted
+  conversation's title (the first prompt, capped at 60 characters) through `shell.setTabTitle`, and any
+  main-frame navigation clears it back to the page's own title. Clicking a history conversation
+  loads it into the current tab in place.
 - Deliverables go to the conversation's project directory when one is selected; otherwise they use the configured directory (default `~/Downloads/OpenAgentBrowser/`), which remains the no-project local-mode working directory.
 
 ## Network log (ADR 0008)

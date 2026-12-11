@@ -27,7 +27,7 @@ import {
 } from "./index.js";
 import { assertConversationProject, conversationCwd } from "./working-directory.js";
 import { BROWSER_JS_TOOL, createBrowserJsTool } from "./browser-js-tool.js";
-import { BrowserRepl } from "./browser-repl.js";
+import { BrowserRepl, settleOrphanedJournal } from "./browser-repl.js";
 import { forkSessionFile, sessionDirFor } from "./fork-session.js";
 import { renderReferences, resolveReferences } from "./references.js";
 import type { AgentEvent, AgentMode, AgentSettings, AgentToHost, DiscoverModelsRequest, HostToAgent, ModelProviderSettings } from "./protocol.js";
@@ -54,6 +54,9 @@ export function startAgentWorker(parentPort: ParentPortLike): void {
     if (init.type !== "init") return;
     const port = event.ports[0];
     if (!port) return;
+    // Receipt journals the previous process left open are settled before anything can read them;
+    // the host cannot do this itself (the journal format lives here) and the old process is gone.
+    for (const dir of init.orphanReceiptDirs ?? []) settleOrphanedJournal(dir);
     void run(port, init.debuggingPort, init.settings, init.agentDir, init.networkDir);
   });
 }
@@ -167,10 +170,19 @@ async function run(port: PortLike, debuggingPort: number, initialSettings: Agent
     return mode === "local" ? [BROWSER_JS_TOOL, ...COMPUTER_TOOL_NAMES, ...DELIVERABLE_TOOL_NAMES, "codemode"] : [...CHAT_TOOL_NAMES];
   }
 
-  function dispose(conversation: Conversation) {
+  /** Drops one in-memory session. The mode-switch reopen in `open` uses this directly: it
+   * disposes and immediately rebuilds the same file, so the host's claim on it must stay. */
+  function disposeMemory(conversation: Conversation) {
     if (conversation.deltaTimer) clearTimeout(conversation.deltaTimer);
     conversation.session.dispose();
     conversations.delete(conversation.sessionFile);
+  }
+
+  /** Drops one in-memory session and lifts the host's one-conversation-one-window claim on its
+   * file: nothing in this process holds it any more, so another window may open it. */
+  function dispose(conversation: Conversation) {
+    disposeMemory(conversation);
+    if (conversation.sessionFile) send({ type: "conversations.released", sessionFiles: [conversation.sessionFile] });
   }
 
   /** Ends every conversation that is not running a prompt; in-flight ones keep their configuration. */
@@ -215,7 +227,7 @@ async function run(port: PortLike, debuggingPort: number, initialSettings: Agent
       existing.lastUsed = Date.now();
       return existing;
     }
-    if (existing) dispose(existing);
+    if (existing) disposeMemory(existing);
     if (projectPath) {
       if (!existsSync(cwd) || !statSync(cwd).isDirectory()) throw new Error("项目目录不存在或不可用，请重新选择。");
     } else mkdirSync(cwd, { recursive: true });
@@ -406,6 +418,11 @@ async function run(port: PortLike, debuggingPort: number, initialSettings: Agent
           }
         } catch (error) {
           await replays.get(msg.id)?.finish().catch(() => {});
+          // An open that dropped the old in-memory session but failed to rebuild leaves nothing
+          // holding the file; report the release so the host's claim does not outlive the memory.
+          // The host keeps claims its own live prompts still name, and a held conversation (one
+          // that refused this prompt without dropping its session) never reaches this report.
+          if (msg.conversation && !conversations.has(msg.conversation)) send({ type: "conversations.released", sessionFiles: [msg.conversation] });
           event({ kind: "error", id: msg.id, message: String((error as Error)?.message ?? error) }, msg.id);
         } finally {
           await replays.get(msg.id)?.finish().catch(() => {});

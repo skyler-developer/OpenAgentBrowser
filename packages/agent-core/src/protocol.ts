@@ -117,6 +117,9 @@ export interface AgentInit {
   agentDir: string;
   /** The shell window's network log directory, one sub-directory per tab (ADR 0008). */
   networkDir: string;
+  /** Receipt directories of tasks whose agent process died with their REPL journal still open
+   * (see settleOrphanedJournal); the worker settles them at boot, before anything reads them. */
+  orphanReceiptDirs?: string[];
 }
 
 export interface AgentSettingsUpdate {
@@ -282,6 +285,15 @@ export type AgentEvent =
    * with it — the panels take their `count` queued bubbles back out of those conversations. */
   | { kind: "queued-dropped"; sessionFile: string; count: number };
 
+/** Reports session files the worker just dropped from memory (idle release, settings change,
+ * stale eviction, the shell's per-file release, or a reopen that dropped the old session and
+ * failed to rebuild). The host lifts its one-conversation-one-window claim for each; a
+ * mode-switch reopen is not reported, since the same file is built again at once. */
+export interface AgentConversationsReleased {
+  type: "conversations.released";
+  sessionFiles: string[];
+}
+
 export type AgentToHost =
   | { type: "ready" }
   | { type: "tabs.request" }
@@ -296,5 +308,6 @@ export type AgentToHost =
   | { type: "modelCatalog.result"; requestId: number; providers: ModelCatalogProvider[] }
   | { type: "modelCatalog.failure"; requestId: number; message: string }
   | { type: "modelCatalog.discoverResult"; requestId: number; result: DiscoverModelsResult }
+  | AgentConversationsReleased
   /** `id` is the prompt the event belongs to (ADR 0020); null only outside any prompt. */
   | { type: "event"; id: number | null; event: AgentEvent };

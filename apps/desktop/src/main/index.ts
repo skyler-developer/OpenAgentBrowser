@@ -30,6 +30,7 @@ import {
   type TabSummary,
 } from "../shared/ipc";
 import { AgentProcess } from "./agent";
+import { ConversationClaims } from "./conversation-claims";
 import { blockedTaskHost, isTaskPageUrl } from "./task-browser";
 import { ENGINE_LABEL, engineSearchUrl, resolveInput } from "./address";
 import { BookmarkStore } from "./bookmarks";
@@ -266,6 +267,10 @@ export class ShellApp {
   }
 
   private readonly taskPagePolicies = new Map<number, (host: string) => void>();
+
+  /** Which window holds each conversation session file in its agent process (one conversation,
+   * one window); all windows' agent processes claim and release through this shared registry. */
+  private readonly conversationClaims = new ConversationClaims();
 
   /** Wires download tracking and the custom permission prompts onto one session. */
   private attachSession(target: Electron.Session): void {
@@ -671,6 +676,7 @@ export class ShellApp {
       // Agent events can arrive after closing the last tab has destroyed the window.
       if (!win.isDestroyed() && !win.webContents.isDestroyed()) win.webContents.send(channel, ...args);
     };
+    const windowId = win.webContents.id;
     const agent = new AgentProcess({
       debuggingPort: this.debuggingPort,
       agentDir: this.agentDir,
@@ -678,6 +684,8 @@ export class ShellApp {
       settings: () => this.agentSettings(),
       tabs,
       tasks: this.tasks,
+      claims: this.conversationClaims,
+      claimKey: windowId,
       blockedSites: () => this.settings.blockedSites,
       ownTaskPage: (contents, onBlocked) => {
         const id = contents.id;
@@ -700,7 +708,6 @@ export class ShellApp {
     });
     agent.setMode(this.settings.defaultMode);
     shellRecord.agent = agent;
-    const windowId = win.webContents.id;
     this.shells.set(windowId, shellRecord);
     win.on("focus", () => this.rebuildMenu());
     win.on("closed", () => {
@@ -1578,6 +1585,9 @@ export class ShellApp {
       }
       s.tabs.setHidden(Boolean(hidden));
       s.statusBubble?.setOverlayHidden(Boolean(hidden));
+    }));
+    ipcMain.handle(IPC.SHELL_SET_TAB_TITLE, perWindow((s, title) => {
+      s.tabs.setSessionTitle(typeof title === "string" && title.trim() ? title : null);
     }));
 
     ipcMain.handle(IPC.SHELL_POPUP_TAB_MENU, perWindow((s, id, items) => this.popupTabMenu(s, String(id), items)));

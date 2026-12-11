@@ -23,7 +23,6 @@ export { createSiteBlocklist } from "./site-blocklist.js";
 export { createTerminalActionGate } from "./terminal-gate.js";
 export { createDeliverableTools, DELIVERABLE_TOOL_NAMES, resolveDeliverablePath } from "./deliverables.js";
 export { salvageInterruptedReply } from "./interrupted-reply.js";
-export { settleOrphanedJournal } from "./browser-repl.js";
 export { listModelCatalog, EXCLUDED_PROVIDERS } from "./model-catalog.js";
 export { discoverModels, DISCOVER_TIMEOUT_MS } from "./model-discovery.js";
 export { CHAT_PROMPT, LOCAL_PROMPT, networkLogSection, withNetworkLog } from "./prompt.js";

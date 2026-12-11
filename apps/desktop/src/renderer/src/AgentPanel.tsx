@@ -1,5 +1,6 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { LAYOUT, type AgentMode, type AgentState, type ConversationDetail, type ModelSelectionUpdate, type PromptImage, type PromptReference, type TabSummary } from "../../shared/ipc";
+import { resolveInput } from "../../shared/address";
 import { copyText, Markdown } from "./Markdown";
 import { Composer, segmentsHtml, segmentsMarkup, type ComposerHandle, type ComposerImage, type ComposerKeyContext, type ComposerValue } from "./Composer";
 import { conversations } from "./conversations";
@@ -124,7 +125,7 @@ export const AgentPanel = forwardRef<
   const runningList = useSyncExternalStore(conversations.subscribe, conversations.running);
   const background = useMemo(() => runningList.filter((item) => !item.active), [runningList]);
   const [state, setState] = useState<AgentState | null>(null);
-  const [actionPending, setActionPending] = useState<"submit" | "reset" | "mode" | "search" | null>(null);
+  const [actionPending, setActionPending] = useState<"submit" | "reset" | "mode" | "search" | "open" | null>(null);
   const [stopPending, setStopPending] = useState(false);
   const [status, setStatus] = useState("");
   const [actionError, setActionError] = useState("");
@@ -181,6 +182,7 @@ export const AgentPanel = forwardRef<
     setAttachments([]);
     composerRef.current?.clear();
   }, []);
+  const urlActionRef = useRef<HTMLButtonElement>(null);
   const bingActionRef = useRef<HTMLButtonElement>(null);
   const searchTriggerRef = useRef<HTMLButtonElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -433,12 +435,15 @@ export const AgentPanel = forwardRef<
    * running task, and the prompts queued behind it, run in that mode until the conversation ends. */
   const modeLocked = stickyMode !== null && stickyMode !== mode;
   const draft = input.trim();
+  // Tabbit parity (matrix N2): a URL typed into the new-tab composer navigates this tab instead of
+  // becoming a task; the resolver is the same one the address bar uses. Chips make it a task again.
+  const draftIsUrl = variant === "newTab" && !attachments.length && Boolean(draft) && resolveInput(draft, "bing").kind === "url";
   const showComposerActions = variant === "newTab" && Boolean(draft) && !composerActionsDismissed;
   const tabId = activeTab?.id;
   const suggests = showComposerActions && !inert && !composerComposing && actionPending === null;
   const suggestions = !composerComposing && completions?.tabId === tabId && completions?.draft === draft ? completions.rows : [];
   const browserPhase = browserPhaseLabel(active.browserReceipts.values());
-  const statusText = stopPending ? "正在停止 · 等待确认" : actionPending === "submit" ? "正在提交" : actionPending === "reset" ? "正在新建对话" : actionPending === "mode" ? "正在切换模式" : actionPending === "search" ? "正在打开搜索结果" : projectPending ? "正在切换项目" : !active.projectReady ? "正在读取项目" : running ? (status || browserPhase || "任务执行中") : state === null || !modeReady ? (actionError ? "状态读取失败" : "正在读取状态与模式") : status;
+  const statusText = stopPending ? "正在停止 · 等待确认" : actionPending === "submit" ? "正在提交" : actionPending === "reset" ? "正在新建对话" : actionPending === "mode" ? "正在切换模式" : actionPending === "search" ? "正在打开搜索结果" : actionPending === "open" ? "正在打开网址" : projectPending ? "正在切换项目" : !active.projectReady ? "正在读取项目" : running ? (status || browserPhase || "任务执行中") : state === null || !modeReady ? (actionError ? "状态读取失败" : "正在读取状态与模式") : status;
   const showStatus = stopPending || actionPending !== null || running || state === null || !modeReady || !active.projectReady || projectPending;
   const needle = query.trim().toLowerCase();
   const visible = useMemo(() => (needle ? entries.filter((entry) => entry.text.toLowerCase().includes(needle)) : entries), [entries, needle]);
@@ -464,6 +469,15 @@ export const AgentPanel = forwardRef<
     // closes it, like every other view-local state in resetViewState.
     setRegenMenuKey(null);
   }, [activeId]);
+
+  // Tabbit shows the hosted conversation as the tab's title (a session is a tab). The first prompt
+  // becomes the conversation title, and an empty one restores the plain new-tab title; a navigation
+  // clears the override in the main process.
+  const sessionTitle = active.title;
+  useEffect(() => {
+    if (variant !== "newTab") return;
+    void window.oab.shell.setTabTitle(sessionTitle || null).catch(() => {});
+  }, [variant, sessionTitle]);
 
   const switchMode = async (next: AgentMode) => {
     if (next === mode || busy || actionLock.current) return;
@@ -521,10 +535,12 @@ export const AgentPanel = forwardRef<
     setComposerActionsDismissed(false);
   };
 
-  /** Enter without Shift sends; the composer keeps the browser from inserting a line break for it. */
+  /** Enter without Shift sends; on a URL-like draft it navigates this tab instead (Tabbit parity:
+   * the new-tab composer is an address bar for URLs), and the modifier keeps forcing a search. */
   const composerEnter = (event: KeyboardEvent) => {
     if (event.repeat) return;
     if (variant === "newTab" && event.getModifierState(SEARCH_MODIFIER)) searchBing();
+    else if (draftIsUrl) openUrl(resolveInput(draft, "bing").url);
     else submit();
   };
 
@@ -604,12 +620,34 @@ export const AgentPanel = forwardRef<
           setInput(text);
         }
         const projectFailed = project && error instanceof Error && error.message.includes("项目");
-        setActionError(projectFailed ? "项目目录不可用，输入已保留。请重新选择项目或不关联项目后再发送。" : "任务提交失败，输入已保留，请重试。");
+        // The cross-window refusal names its cause; the generic text would hide it.
+        const elsewhere = error instanceof Error && error.message.includes("另一个窗口");
+        setActionError(projectFailed
+          ? "项目目录不可用，输入已保留。请重新选择项目或不关联项目后再发送。"
+          : elsewhere
+            ? "该会话已在另一个窗口中打开。请在那个窗口继续使用它；要在这里使用，请在那边关闭该窗口或删除该会话后再试。"
+            : "任务提交失败，输入已保留，请重试。");
       })
       .finally(() => {
         actionLock.current = false;
         if (mounted.current) setActionPending(null);
       });
+  };
+
+  /** Opens a typed URL in this tab, replacing the new-tab page (Tabbit navigates in place). */
+  const openUrl = (url: string) => {
+    if (variant !== "newTab" || !url || actionPending || actionLock.current) return;
+    actionLock.current = true;
+    setActionPending("open");
+    setActionError("");
+    void window.oab.tabs.navigate(url).then(() => {
+      if (mounted.current && inputRef.current.trim() === draft) setDraftText("");
+    }).catch(() => {
+      if (mounted.current) setActionError("无法打开该网址，输入已保留，请重试。");
+    }).finally(() => {
+      actionLock.current = false;
+      if (mounted.current) setActionPending(null);
+    });
   };
 
   const searchBing = (term = draft) => {
@@ -656,9 +694,9 @@ export const AgentPanel = forwardRef<
       return true;
     }
     if (showComposerActions && event.key === "ArrowDown" && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey &&
-        isAtEnd && !bingActionRef.current?.disabled) {
+        isAtEnd && !(draftIsUrl ? urlActionRef : bingActionRef).current?.disabled) {
       event.preventDefault();
-      bingActionRef.current?.focus();
+      (draftIsUrl ? urlActionRef : bingActionRef).current?.focus();
       return true;
     }
     return false;
@@ -1405,6 +1443,17 @@ export const AgentPanel = forwardRef<
           </div>
           {showComposerActions ? (
             <div className="composer-actions" role="group" aria-label="输入操作" onKeyDown={composerActionsKeyDown}>
+              {draftIsUrl ? (
+                <button type="button" className="composer-action" ref={urlActionRef} disabled={actionPending !== null} onClick={() => {
+                  composerRef.current?.focus({ preventScroll: true });
+                  openUrl(resolveInput(draft, "bing").url);
+                }}>
+                  <PanelIcon name="globe" />
+                  <span className="composer-action-query">{draft}</span>
+                  <span className="composer-action-label">打开网址</span>
+                  <kbd aria-hidden="true">↵</kbd>
+                </button>
+              ) : null}
               <button type="button" className="composer-action" disabled={busy} onClick={() => {
                 composerRef.current?.focus({ preventScroll: true });
                 submit();
@@ -1412,7 +1461,7 @@ export const AgentPanel = forwardRef<
                 <PanelIcon name="chat" />
                 <span className="composer-action-query">{draft}</span>
                 <span className="composer-action-label">发送对话</span>
-                <kbd aria-hidden="true">↵</kbd>
+                {draftIsUrl ? null : <kbd aria-hidden="true">↵</kbd>}
               </button>
               <button type="button" className="composer-action" ref={bingActionRef} disabled={actionPending !== null} onClick={() => {
                 composerRef.current?.focus({ preventScroll: true });

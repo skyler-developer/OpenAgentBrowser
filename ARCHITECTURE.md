@@ -23,6 +23,7 @@ apps/desktop/            Electron shell
     zoom-store.ts        per-site zoom memory persisted to userData
     error-page.ts        failed-navigation copy and metadata for the shell-rendered error surface
     agent.ts             AgentProcess: forks the agent utility process and relays MessagePort events
+    conversation-claims.ts  one conversation, one window: which window's agent process holds each session file
     task-browser.ts      local-mode target ownership and page-scoped CDP over the agent MessagePort
     settings.ts          settings.json / secrets.json (safeStorage) and the dev .env loader
     keychain.ts          OS-keychain adapter SettingsStore uses to encrypt provider keys

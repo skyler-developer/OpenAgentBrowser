@@ -5,11 +5,12 @@
 
 import { MessageChannelMain, utilityProcess, type MessagePortMain, type UtilityProcess, type WebContents } from "electron";
 import { createRequire } from "node:module";
-import { DISCOVER_TIMEOUT_MS, settleOrphanedJournal, type AgentEvent, type AgentFork, type AgentMode, type AgentSettings, type AgentToHost, type DiscoverModelsRequest, type DiscoverModelsResult, type ModelCatalogProvider, type ModelProviderSettings, type TaskCompletion } from "@oab/agent-core";
+import { type AgentEvent, type AgentFork, type AgentMode, type AgentSettings, type AgentToHost, type DiscoverModelsRequest, type DiscoverModelsResult, type ModelCatalogProvider, type ModelProviderSettings, type TaskCompletion } from "@oab/agent-core";
 import type { AgentState, ProjectRef, PromptImage, PromptReference, TaskOutcome } from "../shared/ipc";
 import type { TabManager } from "./tabs";
 import type { TaskStore } from "./task-store";
 import { blockedTaskHost, TaskBrowser, type SourceTab } from "./task-browser";
+import type { ConversationClaims } from "./conversation-claims";
 
 const require = createRequire(import.meta.url);
 const WORKER_PATH = require.resolve("@oab/agent-core/worker");
@@ -18,6 +19,9 @@ const CANCEL_GRACE_MS = 2_000;
 /** Upper bound for one offline catalog build; without it a stuck worker leaves the settings page
  * loading forever (the renderer only gets an answer when the worker responds). */
 const CATALOG_TIMEOUT_MS = 30_000;
+/** Upper bound for one model discovery request; matches the worker's own discovery timeout so the
+ * host never gives up on a worker that is still within its own bound. */
+const DISCOVER_TIMEOUT_MS = 15_000;
 /** Upper bound for a session-file fork; it is local file I/O, so anything longer is a stuck worker. */
 const FORK_TIMEOUT_MS = 10_000;
 
@@ -33,6 +37,10 @@ export interface AgentProcessOptions {
   tasks: TaskStore;
   ownTaskPage(contents: WebContents, onBlocked: (host: string) => void): () => void;
   blockedSites(): readonly string[];
+  /** Shared one-conversation-one-window registry (one entry per session file a window's agent
+   * process holds in memory); `claimKey` identifies this window in it. */
+  claims: ConversationClaims;
+  claimKey: number;
   onEvent(taskId: string | null, event: AgentEvent): void;
   onState(state: AgentState): void;
   onMode(mode: AgentMode): void;
@@ -62,6 +70,9 @@ export class AgentProcess {
   private readonly promptsByTask = new Map<string, number>();
   /** In-flight prompt id -> the conversation file it runs in (known from the prompt options). */
   private readonly conversationsByPrompt = new Map<number, string | undefined>();
+  /** Prompts that claimed their conversation at accept time but whose worker has not confirmed
+   * the file with a session event yet; if the prompt dies before that, the claim is lifted here. */
+  private readonly pendingClaims = new Map<number, string>();
   private readonly cancelTimers = new Map<number, NodeJS.Timeout>();
   private readonly taskBrowsers = new Map<number, TaskBrowser>();
   private readonly taskProgress = new Map<number, { handoff: boolean; review: boolean; warnings: boolean }>();
@@ -77,6 +88,9 @@ export class AgentProcess {
   private nextRequestId = 1;
   /** Offline catalog, cached for the process lifetime; a restart rebuilds it from pi's bundled data. */
   private catalogCache: ModelCatalogProvider[] | null = null;
+  /** Receipt directories of tasks whose previous process died with their REPL journal open; the
+   * next start hands them to the new worker, which settles the entries at boot. */
+  private readonly orphanReceiptDirs = new Set<string>();
 
   constructor(private readonly options: AgentProcessOptions) {
     options.tabs.onChange(() => this.pushTabs());
@@ -96,7 +110,8 @@ export class AgentProcess {
       child.on("exit", () => this.handleExit());
       port1.on("message", (event: Electron.MessageEvent) => this.handleMessage(event.data));
       port1.start();
-      child.postMessage({ type: "init", debuggingPort: this.options.debuggingPort, settings, agentDir: this.options.agentDir, networkDir: this.options.networkDir }, [port2]);
+      child.postMessage({ type: "init", debuggingPort: this.options.debuggingPort, settings, agentDir: this.options.agentDir, networkDir: this.options.networkDir, orphanReceiptDirs: [...this.orphanReceiptDirs] }, [port2]);
+      this.orphanReceiptDirs.clear();
       this.child = child;
       this.port = port1;
       this.setState("idle");
@@ -122,7 +137,10 @@ export class AgentProcess {
    * and for the session this prompt opens; a conversation already in memory keeps its session.
    * `mode` is the conversation's sticky mode (F5); omitting it falls back to the global switch.
    * A prompt for a session file whose task is still running resolves to "queued" instead: the
-   * prompt fires when that task ends, and a "queued" event then carries its new task id. */
+   * prompt fires when that task ends, and a "queued" event then carries its new task id.
+   * A prompt for a session file another window holds is refused: one conversation runs in one
+   * window at a time, and each window's agent process is separate, so only the shared claim
+   * registry can see across them. */
   async prompt(text: string, options: PromptOptions = {}): Promise<string> {
     const { project = null, images, markup, references, htmlContent, modelOverride, mode: promptMode, source = this.captureSourceTab(), ...resume } = options;
     await this.start();
@@ -138,6 +156,41 @@ export class AgentProcess {
       this.queued.set(resume.conversation, queue);
       return "queued";
     }
+    // One conversation, one window: claim the file for this window before any task is created.
+    // The claim lasts while this window's agent process keeps the conversation in memory, so a
+    // second window never writes (or builds a stale in-memory session against) the same file.
+    const claimState = resume.conversation ? this.options.claims.claim(resume.conversation, this.options.claimKey) : "new";
+    if (claimState === "refused") {
+      throw new Error("该会话已在另一个窗口中打开。请在那个窗口继续使用它；要在这里使用，请在那边关闭该窗口或删除该会话后再试。");
+    }
+    try {
+      return await this.beginPrompt(text, { port: this.port, claimState, project, images, markup, references, htmlContent, modelOverride, promptMode, source, resume, settings });
+    } catch (error) {
+      // Nothing was sent to the worker. Only a claim this prompt created is unwound; one the
+      // window already held (its worker still holds the conversation) must outlive this prompt.
+      if (claimState === "new" && resume.conversation) this.options.claims.release(resume.conversation, this.options.claimKey);
+      throw error;
+    }
+  }
+
+  /** The synchronous tail of `prompt`, from tab push to the worker message: everything between
+   * the claim and a running task. It runs after the caller's last await, so claim, registration
+   * and postMessage stay back to back with no interleaving point. */
+  private beginPrompt(text: string, parts: {
+    port: MessagePortMain;
+    claimState: "new" | "held";
+    project: ProjectRef | null;
+    images?: PromptImage[];
+    markup?: string;
+    references?: PromptReference[];
+    htmlContent?: string;
+    modelOverride?: { provider: ModelProviderSettings; apiKey: string };
+    promptMode: AgentMode | undefined;
+    source: SourceTab | null;
+    resume: Omit<PromptOptions, "project" | "images" | "markup" | "references" | "htmlContent" | "modelOverride" | "mode" | "source">;
+    settings: AgentSettings;
+  }): string {
+    const { port, claimState, project, images, markup, references, htmlContent, modelOverride, promptMode, source, resume, settings } = parts;
     this.pushTabs();
     // The model the task actually runs with is resolved once, from the settings in effect now;
     // saving settings mid-run never rewrites this record. An override wins over the settings.
@@ -165,6 +218,10 @@ export class AgentProcess {
     this.tasksByPrompt.set(promptId, task.id);
     this.promptsByTask.set(task.id, promptId);
     this.conversationsByPrompt.set(promptId, resume.conversation);
+    // Until the worker's session event names the file, a claim this prompt created has no holder
+    // behind it; if the prompt dies that early, `finishPrompt` lifts it (the worker would never
+    // report a release). A claim the window already held is tracked by its existing conversation.
+    if (resume.conversation && claimState === "new") this.pendingClaims.set(promptId, resume.conversation);
     const mode = promptMode ?? this.mode;
     if (mode === "local") {
       this.taskProgress.set(promptId, { handoff: false, review: false, warnings: false });
@@ -174,12 +231,12 @@ export class AgentProcess {
         this.options.onEvent(task.id, event);
         this.options.tasks.append(task.id, event);
       }), (targets) => {
-        if (this.taskBrowsers.has(promptId)) this.port?.postMessage({ type: "task.browser.targets", id: promptId, targets });
+        if (this.taskBrowsers.has(promptId)) port.postMessage({ type: "task.browser.targets", id: promptId, targets });
       }, resume.conversation));
     }
     const readableSource = source && !blockedTaskHost(source.url, this.options.blockedSites()) ? source : null;
     this.setState("running");
-    this.port.postMessage({ type: "prompt", id: promptId, text, mode, ...(mode === "local" ? { taskDir: this.options.tasks.receiptDirectory(task.id), ...(readableSource ? { sourcePage: { type: "webpage", tabId: readableSource.tabId, title: readableSource.title, url: readableSource.url } } : {}) } : {}), ...resume, ...(project ? { projectPath: project.path } : {}), ...(images?.length ? { images } : {}), ...(references?.length ? { references } : {}), ...(htmlContent ? { htmlContent } : {}), ...(modelOverride ? { provider: modelOverride.provider, apiKey: modelOverride.apiKey } : {}) });
+    port.postMessage({ type: "prompt", id: promptId, text, mode, ...(mode === "local" ? { taskDir: this.options.tasks.receiptDirectory(task.id), ...(readableSource ? { sourcePage: { type: "webpage", tabId: readableSource.tabId, title: readableSource.title, url: readableSource.url } } : {}) } : {}), ...resume, ...(project ? { projectPath: project.path } : {}), ...(images?.length ? { images } : {}), ...(references?.length ? { references } : {}), ...(htmlContent ? { htmlContent } : {}), ...(modelOverride ? { provider: modelOverride.provider, apiKey: modelOverride.apiKey } : {}) });
     return task.id;
   }
 
@@ -358,7 +415,13 @@ export class AgentProcess {
       else reply("No active local browser task.");
     } else if (msg.type === "task.browser.close") this.taskBrowsers.get(msg.id)?.closeConnection(msg.connection);
     else if (msg.type === "task.browser.finish") this.releaseTaskBrowser(msg.id);
-    else if (msg.type === "fork.result" || msg.type === "fork.failure" || msg.type === "modelCatalog.result" || msg.type === "modelCatalog.failure" || msg.type === "modelCatalog.discoverResult") {
+    else if (msg.type === "conversations.released") {
+      // The worker dropped idle sessions from memory. Files a prompt of ours still names are kept:
+      // that prompt was accepted while the release was in flight and its worker is reopening the
+      // file, so dropping the claim here would let another window hold the same file in parallel.
+      const live = new Set([...this.conversationsByPrompt.values(), ...this.pendingClaims.values()]);
+      for (const file of msg.sessionFiles) if (file && !live.has(file)) this.options.claims.release(file, this.options.claimKey);
+    } else if (msg.type === "fork.result" || msg.type === "fork.failure" || msg.type === "modelCatalog.result" || msg.type === "modelCatalog.failure" || msg.type === "modelCatalog.discoverResult") {
       const pending = this.pendingRequests.get(msg.requestId);
       if (pending) {
         this.pendingRequests.delete(msg.requestId);
@@ -381,7 +444,17 @@ export class AgentProcess {
         this.options.tasks.attachSession(taskId, event.sessionFile);
         // A conversation file is only known once the worker's session event arrives; record it
         // per prompt so a follow-up on the same conversation queues behind the right task (F5).
-        if (promptId !== null) this.conversationsByPrompt.set(promptId, event.sessionFile);
+        if (promptId !== null) {
+          this.conversationsByPrompt.set(promptId, event.sessionFile);
+          // The claim taken at accept time (or missing, for a worker-created file) is now held by
+          // a real in-memory conversation, so it lasts until the worker reports its release.
+          this.pendingClaims.delete(promptId);
+          if (this.options.claims.claim(event.sessionFile, this.options.claimKey) === "refused") {
+            // Unreachable while the release guard keeps our own live files claimed; if it ever
+            // fires, this window's worker is writing a file another window also holds, so say so.
+            console.error(`[agent] conversation ${event.sessionFile} was claimed by another window while this one held it`);
+          }
+        }
         this.taskBrowsers.get(promptId ?? -1)?.bindConversation(event.sessionFile);
       }
       if (event.kind === "done" || event.kind === "cancelled" || event.kind === "error") {
@@ -445,6 +518,14 @@ export class AgentProcess {
     const conversation = this.conversationsByPrompt.get(promptId) ?? sessionFile.sessionFile;
     this.conversationsByPrompt.delete(promptId);
     this.taskProgress.delete(promptId);
+    // A claim this prompt created but the worker never confirmed (no session event arrived: the
+    // prompt died while opening the conversation) has no in-memory holder behind it, so it is
+    // lifted here; a claim the window already held was never tracked here and outlives the prompt.
+    const pending = this.pendingClaims.get(promptId);
+    if (pending !== undefined) {
+      this.pendingClaims.delete(promptId);
+      this.options.claims.release(pending, this.options.claimKey);
+    }
     if (conversation && outcome === "cancelled") {
       const queue = this.queued.get(conversation);
       this.queued.delete(conversation);
@@ -487,9 +568,10 @@ export class AgentProcess {
     }
     this.pendingRequests.clear();
     for (const taskId of this.tasksByPrompt.values()) {
-      // The process died mid-task, so its REPL could not close out its own receipt journal; the
-      // shell settles entries that never reached a terminal result, or they stay "running" forever.
-      settleOrphanedJournal(this.options.tasks.receiptDirectory(taskId));
+      // The process died mid-task, so its REPL could not close out its own receipt journal. The
+      // journal format lives in the worker, so the host only records the directory here; the next
+      // start of this agent process settles those entries before anything reads them.
+      this.orphanReceiptDirs.add(this.options.tasks.receiptDirectory(taskId));
       this.options.onEvent(taskId, { kind: "error", id: null, message: "agent process stopped" });
       this.options.tasks.finish(taskId, "failed");
     }
@@ -499,6 +581,9 @@ export class AgentProcess {
     this.cancelTimers.clear();
     this.conversationsByPrompt.clear();
     this.taskProgress.clear();
+    // The process died, so every conversation it held is gone: other windows may open them again.
+    this.pendingClaims.clear();
+    this.options.claims.releaseWindow(this.options.claimKey);
     // Queued follow-ups die with the process the same way cancelled tasks drop theirs: without
     // this event the renderer keeps their bubbles forever with nothing left to run them.
     for (const [conversation, queue] of this.queued) {

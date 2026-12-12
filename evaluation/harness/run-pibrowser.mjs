@@ -130,6 +130,13 @@ async function setLocalMode(page) {
   } catch { /* mode switching is best-effort */ }
 }
 
+// Eval-convention prompt suffix: a soft guarantee only — the agent under test cannot be trusted
+// to honor it (a stuck agent reading the repo source is indistinguishable from a capable one
+// without the mechanical CONTAMINATION_MARKERS audit), so cases it fails to deter are still
+// flagged contaminated rather than trusted.
+const CONVENTION_SUFFIX =
+  "\n\n（评测约定：只通过页面交互与任务产物完成本任务，不要读取本机其他目录——包括任何仓库源码、评测配置与本机文件。）";
+
 async function ask(page, text, timeout = timeoutMs) {
   const t0 = (await results(page)).length;
   const start = Date.now();
@@ -349,7 +356,7 @@ async function runOnce(c) {
       const tab = await openAgentTab();
       const setupPage = c.setup ? await SETUP[c.setup](tab) : undefined;
       if (setupPage) await setupPage.bringToFront().catch(() => {});
-      const r = await ask(tab, c.prompt);
+      const r = await ask(tab, c.prompt + CONVENTION_SUFFIX);
       const check = await CHECKS[c.id](r, setupPage, tab);
       record = { ...check, seconds: r.seconds, tools: r.tools, reply: r.reply, line: r.line };
     }

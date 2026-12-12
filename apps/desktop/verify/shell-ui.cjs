@@ -1009,6 +1009,13 @@ async function verifyProjectSelection(window, js, profile) {
       const btn = document.querySelector(".composer-project-clear");
       return Boolean(btn && !btn.disabled && btn.getAttribute("aria-label")?.startsWith("取消关联项目"));
     }));
+    await until("the clear control is hover-gated (hidden until the chip is hovered, Tabbit B-013)", () => js(() => {
+      const btn = document.querySelector(".composer-project-clear");
+      if (!btn) return false;
+      const cs = getComputedStyle(btn);
+      return cs.opacity === "0" && cs.pointerEvents === "none" &&
+        getComputedStyle(document.querySelector(".project-switcher .settings-select-leading")).opacity === "1";
+    }));
     await click(".composer-project-clear");
     await until("clearing a running conversation opens an unassociated empty draft", () => js((trigger) =>
       document.querySelector(trigger)?.textContent === "选择项目" && Boolean(document.querySelector(".agent-panel.new-tab.empty")) &&

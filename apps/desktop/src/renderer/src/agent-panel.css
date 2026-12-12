@@ -466,21 +466,27 @@
 open upward (forceUp) and share the panel's surface tokens. */
 .model-switcher, .project-switcher { width: auto; flex: 0 1 auto; align-self: center; min-width: 0; max-width: 100%; }
 /* The project strip sits ABOVE the input card (Tabbit's composer header, B-013): a transparent row
-on the panel background 6px above the card, full card width — not inside it. Unselected a full
+on the panel background 6px above the card — not inside it. Unselected a full
 foreground "选择项目" entry (Tabbit CDP: 28px, 999px radius, 0 8px padding, 13px/20px, 14px folder
-icon, full foreground), selected the same pill with a 24x28 clear control beside it; recent candidates stay
-in the dropdown menu. */
-.composer-project-row { display: flex; align-items: center; gap: 4px; min-width: 0; min-height: 28px; /* Tabbit pins the strip 6px above the card (CDP); cancel the composer grid gap wherever it is overridden (empty state 30/20px). */ margin-bottom: calc(6px - var(--composer-gap)); }
+icon, full foreground), selected the same pill; recent candidates stay in the dropdown menu. The
+row hugs the chip (fit-content) so the hover area matches Tabbit's, not the full card width. */
+.composer-project-row { position: relative; display: flex; align-items: center; gap: 4px; width: fit-content; max-width: 100%; min-width: 0; min-height: 28px; /* Tabbit pins the strip 6px above the card (CDP); cancel the composer grid gap wherever it is overridden (empty state 30/20px). */ margin-bottom: calc(6px - var(--composer-gap)); }
 .composer-project-row .project-switcher { max-width: 320px; }
 .composer-project-row .project-switcher .settings-select-trigger { width: auto; min-height: 28px; height: 28px; padding: 0 8px; border-radius: 999px; color: var(--fg); font-size: 13px; line-height: 20px; gap: 6px; }
 .composer-project-row .project-switcher .settings-select-trigger:not(:disabled):hover, .composer-project-row .project-switcher.open .settings-select-trigger { background: var(--agent-hover); color: var(--fg); }
 .composer-project-row .project-switcher .settings-select-value { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.composer-project-row .project-switcher .settings-select-leading { display: grid; place-items: center; flex: none; }
+.composer-project-row .project-switcher .settings-select-leading { display: grid; place-items: center; flex: none; transition: opacity var(--motion-fast, 120ms) ease; }
 .composer-project-row .project-switcher .settings-select-leading svg { width: 14px; height: 14px; }
 .composer-project-row .project-switcher .settings-select-caret { display: none; }
-.composer-project-clear { flex: none; display: grid; place-items: center; width: 24px; height: 28px; padding: 0; border-radius: 999px; color: var(--muted); }
-.composer-project-clear:not(:disabled):hover { background: var(--agent-hover); color: var(--fg); }
-.composer-project-clear:disabled { cursor: default; opacity: .55; }
+/* Hover swaps the folder icon for a clear ×, Tabbit CDP (B-013 三轮)： the button overlays the icon
+slot at the chip's left edge (24px wide centered on the 14px icon's center, i.e. left 3px) and
+fades in only while the chip is hovered — same trigger as Tabbit's opacity 0→1; the label keeps
+its position. Gated on a non-disabled clear so a busy panel never loses its icon with no × to
+show. Keyboard users unbind via the menu's 不关联项目 entry; the button itself is tabIndex -1. */
+.composer-project-row:hover:has(.composer-project-clear:not(:disabled)) .project-switcher.has-project .settings-select-leading { opacity: 0; }
+.composer-project-clear { position: absolute; left: 3px; top: 0; display: grid; place-items: center; width: 24px; height: 28px; padding: 0; border-radius: 999px; color: var(--muted); opacity: 0; pointer-events: none; }
+.composer-project-row:hover .composer-project-clear:not(:disabled) { opacity: 1; pointer-events: auto; }
+.composer-project-clear:not(:disabled):hover { color: var(--fg); }
 /* The trigger stays content-sized while the bar has room, but must follow the switcher's shrunken
    width instead of overflowing it: a button's `width: auto` is shrink-to-fit, so without `width:
    100%` a long model name spills over the token counter next to it. */

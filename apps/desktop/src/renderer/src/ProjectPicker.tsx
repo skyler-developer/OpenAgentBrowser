@@ -126,8 +126,9 @@ export function ProjectPicker({ project, disabled, onSelected, onPendingChange, 
   };
 
   // Tabbit's composer header form (matrix C-composer-project-*): the picker sits in its own strip
-  // above the editor, unselected as a quiet "选择项目" entry and selected as a pill chip with a
-  // clear control that unbinds the project (the same path as picking 不关联项目 in the menu).
+  // above the card, unselected as a "选择项目" entry and selected as a pill chip. Hovering the chip
+  // swaps the folder icon for a clear × at its left edge (agent-panel.css overlays the button
+  // there); clicking it unbinds the project (the same path as picking 不关联项目 in the menu).
   return (
     <>
       <SearchableSelect
@@ -155,6 +156,7 @@ export function ProjectPicker({ project, disabled, onSelected, onPendingChange, 
           className="composer-project-clear"
           title="取消关联项目"
           aria-label={`取消关联项目 ${project.name}`}
+          tabIndex={-1}
           disabled={disabled || pending}
           onClick={() => choose(NO_PROJECT)}
         >

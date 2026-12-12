@@ -1653,6 +1653,9 @@ async function verifyTabInteractions(window, js) {
     const bubbleView = () => window.contentView.children.find((child) => child.webContents === bubbleContents);
     const bubbleJs = (fn, ...args) => bubbleContents.executeJavaScript(`(${fn})(...${JSON.stringify(args)})`);
     assert.equal(bubbleView()?.getVisible(), false, "with no link hovered the bubble view stays hidden");
+    // The hover lands on a page that finished loading: Chromium clears the hovered link while a
+    // navigation in the page is still settling, which would reset the bubble the fake event below starts.
+    await until("the hovered tab finished loading", async () => !((await tabs()).find((tab) => tab.id === hovered.id))?.loading);
     viewOf(hovered).webContents.emit("update-target-url", null, "https://tabs.example/hovered");
     // The page area is narrow at this point, so the URL may be elided in the middle; it always starts with its origin.
     await until("the hovered link is shown", () => bubbleJs(() => {

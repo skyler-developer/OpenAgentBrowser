@@ -13,7 +13,7 @@ const require = createRequire(import.meta.url);
 const pw = await import(createRequire(require.resolve("@oab/browser-adapter")).resolve("playwright"));
 const chromium = pw.chromium ?? pw.default.chromium;
 
-const portFile = join(homedir(), "Library", "Application Support", "@oab", "desktop", "debug-port");
+const portFile = join(homedir(), "Library", "Application Support", "PI 浏览器", "debug-port");
 const port = /^\d+$/.test(process.argv[2] ?? "") ? process.argv[2] : existsSync(portFile) ? readFileSync(portFile, "utf8").trim() : undefined;
 if (!port) throw new Error("usage: scroll-check.mjs [debugPort] (or start the shell first)");
 

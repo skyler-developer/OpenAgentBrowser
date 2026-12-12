@@ -25,7 +25,7 @@ const chromium = pw.chromium ?? pw.default.chromium;
 
 const args = process.argv.slice(2);
 const flag = (n) => (args.includes(`--${n}`) ? args[args.indexOf(`--${n}`) + 1] : undefined);
-const portFile = join(process.env.HOME, "Library", "Application Support", "@oab", "desktop", "debug-port");
+const portFile = join(process.env.HOME, "Library", "Application Support", "PI 浏览器", "debug-port");
 let port = flag("port") ?? (existsSync(portFile) ? readFileSync(portFile, "utf8").trim() : "64190");
 const only = flag("only") ? flag("only").split(",") : null;
 const pinned = args.includes("--pinned");

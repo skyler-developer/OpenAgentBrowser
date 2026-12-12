@@ -57,7 +57,8 @@ import type { PluginAction, PluginResult, PluginView } from "../shared/plugins";
 /** The persistent partition keeps logins across launches (ADR 0007). */
 const MAIN_PARTITION = "persist:oab-main";
 
-/** Display name for the Dock, app menu and window titles; package ids and on-disk paths stay @oab/*. */
+/** Display name for the Dock, app menu and window titles; package ids stay @oab/*. The userData
+ * path follows this name (derived by Electron before whenReady). */
 const APP_NAME = "PI 浏览器";
 const IS_MAC = process.platform === "darwin";
 /** Sidebar show/hide transition: one eased width sweep, re-laid out at roughly display rate. */

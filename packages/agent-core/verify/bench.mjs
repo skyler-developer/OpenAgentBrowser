@@ -29,7 +29,7 @@ const repeat = Number(flag("--repeat") ?? 1) || 1;
 const only = flag("--only") ? flag("--only").split(",") : null;
 const jsonOut = flag("--json");
 // Without an explicit port, read the one the running shell wrote to its user-data directory.
-const portFile = join(homedir(), "Library", "Application Support", "@oab", "desktop", "debug-port");
+const portFile = join(homedir(), "Library", "Application Support", "PI 浏览器", "debug-port");
 const port = /^\d+$/.test(args[0] ?? "") ? args[0] : existsSync(portFile) ? readFileSync(portFile, "utf8").trim() : undefined;
 if (!port) throw new Error("usage: bench.mjs <debugPort> [--repeat N] [--only a,b] [--json file]  (or start the shell first)");
 

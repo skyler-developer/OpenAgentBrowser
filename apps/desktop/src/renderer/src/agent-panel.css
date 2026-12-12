@@ -74,7 +74,7 @@
   width: var(--conversation-column);
   margin: auto;
   padding: 32px 0;
-  gap: 30px;
+  --composer-gap: 30px;
 }
 /* Idle new-tab mark: the bare arrow hops and turns without glow or shadow until the user's first key or
    press on the page; the pose in flight is then kept inline and eased back to rest by AgentPanel,
@@ -95,7 +95,7 @@
   64% { transform: translateY(0) rotate(360deg); }
   100% { transform: translateY(0) rotate(360deg); }
 }
-.agent-panel.new-tab .agent-input { min-height: 200px; padding: 16px 18px 14px; border-radius: 28px; }
+.agent-panel.new-tab .agent-input { min-height: 164px; padding: 16px 18px 14px; border-radius: 28px; }
 .agent-panel.new-tab .agent-input .composer { flex: 1; min-height: 82px; max-height: min(260px, 32vh); font-size: 15px; line-height: 24px; }
 .agent-panel.new-tab .agent-input .composer-editor { min-height: 82px; max-height: min(260px, 32vh); font-size: 15px; line-height: 24px; }
 .agent-panel.new-tab .agent-bar { min-height: 40px; }
@@ -396,7 +396,7 @@
 .entry.tool.browser-step[data-receipt-status="uncertain"] .tool-text { color: var(--warning); }
 
 /* Context and composer share the reference panel's large, quiet rounded surfaces. */
-.agent-composer { position: relative; flex: none; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 8px var(--panel-gutter) 14px; }
+.agent-composer { position: relative; flex: none; display: grid; grid-template-columns: minmax(0, 1fr); --composer-gap: 8px; gap: var(--composer-gap); padding: 8px var(--panel-gutter) 14px; }
 /* `@` picker: floats above the composer and lists the open tabs to reference. */
 .tab-picker { position: absolute; left: var(--panel-gutter); right: var(--panel-gutter); bottom: calc(100% + 4px); z-index: 6; display: grid; gap: 1px; max-height: 280px; overflow: auto; padding: 6px; border: 1px solid var(--agent-line); border-radius: 16px; background: var(--agent-surface); box-shadow: var(--shadow-pop); animation: mode-menu-enter var(--motion-pop) var(--ease-enter) both; }
 .tab-picker > button { display: flex; align-items: center; gap: 8px; min-width: 0; width: 100%; padding: 8px 10px; border-radius: 10px; color: var(--fg); text-align: left; }
@@ -465,13 +465,14 @@
 /* Quick project/model switchers: settings searchable selects restyled as quiet panel controls. Menus
 open upward (forceUp) and share the panel's surface tokens. */
 .model-switcher, .project-switcher { width: auto; flex: 0 1 auto; align-self: center; min-width: 0; max-width: 100%; }
-/* The project strip sits inside the input card above the editor (Tabbit's composer header, B-013):
-unselected a quiet "选择项目" entry, selected a pill chip (Tabbit CDP spec: 28px high, 999px radius,
-0 8px padding, 13px/20px, 14px folder icon, truncate label) with a clear control beside it. */
-.composer-project-row { display: flex; align-items: center; gap: 4px; min-width: 0; min-height: 28px; }
+/* The project strip sits ABOVE the input card (Tabbit's composer header, B-013): a transparent row
+on the panel background 6px above the card, full card width — not inside it. Unselected a full
+foreground "选择项目" entry (Tabbit CDP: 28px, 999px radius, 0 8px padding, 13px/20px, 14px folder
+icon, full foreground), selected the same pill with a 24x28 clear control beside it; recent candidates stay
+in the dropdown menu. */
+.composer-project-row { display: flex; align-items: center; gap: 4px; min-width: 0; min-height: 28px; /* Tabbit pins the strip 6px above the card (CDP); cancel the composer grid gap wherever it is overridden (empty state 30/20px). */ margin-bottom: calc(6px - var(--composer-gap)); }
 .composer-project-row .project-switcher { max-width: 320px; }
 .composer-project-row .project-switcher .settings-select-trigger { width: auto; min-height: 28px; height: 28px; padding: 0 8px; border-radius: 999px; color: var(--fg); font-size: 13px; line-height: 20px; gap: 6px; }
-.composer-project-row .project-switcher:not(.has-project) .settings-select-trigger { color: var(--muted); }
 .composer-project-row .project-switcher .settings-select-trigger:not(:disabled):hover, .composer-project-row .project-switcher.open .settings-select-trigger { background: var(--agent-hover); color: var(--fg); }
 .composer-project-row .project-switcher .settings-select-value { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .composer-project-row .project-switcher .settings-select-leading { display: grid; place-items: center; flex: none; }
@@ -607,7 +608,7 @@ where typing goes, and the check mark alone marks the current model. */
 @container panel (max-width: 340px) {
   /* The nested groups become direct grid tracks at 280px: reference and modes stay beside Send;
      the model and its real token meter move to a second row instead of disappearing. The project
-     strip lives above the editor (B-013), outside this grid. */
+     strip lives above the card (B-013), outside this grid. */
   .agent-panel .agent-bar.session-bar { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; gap: 4px; }
   .agent-panel .session-bar .bar-left { display: contents; }
   .agent-panel .session-bar .session-reference { grid-column: 1; grid-row: 1; }
@@ -624,7 +625,7 @@ where typing goes, and the check mark alone marks the current model. */
   .md-code-pre { max-height: 240px; }
 }
 @container panel (max-width: 700px) {
-  .agent-panel.new-tab.empty .agent-composer { width: calc(100% - 32px); gap: 20px; }
+  .agent-panel.new-tab.empty .agent-composer { width: calc(100% - 32px); --composer-gap: 20px; }
   .agent-panel.new-tab:not(.empty) .agent-composer { width: calc(100% - 32px); }
   .agent-panel.new-tab .agent-input { min-height: 144px; border-radius: 22px; }
   .agent-panel.new-tab .agent-input .composer { min-height: 66px; }

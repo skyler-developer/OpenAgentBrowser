@@ -1375,25 +1375,27 @@ export const AgentPanel = forwardRef<
             <span className="agent-page-link"><PanelIcon name="link" /></span>
           </div>
         ) : null}
+        {/* Project strip attached above the input card (Tabbit's form, B-013): a transparent row on
+            the panel background 6px above the card, not inside it — the card's border wraps only
+            the editor and toolbar. */}
+        <div className="composer-project-row">
+          <ProjectPicker
+            project={active.project}
+            disabled={busy}
+            onError={setActionError}
+            onPendingChange={setProjectPending}
+            onSelected={() => {
+              resetViewState("");
+              setFocusSeq((seq) => seq + 1);
+            }}
+          />
+        </div>
         <div className="agent-input" onKeyDown={(event) => {
           if (!tabPicker || event.key !== "Escape" || event.nativeEvent.isComposing || event.keyCode === 229) return;
           event.preventDefault();
           event.stopPropagation();
           closeTabPicker();
         }}>
-          {/* Project strip attached above the editor inside the input card, Tabbit's form (B-013). */}
-          <div className="composer-project-row">
-            <ProjectPicker
-              project={active.project}
-              disabled={busy}
-              onError={setActionError}
-              onPendingChange={setProjectPending}
-              onSelected={() => {
-                resetViewState("");
-                setFocusSeq((seq) => seq + 1);
-              }}
-            />
-          </div>
           <Composer
             ref={composerRef}
             placeholder={running ? "执行中…可先写下来" : variant === "newTab" ? (newTabEmpty ? (mode === "local" ? "描述要处理的网页或本机任务" : "与选中的模型对话") : "继续提问") : "输入任务，或问问当前页面"}

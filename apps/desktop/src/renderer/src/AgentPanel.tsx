@@ -145,8 +145,8 @@ export const AgentPanel = forwardRef<
   const [composerActionsDismissed, setComposerActionsDismissed] = useState(false);
   const [composerComposing, setComposerComposing] = useState(false);
   const [completions, setCompletions] = useState<{ tabId: string; draft: string; rows: string[] } | null>(null);
-  /** False once the user has pressed a key or a pointer on a new-tab page; the idle mark stays at rest from then on. */
-  const [markSettled, setMarkSettled] = useState(false);
+  /** The tab whose idle mark the user has settled; the mark stays at rest on that tab only. */
+  const [settledMarkTab, setSettledMarkTab] = useState<string>();
   const markRef = useRef<HTMLImageElement>(null);
   const usage = active.usage;
   const catalog = useModelCatalog();
@@ -780,29 +780,32 @@ export const AgentPanel = forwardRef<
   const conversationTitle = entries.find((entry) => entry.kind === "user")?.text ?? "新对话";
 
   // Any key or pointer press on the page counts as the user starting to work: the mark listens for the
-  // first one only while it is idle.
+  // first one only while it is idle on this tab.
+  const markSettled = settledMarkTab === tabId;
   useEffect(() => {
     if (!newTabEmpty || markSettled) return;
-    const settle = () => setMarkSettled(true);
+    // The pose in flight is kept as an inline style first: the settled class removes the keyframes,
+    // which would otherwise snap the mark to rest.
+    const settle = () => {
+      const mark = markRef.current;
+      if (mark) mark.style.transform = getComputedStyle(mark).transform;
+      setSettledMarkTab(tabId);
+    };
     document.addEventListener("pointerdown", settle, true);
     document.addEventListener("keydown", settle, true);
     return () => {
       document.removeEventListener("pointerdown", settle, true);
       document.removeEventListener("keydown", settle, true);
     };
-  }, [newTabEmpty, markSettled]);
+  }, [newTabEmpty, markSettled, tabId]);
   useEffect(() => {
     const mark = markRef.current;
-    if (!markSettled || !mark) return;
-    // A removed keyframe animation snaps to the base transform, so the pose in flight is kept as an
-    // inline style first and the move to rest transitions from there.
-    mark.style.transform = getComputedStyle(mark).transform;
-    for (const animation of mark.getAnimations()) animation.cancel();
-    mark.style.animation = "none";
+    if (!markSettled || !mark || !mark.style.transform) return;
+    // The pose is read once so it is the current style, not only a pending one, when the move starts.
     void getComputedStyle(mark).transform;
     mark.style.transition = "transform 640ms cubic-bezier(.4, 0, .2, 1)";
     mark.style.transform = "none";
-  }, [markSettled]);
+  }, [markSettled, tabId]);
 
   const copyAnswer = async (entry: Entry) => {
     try {
@@ -1331,7 +1334,7 @@ export const AgentPanel = forwardRef<
         ) : null}
       </div>
       <div className="agent-composer">
-        {newTabEmpty ? <div className="new-tab-mark" aria-hidden="true">
+        {newTabEmpty ? <div key={tabId} className={`new-tab-mark ${markSettled ? "settled" : ""}`} aria-hidden="true">
           <img ref={markRef} src={productLogo} alt="" width="72" height="72" />
         </div> : null}
         {showStatus ? <div className="agent-status-row"><span className="agent-status" role="status" aria-atomic="true">{statusText}</span></div> : null}

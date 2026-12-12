@@ -1063,7 +1063,10 @@ async function verifyNewTabMark(js) {
   await until("the first key stops the idle animation", async () => (await mark()).animation === "none");
   assert.match(await pose(), /^matrix\(/, "the mark keeps its pose in flight while it starts back to rest");
   await until("the mark eases back to its original position", async () => (await pose()) === "none");
-  console.log("PASS: the new-tab mark is bare, hops and turns while idle, and settles on the first key");
+  // The panel is one instance across tabs, so the next new tab must play the idle animation again.
+  await js(() => window.oab.tabs.create());
+  await until("another new tab plays the idle animation again", async () => (await mark()).animation === "mark-play");
+  console.log("PASS: the new-tab mark is bare, hops and turns while idle, and settles on the first key of its tab");
 }
 
 async function verifyLiveBingSuggestions(js) {

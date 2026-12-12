@@ -92,11 +92,28 @@ export function createBrowserTools(host: BrowserToolsHost): ExtensionFactory {
       label: "List tabs",
       description: "Lists the shell's tabs with their ids, urls and titles. Call this first to find a tab.",
       parameters: schema({}),
+      // Codemode scripts receive `structuredContent` as parsed JSON instead of the text body
+      // (pi 1.10 codemode contract); direct calls keep the text body unchanged.
+      outputSchema: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: {
+            id: { type: "string" },
+            targetId: { type: "string" },
+            url: { type: "string" },
+            title: { type: "string" },
+            active: { type: "boolean" },
+          },
+          required: ["id", "targetId", "url", "title", "active"],
+        },
+      },
       async execute() {
         await host.refreshTabs();
         const tabs = host.adapter.tabs();
         const active = host.adapter.activeTab()?.id;
-        return text(JSON.stringify(tabs.map((t) => ({ ...t, active: t.id === active }))));
+        const output = tabs.map((t) => ({ ...t, active: t.id === active }));
+        return { content: [{ type: "text" as const, text: JSON.stringify(output) }], structuredContent: output, details: {} };
       },
     });
 

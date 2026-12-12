@@ -4,7 +4,7 @@ import { resolveInput } from "../../shared/address";
 import { copyText, Markdown } from "./Markdown";
 import { Composer, segmentsHtml, segmentsMarkup, type ComposerHandle, type ComposerImage, type ComposerKeyContext, type ComposerValue } from "./Composer";
 import { conversations } from "./conversations";
-import { browserIssueDetail, browserIssueLine, browserPhaseLabel, formatClock, formatDuration, formatTokens, IMAGE_ONLY_TEXT, MODE_LABEL, OUTCOME_LABEL, recentOutput, runLabel, runsOf, STAGE_LABEL, stageStatusLabel, stepKind, toolCommand, toolStatusLabel, type Entry, type StepKind } from "./agent-entries";
+import { browserPhaseLabel, formatClock, formatDuration, formatTokens, IMAGE_ONLY_TEXT, MODE_LABEL, OUTCOME_LABEL, recentOutput, runLabel, runsOf, STAGE_LABEL, stageStatusLabel, stepKind, toolCommand, toolStatusLabel, type Entry, type StepKind } from "./agent-entries";
 import { modelAcceptsImages, resolveModelName, useModelCatalog } from "./ModelCatalogClient";
 import { ModelSwitcher, type ModelSelectionView } from "./ModelSwitcher";
 import { PanelIcon, type PanelIconName } from "./PanelIcon";
@@ -145,6 +145,9 @@ export const AgentPanel = forwardRef<
   const [composerActionsDismissed, setComposerActionsDismissed] = useState(false);
   const [composerComposing, setComposerComposing] = useState(false);
   const [completions, setCompletions] = useState<{ tabId: string; draft: string; rows: string[] } | null>(null);
+  /** False once the user has pressed a key or a pointer on a new-tab page; the idle mark stays at rest from then on. */
+  const [markSettled, setMarkSettled] = useState(false);
+  const markRef = useRef<HTMLImageElement>(null);
   const usage = active.usage;
   const catalog = useModelCatalog();
   // Footer placeholder before a task announces its actual model: the current default selection.
@@ -776,6 +779,31 @@ export const AgentPanel = forwardRef<
   const newTabEmpty = variant === "newTab" && entries.length === 0;
   const conversationTitle = entries.find((entry) => entry.kind === "user")?.text ?? "新对话";
 
+  // Any key or pointer press on the page counts as the user starting to work: the mark listens for the
+  // first one only while it is idle.
+  useEffect(() => {
+    if (!newTabEmpty || markSettled) return;
+    const settle = () => setMarkSettled(true);
+    document.addEventListener("pointerdown", settle, true);
+    document.addEventListener("keydown", settle, true);
+    return () => {
+      document.removeEventListener("pointerdown", settle, true);
+      document.removeEventListener("keydown", settle, true);
+    };
+  }, [newTabEmpty, markSettled]);
+  useEffect(() => {
+    const mark = markRef.current;
+    if (!markSettled || !mark) return;
+    // A removed keyframe animation snaps to the base transform, so the pose in flight is kept as an
+    // inline style first and the move to rest transitions from there.
+    mark.style.transform = getComputedStyle(mark).transform;
+    for (const animation of mark.getAnimations()) animation.cancel();
+    mark.style.animation = "none";
+    void getComputedStyle(mark).transform;
+    mark.style.transition = "transform 640ms cubic-bezier(.4, 0, .2, 1)";
+    mark.style.transform = "none";
+  }, [markSettled]);
+
   const copyAnswer = async (entry: Entry) => {
     try {
       if (!await copyText(entry.text)) throw new Error("Clipboard copy was rejected");
@@ -1073,16 +1101,6 @@ export const AgentPanel = forwardRef<
               <span className={`dot ${entry.running ? "spin" : entry.error ? "fail" : entry.receiptStatus === "ok" && !entry.incomplete ? "ok" : entry.receiptStatus === "uncertain" || entry.incomplete ? "review" : ""}`} aria-hidden />
               <span className="browser-text">{`浏览器任务 · ${entry.incomplete ? "已结束" : entry.text}`}</span>
             </span>
-            {entry.issues?.length ? (
-              <ul className="browser-issues" aria-label="浏览器问题摘要">
-                {entry.issues.map((issue, index) => (
-                  <li key={index} data-severity={issue.severity} title={browserIssueDetail(issue)}>{browserIssueLine(issue)}</li>
-                ))}
-              </ul>
-            ) : null}
-            {entry.incomplete ? <p className="browser-note">未收到完成结果</p> : null}
-            {entry.receiptOutcome ? <p className="browser-note">{entry.receiptOutcome}</p> : null}
-            {entry.recovery ? <p className="browser-note">{entry.recovery}</p> : null}
           </div>
         );
       case "mode":
@@ -1099,29 +1117,15 @@ export const AgentPanel = forwardRef<
   /** One step of the task: a browser receipt row, or an execution node with its three blocks. */
   const renderStep = (entry: Entry) => {
     if (entry.kind === "browser") {
-      // A browser receipt is a step of the task: a quiet row whose issue lines and outcome notes
-      // sit in one inset card below it, so a failure stays readable in place.
-      const details = Boolean(entry.issues?.length || entry.incomplete || entry.receiptOutcome || entry.recovery);
+      // A browser receipt is a step of the task: one quiet pill row whose state text and dot carry
+      // the outcome. Issue codes, outcome and recovery details stay in the task receipts in the
+      // session log, not in the conversation UI (2026-12-12 user decision, ADR 0022).
       return (
         <div key={entry.key} className={`entry tool browser-step ${entry.error ? "error" : ""} ${entry.running ? "running" : ""}`} data-receipt-status={entry.receiptStatus}>
           <div className="tool-block browser-step-head">
             <span className={`dot ${entry.running ? "spin" : entry.error ? "fail" : entry.receiptStatus === "uncertain" || entry.incomplete ? "review" : "ok"}`} aria-hidden />
             <span className="tool-text">{`浏览器任务 · ${entry.incomplete ? "已结束" : entry.text}`}</span>
           </div>
-          {details ? (
-            <div className="browser-step-detail">
-              {entry.issues?.length ? (
-                <ul className="browser-issues" aria-label="浏览器问题摘要">
-                  {entry.issues.map((issue, index) => (
-                    <li key={index} data-severity={issue.severity} title={browserIssueDetail(issue)}>{browserIssueLine(issue)}</li>
-                  ))}
-                </ul>
-              ) : null}
-              {entry.incomplete ? <p className="browser-note">未收到完成结果</p> : null}
-              {entry.receiptOutcome ? <p className="browser-note">{entry.receiptOutcome}</p> : null}
-              {entry.recovery ? <p className="browser-note">{entry.recovery}</p> : null}
-            </div>
-          ) : null}
         </div>
       );
     }
@@ -1328,7 +1332,7 @@ export const AgentPanel = forwardRef<
       </div>
       <div className="agent-composer">
         {newTabEmpty ? <div className="new-tab-mark" aria-hidden="true">
-          <img src={productLogo} alt="" width="72" height="72" />
+          <img ref={markRef} src={productLogo} alt="" width="72" height="72" />
         </div> : null}
         {showStatus ? <div className="agent-status-row"><span className="agent-status" role="status" aria-atomic="true">{statusText}</span></div> : null}
         {actionError ? <p className="agent-action-error" role="alert">{actionError}</p> : null}

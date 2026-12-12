@@ -740,7 +740,7 @@ async function verifyModelSwitcher(window, js, settingsFile) {
     return replies.filter((el) => el.footers).length === 1 && replies[1].model.includes("任务模型 multi");
   });
 
-  // Browser receipts stay visible across tab switches and render structured evidence as text.
+  // Browser receipts stay visible across tab switches as one quiet state row per receipt.
   const receiptTaskId = "browser-receipt-ui";
   const sendReceipt = (event) => window.webContents.send("agent:event", receiptTaskId, event);
   const evidence = {
@@ -776,15 +776,15 @@ async function verifyModelSwitcher(window, js, settingsFile) {
   sendReceipt({ kind: "browser-receipt", requestId: "receipt-unfinished", status: "running", ...evidence });
   sendReceipt({ kind: "file", path: "/tmp/oab-ai-report.txt" });
   sendReceipt({ kind: "done", id: 100, text: "需要接管", sessionFile: "", completion: "needs-handoff" });
-  await until("browser evidence and handoff render as readable text", () => js(() => {
+  await until("receipt rows read as quiet state lines without evidence text", () => js(() => {
     // The step tree is collapsed once the task is over, so a reader opens it level by level.
     document.querySelector('.tool-group-head[aria-expanded="false"]')?.click();
     for (const head of document.querySelectorAll('.tool-stage-head[aria-expanded="false"], .tool-run-head[aria-expanded="false"]')) head.click();
     const log = document.querySelector(".agent-log");
     const result = [...document.querySelectorAll(".entry.result")].at(-1);
-    return log?.textContent.includes("NAVIGATION_HTTP_ERROR") && log.textContent.includes("执行超时") &&
-      log.textContent.includes("保留 1 个标签") && log.textContent.includes("涉及 1 个标签页") &&
-      result?.textContent.includes("需要接管") && !log.textContent.includes("[object Object]");
+    return log?.textContent.includes("浏览器任务 · 完成") && log.textContent.includes("涉及 1 个标签页") &&
+      result?.textContent.includes("需要接管") && !log.textContent.includes("NAVIGATION_HTTP_ERROR") &&
+      !log.textContent.includes("保留 1 个标签") && !log.textContent.includes("[object Object]");
   }));
   const receiptState = await js(() => {
     // Each receipt may land in its own group, so open every level before counting.
@@ -792,13 +792,13 @@ async function verifyModelSwitcher(window, js, settingsFile) {
     for (const head of document.querySelectorAll('.tool-stage-head[aria-expanded="false"], .tool-run-head[aria-expanded="false"]')) head.click();
     const steps = [...document.querySelectorAll(".browser-step")];
     const groups = [...document.querySelectorAll(".tool-group")];
-    const uncertain = groups.find((group) => group.textContent.includes("执行超时"));
+    const uncertain = groups.find((group) => group.querySelector('.browser-step[data-receipt-status="uncertain"]'));
     return {
       steps: steps.length,
       uncertainGroup: uncertain?.querySelector(".tool-group-head .tool-state")?.textContent ?? null,
       uncertainStage: uncertain?.querySelector(".tool-stage-head .tool-state")?.textContent ?? null,
       stray: document.querySelectorAll(".agent-log > .entry.browser").length,
-      unfinished: steps.filter((step) => step.textContent.includes("未收到完成结果") && step.querySelector(".dot.review")).length,
+      unfinished: steps.filter((step) => step.textContent.includes("已结束") && step.querySelector(".dot.review")).length,
     };
   });
   assert(receiptState.steps === 3 && receiptState.uncertainGroup === "结果未确认" && receiptState.uncertainStage === "结果未确认" &&
@@ -1039,9 +1039,31 @@ async function verifyNewTabWindow(window, js) {
   }));
   await writeWindowCapture("/tmp/oab-new-tab-window-narrow-dark.png", window);
   console.log("PASS: new tab full-window and narrow layouts keep one composer without overflow");
+  await verifyNewTabMark(js);
   await verifyNewTabComposerActions(window, js);
   await verifyNewTabSuggestions(window, js);
   if (process.env.OAB_VERIFY_LIVE_BING === "1") await verifyLiveBingSuggestions(js);
+}
+
+/** The idle mark is a bare logo that hops and turns, then eases back to rest on the first key press. */
+async function verifyNewTabMark(js) {
+  const mark = () => js(() => {
+    const mark = document.querySelector(".agent-panel.new-tab.empty .new-tab-mark");
+    const logo = mark.querySelector("img");
+    const style = getComputedStyle(logo);
+    return { glow: getComputedStyle(mark, "::before").content, shadow: style.filter, animation: style.animationName, transform: style.transform };
+  });
+  const pose = async () => (await mark()).transform;
+  const idle = await mark();
+  assert.equal(idle.glow, "none", "the idle mark has no glow behind it");
+  assert.equal(idle.shadow, "none", "the idle mark is the bare logo without a shadow");
+  assert.equal(idle.animation, "mark-play", "the idle mark hops and turns");
+  await until("the idle mark moves", async () => (await pose()) !== idle.transform);
+  await js(() => document.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true })));
+  await until("the first key stops the idle animation", async () => (await mark()).animation === "none");
+  assert.match(await pose(), /^matrix\(/, "the mark keeps its pose in flight while it starts back to rest");
+  await until("the mark eases back to its original position", async () => (await pose()) === "none");
+  console.log("PASS: the new-tab mark is bare, hops and turns while idle, and settles on the first key");
 }
 
 async function verifyLiveBingSuggestions(js) {

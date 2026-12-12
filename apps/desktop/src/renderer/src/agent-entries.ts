@@ -42,12 +42,6 @@ export interface Entry {
   requestId?: string;
   /** Browser rows: the receipt's status; queued/running keep the row's live dot spinning. */
   receiptStatus?: BrowserReceiptStatus;
-  /** Browser rows: the receipt's issues, for the compact one-line summary under the row. */
-  issues?: BrowserIssue[];
-  /** Browser rows: the receipt's outcome phrase, when the event carries one. */
-  receiptOutcome?: string;
-  /** Browser rows: the receipt's recovery hint, when the event carries one. */
-  recovery?: string;
 }
 
 export const MODE_LABEL: Record<AgentMode, string> = { chat: "对话", local: "本机" };
@@ -68,7 +62,6 @@ export const IMAGE_ONLY_TEXT = "（只发送了图片）";
 /** The browser-receipt agent event, as a type alias so the renderer speaks the contract's shape. */
 export type BrowserReceiptEvent = Extract<AgentEvent, { kind: "browser-receipt" }>;
 export type BrowserReceiptStatus = BrowserReceiptEvent["status"];
-export type BrowserIssue = NonNullable<BrowserReceiptEvent["issues"]>[number];
 
 /** Chinese status labels for the browser rows and the panel's running status line. */
 export const RECEIPT_STATUS_LABEL: Record<BrowserReceiptStatus, string> = {
@@ -86,48 +79,6 @@ export function browserPhaseLabel(statuses: Iterable<BrowserReceiptStatus>): str
   if (current.has("queued")) return "浏览器任务等待执行";
   if (current.has("uncertain")) return "浏览器任务结果待核对，请核对后再继续";
   return null;
-}
-
-const SEVERITY_LABEL: Record<string, string> = { error: "错误", warning: "警告", info: "提示" };
-
-/** One compact line per browser issue: severity, code, where it happened, recoverability. */
-export function browserIssueLine(issue: BrowserIssue): string {
-  const parts = [SEVERITY_LABEL[issue.severity] ?? issue.severity, issue.code];
-  if (issue.operation) parts.push(issue.operation);
-  if (issue.origin) parts.push(issue.origin);
-  parts.push(issue.recoverable ? "可恢复" : "不可恢复");
-  return parts.join(" · ");
-}
-
-/** Full issue context for the row's tooltip, kept out of the row itself: details, page, time. */
-export function browserIssueDetail(issue: BrowserIssue): string {
-  const lines = [browserIssueLine(issue)];
-  if (issue.details) lines.push(issue.details);
-  if (issue.pageUrl) lines.push(issue.pageUrl);
-  lines.push(new Date(issue.timestamp).toLocaleString());
-  return lines.join("\n");
-}
-
-function browserOutcomeLine(outcome: BrowserReceiptEvent["outcome"]): string {
-  const parts: string[] = [];
-  if (outcome.url) parts.push(outcome.urlChanged ? `已转到 ${outcome.url}` : outcome.url);
-  if (outcome.openedPages.length) parts.push(`打开 ${outcome.openedPages.length} 个标签`);
-  if (outcome.closedPages.length) parts.push(`关闭 ${outcome.closedPages.length} 个标签`);
-  return parts.join(" · ");
-}
-
-function browserRecoveryLine(recovery: BrowserReceiptEvent["recovery"]): string {
-  const source = recovery.cancellation ? {
-    stop: "用户停止",
-    deadline: "执行超时",
-    worker_exit: "执行进程退出",
-    transport_closed: "连接中断",
-    finish: "浏览器任务结束",
-  }[recovery.cancellation.source] : null;
-  const parts = [source ? `${source}（${recovery.cancellation?.phase === "queued" ? "排队中" : "执行中"}）` : ""];
-  if (recovery.retainedTabIds.length) parts.push(`保留 ${recovery.retainedTabIds.length} 个标签`);
-  if (recovery.pageStillResponsive === false) parts.push("页面已失去响应");
-  return parts.filter(Boolean).join(" · ");
 }
 
 /** Friendly one-line titles for the execution nodes: the node header reads as a sentence, so a raw
@@ -344,7 +295,6 @@ export function entriesFor(event: AgentEvent, key: { current: number }, task: Ta
         { key: ++key.current, kind: "result", text: outcomeLine("failed", task), error: true },
       ];
     case "browser-receipt": {
-      const issues = event.issues ?? [];
       return [{
         key: ++key.current,
         kind: "browser",
@@ -353,9 +303,6 @@ export function entriesFor(event: AgentEvent, key: { current: number }, task: Ta
         receiptStatus: event.status,
         running: event.status === "queued" || event.status === "running",
         error: event.status === "error",
-        ...(issues.length ? { issues } : {}),
-        ...(browserOutcomeLine(event.outcome) ? { receiptOutcome: browserOutcomeLine(event.outcome) } : {}),
-        ...(browserRecoveryLine(event.recovery) ? { recovery: browserRecoveryLine(event.recovery) } : {}),
       }];
     }
     case "done": {
@@ -393,9 +340,6 @@ export function applyBrowserReceipt(entries: readonly Entry[], event: BrowserRec
     running: fresh.running,
     error: fresh.error,
     receiptStatus: fresh.receiptStatus,
-    issues: fresh.issues ?? [],
-    receiptOutcome: fresh.receiptOutcome,
-    recovery: fresh.recovery,
   };
   return entries.map((entry, position) => position === index ? updated : entry);
 }

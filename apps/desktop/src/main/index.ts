@@ -945,7 +945,12 @@ export class ShellApp {
     if (channel === IPC.SHELL_OMNIBOX_POPUP_CHOOSE &&
       disposition !== null && disposition !== "new-tab" && disposition !== "foreground-tab" && disposition !== "new-window") return;
     // The version travels on, so the shell can also drop a report about rows it has since replaced.
-    if (!owner.win.isDestroyed()) owner.win.webContents.send(channel, version, index, disposition ?? undefined);
+    if (owner.win.isDestroyed()) return;
+    owner.win.webContents.send(channel, version, index, disposition ?? undefined);
+    // The press that carried the report moved native keyboard focus onto the dropdown view. The
+    // shell keeps the rows and the keyboard (a chosen row blurs the field from the shell itself),
+    // so choosing and removing hand focus straight back instead of leaving it on the hidden view.
+    if (channel === IPC.SHELL_OMNIBOX_POPUP_CHOOSE || channel === IPC.SHELL_OMNIBOX_POPUP_REMOVE) owner.win.webContents.focus();
   }
 
   private shellFor(senderId: number): Shell {

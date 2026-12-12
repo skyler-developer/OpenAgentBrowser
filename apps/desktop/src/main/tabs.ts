@@ -36,6 +36,10 @@ interface Tab {
   openerId?: string;
   /** Persistent display role; independent of whether the task still controls this tab. */
   taskRole?: TaskPageRole;
+  /** Set when a receipt assigned the current taskRole during the active borrow. A receipt role
+   * survives the borrow even when it equals the borrow's own role (user-original), so the original
+   * tab keeps its badge after the user takes it back; the borrow default alone does not. */
+  receiptTaskRole?: boolean;
   /** Set on a result page when its task ends: which conversation kept it, and the address and
    * navigation count it was left at, so a later turn of that conversation can take the page back
    * only while the user has left it in place. */
@@ -244,13 +248,15 @@ export class TabManager {
     const previousRole = tab.taskRole;
     const release = this.lend(tab, revoke);
     tab.taskRole = role;
+    tab.receiptTaskRole = false;
     this.applyVisibility();
     return () => {
       release();
       // The borrow mark is scoped to the task: once it lets go, the tab stops being a task page.
       // A role a receipt assigned while borrowed (a login handoff on this very page) stays visible.
       if (tab.taskRole === role) {
-        tab.taskRole = previousRole;
+        if (!tab.receiptTaskRole) tab.taskRole = previousRole;
+        tab.receiptTaskRole = false;
         // Same invariant as setTaskRole: only a result page keeps its retention record.
         if (tab.taskRole !== "result") tab.retainedResult = undefined;
       }
@@ -283,7 +289,11 @@ export class TabManager {
   /** Updates the display role without changing task ownership or closing the tab. */
   setTaskRole(id: string, role: TaskPageRole): void {
     const tab = this.tabs.get(id);
-    if (!tab || tab.taskRole === role) return;
+    if (!tab) return;
+    // Mark before the equality early-return: a receipt role must survive the borrow even when it
+    // equals the borrow's own role, so the original tab keeps its user-original badge.
+    tab.receiptTaskRole = true;
+    if (tab.taskRole === role) return;
     tab.taskRole = role;
     if (role !== "result") tab.retainedResult = undefined;
     this.notify();

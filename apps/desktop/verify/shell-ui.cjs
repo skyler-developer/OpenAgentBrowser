@@ -1598,6 +1598,8 @@ async function verifyTabInteractions(window, js) {
     await until("Option-Enter opens a window", () => openWindows().length === windows + 1);
     const extra = openWindows().find((win) => win !== window);
     await until("the new window shows the address", () => extra.contentView.children.some((child) => child.webContents?.getURL() === "https://tabs.example/window"));
+    await until("the new window's page receives the keyboard", () =>
+      extra.contentView.children.find((child) => child.webContents?.getURL() === "https://tabs.example/window").webContents.isFocused());
     extra.close();
     await until("the extra window closes", () => openWindows().length === windows);
 
@@ -1616,15 +1618,29 @@ async function verifyTabInteractions(window, js) {
       const typed = list.find((tab) => tab.url === "https://tabs.example/typed");
       return typed && list.length === enterBefore.length + 1 && !typed.active && list[list.indexOf(typed) - 1].active;
     });
+    const keptEdit = await js(() => ({
+      focused: document.activeElement?.matches(".omnibox input"),
+      value: document.querySelector(".omnibox input").value,
+    }));
+    assert(keptEdit.focused && await window.webContents.isFocused(), "Cmd-Enter keeps the keyboard with the address bar");
+    assert.equal(keptEdit.value, "tabs.example/typed", "Cmd-Enter keeps the typed text for the next open");
+    // The background view's attach may hand the focus off and back again: the retention must hold
+    // after that settles, not only in the instant sampled above.
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    assert.deepEqual(await js(() => ({ focused: document.activeElement?.matches(".omnibox input"), value: document.querySelector(".omnibox input").value })),
+      { focused: true, value: "tabs.example/typed" }, "the address-bar edit survives the background view settling");
     await typeAddress("tabs.example/typed-front", { altKey: true });
     await until("Option-Enter in the address bar opens a foreground tab", async () => (await active()).url === "https://tabs.example/typed-front");
+    await until("the foreground tab the address bar opens receives the keyboard", async () => viewOf(await active()).webContents.isFocused());
     await typeAddress("tabs.example/typed-same", {});
     await until("Enter alone navigates the active tab", async () => (await active()).url === "https://tabs.example/typed-same");
+    assert(await viewOf(await active()).webContents.isFocused(), "an Enter navigation hands the keyboard to the page");
 
     // Shift-Cmd-V reads the clipboard into the active tab.
     clipboard.writeText("https://tabs.example/pasted");
     await js(() => window.piBrowser.shell.pasteAndGo());
     await until("Paste and Go opens the clipboard's address", async () => viewOf(await active()).webContents.getURL() === "https://tabs.example/pasted");
+    assert(await viewOf(await active()).webContents.isFocused(), "Paste and Go hands the keyboard to the page");
 
     // Cmd-Option-ArrowRight selects the neighbouring tab and stays at the end.
     menuItem("View", "Show Next Tab");
@@ -2917,6 +2933,50 @@ async function verifyOmniboxSuggestions(window, js) {
     await js(() => window.dispatchEvent(new Event("blur")));
     await closed("the window losing focus closes the suggestions");
     await js(() => document.querySelector(".omnibox input").blur());
+    // The keyboard follows the navigation, as in Chrome: an internal page and a failed navigation's
+    // error page are drawn by the shell, so the keyboard stays with it instead of a hidden view.
+    const addressEnter = (text, held) => js(([value, keys]) => {
+      const input = document.querySelector(".omnibox input");
+      input.focus();
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...keys }));
+    }, [text, held ?? {}]);
+    await addressEnter("pibrowser://settings");
+    await until("Enter opens the settings page", () => js(async () => (await window.piBrowser.tabs.list()).some((tab) => tab.active && tab.internalPage === "settings")));
+    assert(await window.webContents.isFocused(), "an internal page keeps the keyboard with the shell surface that draws it");
+    const internalContentsId = await js(async () => (await window.piBrowser.tabs.list()).find((tab) => tab.active)?.webContentsId);
+    const internalViewFocused = window.contentView.children.find((child) => child.webContents?.id === internalContentsId)?.webContents.isFocused() ?? false;
+    assert.equal(internalViewFocused, false, "no hidden native view holds the keyboard");
+    await addressEnter("localhost:1");
+    await until("a failed navigation shows the error page", () => js(() => Boolean(document.querySelector(".navigation-error"))));
+    assert(await window.webContents.isFocused(), "the error page keeps the keyboard with the shell surface that draws it");
+    // The same holds for a failed navigation opened as a foreground tab: its view stays hidden, so
+    // not even the page-ready keyboard grant that followed it may leave the shell without a keyboard.
+    await addressEnter("localhost:1/fg", { altKey: true });
+    await until("the failed foreground tab shows its error page", () => js(async () => {
+      const tabs = await window.piBrowser.tabs.list();
+      return tabs.some((tab) => tab.active && tab.url === "https://localhost:1/fg" && tab.navigationError);
+    }));
+    const failedContentsId = await js(async () => (await window.piBrowser.tabs.list()).find((tab) => tab.active)?.webContentsId);
+    assert(await window.webContents.isFocused(), "a failed foreground navigation keeps the keyboard with the shell");
+    assert.equal(window.contentView.children.find((child) => child.webContents?.id === failedContentsId)?.webContents.isFocused() ?? false, false, "the failed tab's hidden view holds no keyboard");
+    // The most common start is the new-tab page, which the shell draws itself: Enter there must still
+    // hand the keyboard to the page once that page has loaded.
+    await js(() => window.piBrowser.tabs.create());
+    await until("a new tab opens", () => js(async () => Boolean((await window.piBrowser.tabs.list()).find((tab) => tab.active && (!tab.url || tab.url === "about:blank")))));
+    await addressEnter(pageUrl);
+    await until("Enter on the new-tab page hands the keyboard to the page", async () => {
+      const opened = await js(async (url) => (await window.piBrowser.tabs.list()).find((tab) => tab.active && tab.url === url), pageUrl);
+      return Boolean(opened) && Boolean(window.contentView.children.find((child) => child.webContents?.id === opened.webContentsId)?.webContents.isFocused());
+    });
+    // Leave only tabs at the fixture page, so later narrow layout checks do not see the tabs these
+    // focus checks opened.
+    await js(async (url) => {
+      for (const tab of await window.piBrowser.tabs.list()) {
+        if (tab.url !== url) await window.piBrowser.tabs.close(tab.id);
+      }
+    }, pageUrl);
     console.log("PASS: omnibox suggestions render above the page in a native view; keyboard, hover, click, remove, Escape, chrome click, page focus and window blur");
   } finally {
     ipcMain.removeHandler("omnibox:suggest");

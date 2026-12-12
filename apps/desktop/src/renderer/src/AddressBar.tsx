@@ -127,8 +127,14 @@ export function AddressBar({ active, showFullUrls, bookmarked, onToggleBookmark 
   /** `disposition` says where the entry opens when the choosing click or key press held a modifier. */
   const choose = (row: OmniboxSuggestion, disposition?: NavigateDisposition) => {
     const target = row.kind === "history" ? row.url ?? row.text : row.text;
-    setDraft(null);
-    input.current?.blur();
+    if (disposition === "new-tab") {
+      // A background tab keeps the edit alive, as in Chrome: the draft and the caret stay, with the
+      // dropdown dismissed, ready to correct the terms and open another one.
+      setDismissed(true);
+    } else {
+      setDraft(null);
+      input.current?.blur();
+    }
     if (target.trim()) void window.piBrowser.tabs.navigate(target, disposition);
   };
 
@@ -147,14 +153,19 @@ export function AddressBar({ active, showFullUrls, bookmarked, onToggleBookmark 
     if (composition.current || event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === "Enter") {
       event.preventDefault();
+      const disposition = dispositionForKey(event);
       const row = open && selected >= 0 ? suggestions[selected] : null;
-      if (row) choose(row, dispositionForKey(event));
-      else {
+      if (row) choose(row, disposition);
+      else if (disposition === "new-tab" && value.trim()) {
+        // ⌘-Enter keeps the typed text and the caret while it opens a background tab, as in Chrome.
+        setDismissed(true);
+        void window.piBrowser.tabs.navigate(value.trim(), disposition);
+      } else {
         const target = value.trim();
         setDraft(null);
         setSuggestions([]);
         input.current?.blur();
-        if (target) void window.piBrowser.tabs.navigate(target, dispositionForKey(event));
+        if (target) void window.piBrowser.tabs.navigate(target, disposition);
       }
       return;
     }

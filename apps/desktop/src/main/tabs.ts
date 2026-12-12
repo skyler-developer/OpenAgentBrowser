@@ -114,6 +114,9 @@ export interface TabManagerOptions {
   onSelection: (tabId: string, text: string, url: string) => void;
   /** The window title for the active tab, or null when the window has no tab. */
   onTitle: (title: string | null) => void;
+  /** The active tab's main-frame navigation failed and the shell now draws the error page: the
+   * keyboard belongs to that surface. */
+  onNavigationError: () => void;
 }
 
 /** The webContents 'context-menu' fields the shell needs to build Chrome's four menu variants. */
@@ -488,6 +491,7 @@ export class TabManager {
       tab.favicon = null;
       this.applyVisibility();
       this.notify();
+      if (this.activeId === tab.id) this.options.onNavigationError();
     });
     // E7: preventDefault on 'will-prevent-unload' means "allow leaving" - the reverse of the DOM event.
     // The dialog is blocking so the answer is known synchronously.
@@ -984,6 +988,16 @@ export class TabManager {
   setHidden(hidden: boolean): void {
     this.hidden = hidden;
     this.applyVisibility();
+  }
+
+  /** True when the tab's native view paints the page area right now — active and committed, no
+   * navigation error, neither an internal page nor the new-tab surface, and no window overlay:
+   * only such a view may hold the keyboard. */
+  pageViewPaints(id: string): boolean {
+    const tab = this.tabs.get(id);
+    if (!tab || this.activeId !== id || this.hidden || tab.navigationError) return false;
+    const url = tab.view.webContents.getURL();
+    return internalPageForUrl(url) === undefined && (tab.fromPage || !isNewTabPage(url));
   }
 
   /** Names the active tab after the conversation its new-tab surface hosts (Tabbit parity: a session

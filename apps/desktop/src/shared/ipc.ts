@@ -670,8 +670,9 @@ export interface ShellApi {
   onOmniboxPopupChoose(listener: (version: number, index: number, disposition: NavigateDisposition | undefined) => void): () => void;
   onOmniboxPopupRemove(listener: (version: number, index: number) => void): () => void;
   /** Called when the address bar loses focus to no other element: "popup" means keyboard focus moved
-   * to the suggestions view and the main process has returned it to the shell; "other" means elsewhere. */
-  resolveOmniboxBlur(): Promise<"popup" | "other">;
+   * to the suggestions view and the main process has returned it to the shell; "background" means the
+   * same for the view of a background tab the address bar just opened; "other" means elsewhere. */
+  resolveOmniboxBlur(): Promise<"popup" | "background" | "other">;
   /** The main process closes the suggestions when a page takes focus or the window is hidden. */
   onOmniboxPopupDismiss(listener: () => void): () => void;
   /** ⌘,: open the settings tab. */

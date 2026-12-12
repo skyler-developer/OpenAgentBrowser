@@ -217,6 +217,9 @@ export const AgentPanel = forwardRef<
   useEffect(() => {
     if (variant !== "newTab" || inert) return;
     const frame = requestAnimationFrame(() => {
+      // A page view may have taken the native keyboard by the time this runs (the address bar just
+      // opened a foreground tab): the composer autofocus must not steal it back.
+      if (!document.hasFocus()) return;
       const focused = document.activeElement;
       if (focused instanceof HTMLElement && focused !== document.body && !focused.closest(".sidebar")) return;
       composerRef.current?.focus({ preventScroll: true });

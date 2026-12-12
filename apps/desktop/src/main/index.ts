@@ -57,7 +57,6 @@ import type { PluginAction, PluginResult, PluginView } from "../shared/plugins";
 
 /** The persistent partition keeps logins across launches (ADR 0007). */
 const MAIN_PARTITION = "persist:pibrowser-main";
-
 /** Display name for the Dock, app menu and window titles. The userData path follows this name
  * (derived by Electron before whenReady). */
 const APP_NAME = "PI 浏览器";
@@ -134,6 +133,9 @@ interface Shell {
    * `request` numbers the latest show or hide so a load finishing late cannot show rows the shell closed;
    * `attached` says whether the view is in the window's content view (it is attached only once loaded). */
   omniboxPopup?: { view: WebContentsView; state: OmniboxPopupState | null; request: number; attached: boolean };
+  /** The background tab last opened from the address bar, and whether its view has taken the
+   * native focus since that open (the shell returns it right back); see resolveOmniboxBlur. */
+  backgroundOpen?: { tabId: string; bounced: boolean };
   /** The link-under-pointer bubble (main/status-bubble.ts), one per window, shown above the page views. */
   statusBubble?: StatusBubble;
 }
@@ -621,6 +623,9 @@ export class ShellApp {
       requestAuth: (webContentsId, server, realm, answer) => this.requestAuth(webContentsId, server, realm, answer),
       cancelAuth: (webContentsId) => this.cancelAuth(webContentsId),
       onTargetUrl: (url) => shellRecord.statusBubble?.setUrl(url),
+      onNavigationError: () => {
+        if (!shellRecord.win.isDestroyed()) shellRecord.win.webContents.focus();
+      },
       onPagePointer: (event) => {
         if (event.type === "move") shellRecord.statusBubble?.pointerMoved(event.x, event.y);
         else shellRecord.statusBubble?.pointerLeft();
@@ -1177,17 +1182,71 @@ export class ShellApp {
   }
 
   /** An omnibox entry opens in the active tab, or in a new tab or window when the user held a
-   * modifier (⌘-Enter, ⌘⇧-Enter, ⌥-Enter), as in Chrome. */
+   * modifier (⌘-Enter, ⌘⇧-Enter, ⌥-Enter), as in Chrome. Chrome hands the keyboard to the page the
+   * navigation lands on — unless the shell itself draws that surface (an internal page, the error
+   * page of a failed navigation) or covers the page area with a window overlay (the history
+   * panel); then the keyboard stays with the shell. A background tab keeps it with the address bar. */
   private async navigateFromOmnibox(shell: Shell, input: string, disposition: unknown): Promise<TabSummary | void> {
     const { url } = resolveInput(input, this.settings.searchEngine);
     if (disposition === "new-window") {
-      await this.openWindow({ partition: shell.partition, initialUrls: [url] });
+      const target = await this.openWindow({ partition: shell.partition, initialUrls: [url] });
+      this.grantPageKeyboard(target, target.tabs.activeTabId() ?? "");
       return;
     }
     if (disposition === "new-tab" || disposition === "foreground-tab") {
-      return shell.tabs.create(url, { activate: disposition === "foreground-tab", atIndex: shell.tabs.indexOf(shell.tabs.activeTabId() ?? "") + 1 });
+      const created = await shell.tabs.create(url, { activate: disposition === "foreground-tab", atIndex: shell.tabs.indexOf(shell.tabs.activeTabId() ?? "") + 1 });
+      shell.backgroundOpen = disposition === "new-tab" ? { tabId: created.id, bounced: false } : undefined;
+      if (disposition === "foreground-tab") this.grantPageKeyboard(shell, created.id);
+      else if (!shell.win.isDestroyed()) {
+        // Chromium hands the keyboard to the newly attached view even though this tab opens in the
+        // background, asynchronously at attach; return it straight back when that happens, while
+        // the tab stays in the background, so a later user activation of the tab keeps the
+        // keyboard. That bounce is also what the omnibox blur resolution answers "background" for.
+        const contents = shell.tabs.tab(created.id)?.view.webContents;
+        contents?.once("focus", () => {
+          if (shell.backgroundOpen?.tabId !== created.id) return;
+          shell.backgroundOpen.bounced = true;
+          if (!shell.win.isDestroyed() && shell.tabs.activeTabId() !== created.id) shell.win.webContents.focus();
+        });
+        shell.win.webContents.focus();
+      }
+      return created;
     }
     shell.tabs.navigateUrl(url);
+    this.grantPageKeyboard(shell, shell.tabs.activeTabId() ?? "");
+  }
+
+  /** Hands the keyboard to the page a navigation lands on. Until that page commits the tab shows
+   * what was there before (for a new view: nothing), and a navigation that fails ends on the
+   * shell-drawn error page, so each attempt applies only when the tab's view paints the page area
+   * at that moment. The first attempt covers a page view that already paints; the later ones, on
+   * the page's dom-ready and did-finish-load, cover a new view — which has no renderer yet — or a
+   * start from a surface the shell draws itself. */
+  private grantPageKeyboard(shell: Shell, tabId: string): void {
+    const contents = shell.tabs.tab(tabId)?.view.webContents;
+    if (!contents) return;
+    const grant = (): boolean => {
+      if (shell.win.isDestroyed() || !shell.tabs.pageViewPaints(tabId)) return false;
+      contents.focus();
+      return true;
+    };
+    // A view that attaches for this navigation commits its empty document first, so one commit
+    // event is not enough: listen until the page paints the area or the navigation fails.
+    const onLanded = (): void => {
+      if (grant()) stop();
+    };
+    const stop = (): void => {
+      contents.removeListener("dom-ready", onLanded);
+      contents.removeListener("did-finish-load", onLanded);
+      contents.removeListener("did-fail-load", onFailed);
+    };
+    const onFailed = (_event: Electron.Event, _code: number, _description: string, _url: string, isMainFrame: boolean): void => {
+      if (isMainFrame) stop();
+    };
+    contents.on("dom-ready", onLanded);
+    contents.on("did-finish-load", onLanded);
+    contents.on("did-fail-load", onFailed);
+    if (grant()) stop();
   }
 
   /** The tab's full address: the rail shows addresses without their scheme, which loading needs. */
@@ -1199,7 +1258,7 @@ export class ShellApp {
   /** Shift-Cmd-V: the clipboard's address or search opens in the active tab. */
   private async pasteAndGo(shell: Shell): Promise<void> {
     const text = (await clipboard.readText()).trim();
-    if (text) shell.tabs.navigate(text);
+    if (text) await this.navigateFromOmnibox(shell, text, undefined);
   }
 
   private async openWindowWithUrl(url: string): Promise<void> {
@@ -1542,9 +1601,16 @@ export class ShellApp {
     ipcMain.handle(IPC.SHELL_DISMISS_SITE_INFO, perWindow((s) => s.siteInfo?.close()));
     ipcMain.handle(IPC.SHELL_SET_OMNIBOX_POPUP, perWindow((s, state) => this.setOmniboxPopup(s, state)));
     // A press in the suggestions view moves native keyboard focus to it; the shell keeps editing, so
-    // focus goes straight back and the shell is told the blur was only that.
-    ipcMain.handle(IPC.SHELL_RESOLVE_OMNIBOX_BLUR, perWindow((s): "popup" | "other" => {
-      if (!s.omniboxPopup?.state || !s.omniboxPopup.view.webContents.isFocused()) return "other";
+    // focus goes straight back and the shell is told the blur was only that. The same holds when the
+    // view of a background tab the address bar just opened takes the native focus as it attaches:
+    // only that recorded bounce answers "background" — any other blur (a click in the page, a
+    // switch to another window) belongs to the user and keeps its usual meaning.
+    ipcMain.handle(IPC.SHELL_RESOLVE_OMNIBOX_BLUR, perWindow((s): "popup" | "background" | "other" => {
+      if (!s.omniboxPopup?.state || !s.omniboxPopup.view.webContents.isFocused()) {
+        const bounced = s.backgroundOpen?.bounced === true;
+        s.backgroundOpen = undefined;
+        return bounced ? "background" : "other";
+      }
       if (!s.win.isDestroyed()) s.win.webContents.focus();
       return "popup";
     }));

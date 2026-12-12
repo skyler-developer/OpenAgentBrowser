@@ -156,7 +156,9 @@ owns the dropdown's state (`shell.setOmniboxPopup` sends the rows, the selection
 rectangle; the main process keeps the view between uses, re-attaches it on top when it is shown and
 drops pointer reports that name a superseded row set). A press in the dropdown moves native focus to
 its view; `shell.resolveOmniboxBlur` tells the shell whether the address bar's blur was that (focus is
-returned to the shell and editing continues) or a click elsewhere (the dropdown closes). Like Chrome, the
+returned to the shell and editing continues), a background tab the address bar just opened taking the
+native focus as its view attaches (the shell returns focus and the edit outlives the bounce), or a click
+elsewhere (the dropdown closes). Like Chrome, the
 dropdown also closes when a page is pressed or takes focus (`TabManagerOptions.onPageInteract` →
 `shell.onOmniboxPopupDismiss`) or the shell window loses focus, and the title-bar drag regions take
 clicks while it is open (`body.omnibox-editing`) so a click on empty chrome closes it.

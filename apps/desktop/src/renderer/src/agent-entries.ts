@@ -5,7 +5,7 @@ import type { AgentEvent, AgentMode, ConversationDetail, TaskOutcome } from "../
 // background conversations record the same rows the live panel would show (ADR 0020).
 export interface Entry {
   key: number;
-  kind: "user" | "agent" | "tool" | "handoff" | "mode" | "file" | "result" | "blocked" | "browser";
+  kind: "user" | "agent" | "thinking" | "tool" | "handoff" | "mode" | "file" | "result" | "blocked" | "browser";
   text: string;
   /** User rows: submitted behind a running task and not yet started; never persisted to history. */
   queued?: boolean;
@@ -32,7 +32,8 @@ export interface Entry {
   durationMs?: number;
   /** Tool rows: start timestamp for the live elapsed timer while running. */
   startedAt?: number;
-  /** Agent rows: text is still streaming in; the caret shows and the final `message` replaces it. */
+  /** Agent rows: text is still streaming in; the caret shows and the final `message` replaces it.
+   *  Thinking rows stream the same way, into a 思考过程 node. */
   streaming?: boolean;
   /** Agent rows: model that produced this reply, retained when a later turn switches models. */
   model?: TaskModelInfo;
@@ -289,6 +290,8 @@ export function entriesFor(event: AgentEvent, key: { current: number }, task: Ta
     }
     case "message":
       return [{ key: ++key.current, kind: "agent", text: event.text.trim(), at: Date.now() }];
+    case "thinking":
+      return [{ key: ++key.current, kind: "thinking", text: event.text, at: Date.now() }];
     case "error":
       return [
         { key: ++key.current, kind: "agent", text: event.message, error: true, at: Date.now() },
@@ -317,6 +320,7 @@ export function entriesFor(event: AgentEvent, key: { current: number }, task: Ta
     case "cancelled":
       return [{ key: ++key.current, kind: "result", text: outcomeLine("cancelled", task) }];
     case "text_delta":
+    case "thinking_delta":
     case "usage":
     case "session":
     case "model":

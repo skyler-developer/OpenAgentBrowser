@@ -1067,6 +1067,27 @@ export const AgentPanel = forwardRef<
           </div>
         );
       }
+      case "thinking": {
+        // A thinking (reasoning) node, Tabbit-aligned: one pill toggle over the raw text, opening
+        // while it streams and closing itself when finished, like the tool nodes below.
+        const open = nodeOverrides.get(entry.key) ?? Boolean(entry.streaming);
+        return (
+          <div key={entry.key} className={`entry thinking ${entry.streaming ? "streaming" : ""}`} aria-busy={entry.streaming || undefined}>
+            <button type="button" className="tool-toggle" onClick={() => toggleNode(entry.key, open)} aria-expanded={open} title="思考过程 · 展开/收起">
+              <span className="tool-toggle-main">
+                <span className="thinking-title">思考过程</span>
+                {entry.streaming ? <span className="tool-state">思考中…</span> : null}
+              </span>
+              <PanelIcon name="down" />
+            </button>
+            {open ? (
+              <div className="tool-node">
+                <pre className="thinking-text" aria-label="思考过程" tabIndex={0}>{entry.text}</pre>
+              </div>
+            ) : null}
+          </div>
+        );
+      }
       case "file":
         return (
           <div key={entry.key} className="entry file">
@@ -1360,6 +1381,19 @@ export const AgentPanel = forwardRef<
           event.stopPropagation();
           closeTabPicker();
         }}>
+          {/* Project strip attached above the editor inside the input card, Tabbit's form (B-013). */}
+          <div className="composer-project-row">
+            <ProjectPicker
+              project={active.project}
+              disabled={busy}
+              onError={setActionError}
+              onPendingChange={setProjectPending}
+              onSelected={() => {
+                resetViewState("");
+                setFocusSeq((seq) => seq + 1);
+              }}
+            />
+          </div>
           <Composer
             ref={composerRef}
             placeholder={running ? "执行中…可先写下来" : variant === "newTab" ? (newTabEmpty ? (mode === "local" ? "描述要处理的网页或本机任务" : "与选中的模型对话") : "继续提问") : "输入任务，或问问当前页面"}
@@ -1395,7 +1429,8 @@ export const AgentPanel = forwardRef<
             </div>
           )}
           {/* One toolbar language on the blank tab, session page and sidebar: the same reference,
-              mode, project, model and primary-action positions at every width. */}
+              mode, model and primary-action positions at every width. The project strip lives above
+              the editor (Tabbit's composer header), not in this bar. */}
           <div className="agent-bar session-bar">
             <div className="bar-left">
               <button type="button" className="bar-pill session-reference" title="添加引用内容" aria-label="添加引用内容" aria-haspopup="listbox" aria-expanded={Boolean(tabPicker)} disabled={busy} onClick={openTabPicker}>
@@ -1422,16 +1457,6 @@ export const AgentPanel = forwardRef<
                   );
                 })}
               </div>
-              <ProjectPicker
-                project={active.project}
-                disabled={busy}
-                onError={setActionError}
-                onPendingChange={setProjectPending}
-                onSelected={() => {
-                  resetViewState("");
-                  setFocusSeq((seq) => seq + 1);
-                }}
-              />
             </div>
             <div className="bar-right">
               <ModelSwitcher id="agent-model-switcher" view={modelView} onOpenSettings={onOpenSettings} onSave={onModelSave} onError={setActionError} />

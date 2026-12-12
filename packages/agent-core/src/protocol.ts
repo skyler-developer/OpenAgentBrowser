@@ -259,8 +259,15 @@ export type AgentEvent =
   }
   | ({ kind: "browser-receipt"; requestId: string; status: "queued" | "running" | "ok" | "error" | "uncertain" } & BrowserEvidence)
   | { kind: "message"; text: string }
+  /** The assistant turn's thinking (reasoning) text, extracted after the message completed and
+   *  emitted before `message`; Tabbit-shaped, it renders as one 思考过程 disclosure node. It is
+   *  the settlement of `thinking_delta`, but the pair is not guaranteed: an interrupted turn may
+   *  stream without a final `thinking`, and the renderer closes the node on done/cancelled/error. */
+  | { kind: "thinking"; text: string }
   /** Assistant reply text as it streams; transient (never persisted) and superseded by the final `message`. */
   | { kind: "text_delta"; delta: string }
+  /** Thinking text as it streams; transient (never persisted) and superseded by the final `thinking`. */
+  | { kind: "thinking_delta"; delta: string }
   /** A terminal action was withheld: the user must finish it themselves before asking the agent to continue. */
   | { kind: "handoff"; callId: string; category: TerminalCategory; reason: string; tabIds?: string[] }
   /** A site in the user's blocklist was refused. */

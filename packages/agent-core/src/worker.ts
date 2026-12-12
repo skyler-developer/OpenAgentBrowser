@@ -85,8 +85,8 @@ async function run(port: PortLike, debuggingPort: number, initialSettings: Agent
     /** Per-prompt provider override this conversation was opened with (regenerate with another
      * model): the forked conversation keeps answering with it until settings change and dispose it. */
     providerOverride: { provider: ModelProviderSettings; apiKey: string } | null;
-    deltaBuffer: string;
-    deltaTimer: NodeJS.Timeout | null;
+    /** Batched streaming channels: reply text (`text_delta`) and thinking text (`thinking_delta`). */
+    deltas: Record<"text" | "thinking", { buffer: string; timer: NodeJS.Timeout | null }>;
   }
   const conversations = new Map<string, Conversation>();
   const sessionStarts = new Map<string, number>();
@@ -171,9 +171,9 @@ async function run(port: PortLike, debuggingPort: number, initialSettings: Agent
   }
 
   /** Drops one in-memory session. The mode-switch reopen in `open` uses this directly: it
-   * disposes and immediately rebuilds the same file, so the host's claim on it must stay. */
+   *  disposes and immediately rebuilds the same file, so the host's claim on it must stay. */
   function disposeMemory(conversation: Conversation) {
-    if (conversation.deltaTimer) clearTimeout(conversation.deltaTimer);
+    for (const channel of Object.values(conversation.deltas)) if (channel.timer) clearTimeout(channel.timer);
     conversation.session.dispose();
     conversations.delete(conversation.sessionFile);
   }
@@ -190,18 +190,21 @@ async function run(port: PortLike, debuggingPort: number, initialSettings: Agent
     for (const conversation of [...conversations.values()]) if (conversation.promptId === null) dispose(conversation);
   }
 
-  // Text deltas are forwarded in ~30 Hz batches: one MessagePort message and one re-render per token
-  // would be wasteful, and the final `message` event still carries the authoritative text.
-  const flushDeltas = (conversation: Conversation) => {
-    if (conversation.deltaTimer) clearTimeout(conversation.deltaTimer);
-    conversation.deltaTimer = null;
-    if (!conversation.deltaBuffer) return;
-    event({ kind: "text_delta", delta: conversation.deltaBuffer }, conversation.promptId);
-    conversation.deltaBuffer = "";
+  // Deltas are forwarded in ~30 Hz batches, one channel for the reply text and one for the thinking
+  // text: one MessagePort message and one re-render per token would be wasteful, and the final
+  // `message`/`thinking` events still carry the authoritative text.
+  const flushDeltas = (conversation: Conversation, kind: "text" | "thinking") => {
+    const channel = conversation.deltas[kind];
+    if (channel.timer) clearTimeout(channel.timer);
+    channel.timer = null;
+    if (!channel.buffer) return;
+    event({ kind: kind === "text" ? "text_delta" : "thinking_delta", delta: channel.buffer }, conversation.promptId);
+    channel.buffer = "";
   };
-  const queueDelta = (conversation: Conversation, delta: string) => {
-    conversation.deltaBuffer += delta;
-    if (!conversation.deltaTimer) conversation.deltaTimer = setTimeout(() => flushDeltas(conversation), 33);
+  const queueDelta = (conversation: Conversation, kind: "text" | "thinking", delta: string) => {
+    const channel = conversation.deltas[kind];
+    channel.buffer += delta;
+    if (!channel.timer) channel.timer = setTimeout(() => flushDeltas(conversation, kind), 33);
   };
 
   /** Opens a conversation by session file, or creates one. Reuses the in-memory session when the
@@ -245,8 +248,7 @@ async function run(port: PortLike, debuggingPort: number, initialSettings: Agent
       lastUsed: Date.now(),
       configVersion,
       providerOverride,
-      deltaBuffer: "",
-      deltaTimer: null,
+      deltas: { text: { buffer: "", timer: null }, thinking: { buffer: "", timer: null } },
     } as Conversation;
     const emit = (e: AgentEvent) => event(e, conversation.promptId);
     const openSession = async () => {
@@ -287,14 +289,18 @@ async function run(port: PortLike, debuggingPort: number, initialSettings: Agent
           if (e.toolName === "write" && !e.isError && typeof writeArgs?.path === "string") {
             emit({ kind: "file", path: resolve(conversation.cwd, writeArgs.path) });
           }
-        } else if (e.type === "message_update" && (e as { assistantMessageEvent?: { type: string; delta?: string } }).assistantMessageEvent?.type === "text_delta") {
-          queueDelta(conversation, (e as { assistantMessageEvent: { delta: string } }).assistantMessageEvent.delta);
+        } else if (e.type === "message_update") {
+          const stream = (e as { assistantMessageEvent?: { type?: string; delta?: string } }).assistantMessageEvent;
+          if (stream?.type === "text_delta" && stream.delta) queueDelta(conversation, "text", stream.delta);
+          else if (stream?.type === "thinking_delta" && stream.delta) queueDelta(conversation, "thinking", stream.delta);
         } else if (e.type === "message_end" && e.message?.role === "assistant") {
-          flushDeltas(conversation);
-          const text = (e.message.content as { type: string; text?: string }[] | undefined)
-            ?.filter((c) => c.type === "text")
-            .map((c) => c.text ?? "")
-            .join("");
+          flushDeltas(conversation, "text");
+          flushDeltas(conversation, "thinking");
+          const blocks = (e.message.content as { type: string; text?: string; thinking?: string }[] | undefined);
+          // Thinking precedes the reply in the stream, so its node is emitted before the message event.
+          const thinking = blocks?.filter((c) => c.type === "thinking").map((c) => c.thinking ?? "").join("");
+          if (thinking) emit({ kind: "thinking", text: thinking });
+          const text = blocks?.filter((c) => c.type === "text").map((c) => c.text ?? "").join("");
           if (text) emit({ kind: "message", text });
           // Assistant messages carry the provider's token counts; the panel shows a running total (A4).
           const usage = e.message.usage;
@@ -408,7 +414,8 @@ async function run(port: PortLike, debuggingPort: number, initialSettings: Agent
             const images = msg.images?.map((image) => ({ type: "image" as const, data: image.data, mimeType: image.mimeType }));
             await conversation.session.prompt(fullText, images?.length ? { images } : undefined);
             await replays.get(msg.id)?.finish();
-            flushDeltas(conversation);
+            flushDeltas(conversation, "text");
+            flushDeltas(conversation, "thinking");
             // pi resolves prompt() even when the model call failed; surface that instead of an empty "done".
             const last = conversation.session.messages.findLast((m) => m.role === "assistant");
             const failure = last && last.stopReason === "error" ? last.errorMessage || "model request failed" : null;
@@ -433,7 +440,8 @@ async function run(port: PortLike, debuggingPort: number, initialSettings: Agent
           cancelled.delete(msg.id);
           cancelSignals.delete(msg.id);
           if (conversation) {
-            flushDeltas(conversation);
+            flushDeltas(conversation, "text");
+            flushDeltas(conversation, "thinking");
             conversation.promptId = null;
             conversation.lastUsed = Date.now();
             // The prompt ran on its own config snapshot; if settings changed meanwhile, drop the

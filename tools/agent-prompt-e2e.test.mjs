@@ -109,6 +109,19 @@ function openaiText(text) {
   return `${chunks.map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join("")}data: [DONE]\n\n`;
 }
 
+/** A reasoning-model reply: `reasoning_content` delta chunks before the content chunk, the wire
+ *  shape DeepSeek-style endpoints stream and pi turns into thinking events. */
+function openaiReasoningText(reasoning, text) {
+  const chunk = (delta, finish_reason = null) =>
+    ({ id: "chatcmpl-test", object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason }] });
+  const chunks = [
+    chunk({ role: "assistant", reasoning_content: reasoning }),
+    chunk({ content: text }),
+    { ...chunk({}, "stop"), usage: { prompt_tokens: 5, completion_tokens: 7, total_tokens: 12, prompt_tokens_details: { cached_tokens: 0 }, completion_tokens_details: { reasoning_tokens: 3 } } },
+  ];
+  return `${chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`).join("")}data: [DONE]\n\n`;
+}
+
 function openaiToolCall() {
   const chunks = [
     { id: "chatcmpl-test", object: "chat.completion.chunk", choices: [{ index: 0, delta: { role: "assistant", tool_calls: [{ index: 0, id: "call-echo", type: "function", function: { name: "echo", arguments: "" } }] }, finish_reason: null }] },
@@ -271,6 +284,36 @@ test("openai-completions: one tool call runs the tool and the loop continues", a
     // The follow-up request carries the tool result back to the model.
     assert.ok(JSON.stringify(requests[1].body).includes("echo: 帮我回声"), "tool result reaches the provider");
     assert.equal(requests[0].authorization, "Bearer sk-openai-e2e");
+  } finally {
+    close();
+    server.close();
+  }
+});
+
+/** Pins pi's thinking contract for reasoning_content endpoints: the same events and message
+ *  blocks worker.ts forwards (thinking_delta while streaming, one thinking block when done), so a
+ *  pi upgrade that drops them fails here instead of silently losing 思考过程. */
+test("openai-completions: reasoning_content streams thinking_delta and lands as a thinking block", async () => {
+  const { session, requests, close, server } = await newSession({
+    ...openaiBase,
+    apiKey: "sk-openai-e2e",
+    script: [openaiReasoningText("先想清楚再回答", REPLY.openai)],
+  });
+  const thinkingDeltas = [];
+  session.subscribe((e) => {
+    if (e.type === "message_update" && e.assistantMessageEvent?.type === "thinking_delta") {
+      thinkingDeltas.push(e.assistantMessageEvent.delta);
+    }
+  });
+  try {
+    await session.prompt("带思考回答");
+    checkCompletion(session, REPLY.openai);
+    assert.equal(thinkingDeltas.join(""), "先想清楚再回答", "thinking streams as thinking_delta events");
+    const last = session.messages.findLast((message) => message.role === "assistant");
+    const thinking = last.content.filter((block) => block.type === "thinking");
+    assert.equal(thinking.length, 1, "one thinking block sits beside the text block");
+    assert.equal(thinking[0].thinking, "先想清楚再回答");
+    assert.equal(requests.length, 1);
   } finally {
     close();
     server.close();

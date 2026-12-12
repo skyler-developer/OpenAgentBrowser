@@ -16,6 +16,8 @@ export interface Snapshot {
   pendingStarts: Map<string, number>;
   /** Key of the agent row that streamed text is accumulating into, or null before the first delta. */
   streamingKey: number | null;
+  /** Key of the 思考过程 row that streamed thinking is accumulating into, or null before the first delta. */
+  thinkingKey: number | null;
   /** Browser request phases for this prompt only; reset before every new user task. */
   browserReceipts: Map<string, BrowserReceiptStatus>;
   task: TaskCounters;
@@ -51,6 +53,7 @@ const fresh = (project: ProjectRef | null = null, projectReady = false, projectE
   lastKey: 0,
   pendingStarts: new Map(),
   streamingKey: null,
+  thinkingKey: null,
   browserReceipts: new Map(),
   task: { startedAt: 0, tools: 0, files: 0 },
   usage: { input: 0, output: 0 },
@@ -94,6 +97,27 @@ function reduce(current: Snapshot, event: AgentEvent): Snapshot {
       } else {
         snapshot.entries = snapshot.entries.map((entry) => entry.key === openKey ? { ...entry, text: entry.text + event.delta } : entry);
       }
+      break;
+    }
+    case "thinking_delta": {
+      const openKey = snapshot.thinkingKey;
+      if (openKey === null) {
+        snapshot.thinkingKey = ++key.current;
+        snapshot.entries = [...snapshot.entries, { key: snapshot.thinkingKey, kind: "thinking", text: event.delta, streaming: true, at: Date.now() }];
+      } else {
+        snapshot.entries = snapshot.entries.map((entry) => entry.key === openKey ? { ...entry, text: entry.text + event.delta } : entry);
+      }
+      break;
+    }
+    case "thinking": {
+      const openKey = snapshot.thinkingKey;
+      snapshot.thinkingKey = null;
+      if (openKey !== null) {
+        // The streamed node keeps the text it started at; the final event replaces it whole.
+        snapshot.entries = snapshot.entries.map((entry) => entry.key === openKey ? { ...entry, text: event.text, streaming: false } : entry);
+        break;
+      }
+      snapshot.entries = [...snapshot.entries, ...entriesFor(event, key, snapshot.task)];
       break;
     }
     case "message": {
@@ -150,6 +174,7 @@ function reduce(current: Snapshot, event: AgentEvent): Snapshot {
       snapshot.taskId = null;
       snapshot.pendingStarts.clear();
       snapshot.streamingKey = null;
+      snapshot.thinkingKey = null;
       snapshot.entries = [
         ...snapshot.entries.map((entry) => {
           // The node header derives its state from `incomplete`, so the row text stays the plain title.
@@ -179,6 +204,7 @@ function reduce(current: Snapshot, event: AgentEvent): Snapshot {
       snapshot.taskId = null;
       snapshot.pendingStarts.clear();
       snapshot.streamingKey = null;
+      snapshot.thinkingKey = null;
       break;
     }
     default:
@@ -378,6 +404,7 @@ export class ConversationStore {
     snapshot.task = { startedAt: Date.now(), tools: 0, files: 0 };
     snapshot.pendingStarts.clear();
     snapshot.streamingKey = null;
+    snapshot.thinkingKey = null;
     snapshot.browserReceipts.clear();
     snapshot.outcome = null;
     snapshot.running = true;

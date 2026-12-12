@@ -438,8 +438,9 @@ export class AgentProcess {
       }
       if (promptId !== null && event.kind === "done") event = { ...event, completion: this.completion(promptId) };
       this.options.onEvent(taskId, event);
-      // Streamed text is transient: the final `message` event is what the history replays.
-      if (taskId && event.kind !== "text_delta") this.options.tasks.append(taskId, event);
+      // Streamed text and thinking are transient: the final `message`/`thinking` events are what
+      // the history replays.
+      if (taskId && event.kind !== "text_delta" && event.kind !== "thinking_delta") this.options.tasks.append(taskId, event);
       if (event.kind === "session" && taskId) {
         this.options.tasks.attachSession(taskId, event.sessionFile);
         // A conversation file is only known once the worker's session event arrives; record it

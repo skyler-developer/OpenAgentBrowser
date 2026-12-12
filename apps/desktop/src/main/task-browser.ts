@@ -1,11 +1,14 @@
 import { randomUUID } from "node:crypto";
 import type { WebContents } from "electron";
 import type { BrowserEvidence, BrowserTargetSnapshot, TaskBrowserScope } from "@oab/agent-core";
+import { internalPageForUrl } from "../shared/ipc";
 import type { TabManager } from "./tabs";
 
 type Json = Record<string, unknown>;
 interface Command { id: number; method: string; params?: Json; sessionId?: string }
-interface Target { id: string; tabId: string; contents: WebContents; primary: string; removeDestroyedListener(): void }
+interface Target { id: string; tabId: string; contents: WebContents; primary: string; removeDestroyedListener(): void; /** Set on a user tab the model claimed: it stays the user's and is only lent to the task. */ claimed?: boolean }
+/** A tab outside the task that `list_tabs` offers to claim, or names the reason it cannot be. */
+export interface ClaimableTab { tabId: string; url: string; title: string; claimable: boolean; reason?: string }
 export interface SourceTab { tabId: string; url: string; title: string; navigationVersion: number }
 interface Connection {
   id: number;
@@ -48,6 +51,11 @@ export class TaskBrowser {
   private sourceRevoked = false;
   /** Release functions of result pages taken back from earlier turns; keyed by their target. */
   private readonly adoptedReleases = new Map<Target, () => void>();
+  /** Claimed user tabs this connection holds, with what gives them back. */
+  private readonly claimed = new Map<Target, () => void>();
+  /** Tabs this turn claimed. A new connection takes them back, so a scope change does not drop a claim;
+   * the user taking a tab back removes it. */
+  private claimedTabIds: string[] = [];
   private readonly snapshotTimer: NodeJS.Timeout;
 
   constructor(
@@ -98,11 +106,24 @@ export class TaskBrowser {
     active.source?.removeDestroyedListener();
     active.releaseSource?.();
     this.releaseAdopted();
+    this.releaseClaimed();
     this.publishSnapshot();
+  }
+
+  /** Tabs the model may claim besides the original tab and the task's own pages. Internal and
+   * extension pages are not listed, as in chat mode; a tab that cannot be claimed still appears, with
+   * the reason, so the model can tell the user why. */
+  claimableTabs(): ClaimableTab[] {
+    const own = new Set([...this.targets.values()].map((target) => target.tabId));
+    return this.tabs.listForAgent().filter((tab) => !own.has(tab.id) && tab.id !== this.source?.tabId).map((tab) => {
+      const reason = this.claimBlock(tab.id);
+      return { tabId: tab.id, url: tab.url, title: tab.title, claimable: !reason, ...(reason ? { reason } : {}) };
+    });
   }
 
   finish(): void {
     this.released = true;
+    this.claimedTabIds = [];
     clearInterval(this.snapshotTimer);
     this.closeConnection();
     for (const target of this.targets.values()) {
@@ -120,7 +141,7 @@ export class TaskBrowser {
 
   /** Applies only unambiguous page evidence. Duplicate URLs are never used to guess a role owner. */
   applyReceipt(receipt: BrowserEvidence): void {
-    const targets = this.receiptTargets().filter((target) => !target.contents.isDestroyed());
+    const targets = this.receiptTargets().filter((target) => !target.claimed && !target.contents.isDestroyed());
     const uniqueAt = (url: string): Target | undefined => {
       if (!url) return undefined;
       const matches = targets.filter((target) => safeTaskUrl(target.contents.getURL()) === url);
@@ -187,16 +208,23 @@ export class TaskBrowser {
       if (!session || session.target.contents.isDestroyed()) throw new Error("Unknown task page session");
       const { target, native } = session;
       if (active.scope === "source") this.checkSourceDocument(target.contents);
+      else if (target.claimed) this.checkSourceDocument(target.contents, "A claimed tab");
       if (method === "Target.getTargetInfo") {
         if (params.targetId !== undefined) throw new Error("Explicit target lookup is not available on a page session");
         return { targetInfo: this.info(target) };
       }
       if (method === "Page.close" && active.scope === "source" && session.target === active.source) throw new Error("The user's original tab cannot be closed by the task");
+      if (method === "Page.close" && session.target.claimed) {
+        // Playwright sends Page.close instead of Target.closeTarget when asked to run beforeunload;
+        // a claimed tab still only ever goes back to the user, never closes.
+        this.revokeClaim(session.target.tabId);
+        return {};
+      }
       if (method === "Page.bringToFront") return {}; // User focus stays in the shell's control.
       if (method === "Page.setBypassCSP" && params.enabled !== false) throw new Error("Task page security policy cannot be disabled");
       if (method === "Page.navigate") {
         if (typeof params.url !== "string" || !isTaskPageUrl(params.url)) throw new Error("This URL scheme is unavailable to task pages");
-        if (active.scope === "source") this.checkSourceUrl(params.url);
+        if (active.scope === "source" || session.target.claimed) this.checkSourceUrl(params.url, session.target.claimed ? "A claimed tab" : undefined);
       }
       if (method === "Network.setBypassServiceWorker" && params.bypass !== true) throw new Error("Task pages always bypass Service Workers");
       if (method === "Target.setAutoAttach") {
@@ -237,9 +265,23 @@ export class TaskBrowser {
         // borrowed user page itself stays out of reach.
         const target = this.target(active, params.targetId);
         if (target === active.source) throw new Error("The user's original tab cannot be closed by the task");
+        // Playwright waits for a closed page to go away, so refusing with an error would leave the run
+        // hanging. Handing the tab back ends its page the same way; the tab itself stays open.
+        if (target.claimed) {
+          this.revokeClaim(target.tabId);
+          return { success: true };
+        }
         this.tabs.detach(target.tabId);
         return { success: true };
       }
+      case "OAB.claimableTabs":
+        if (active.scope !== "task") throw new Error("Tabs are claimed in the task scope");
+        await (active.initializing ??= this.initialize(active));
+        return { tabs: this.claimableTabs(), claimedUrls: [...this.claimed.keys()].map((target) => target.contents.getURL()) };
+      case "OAB.claim":
+        if (active.scope !== "task") throw new Error("Tabs are claimed in the task scope");
+        await (active.initializing ??= this.initialize(active));
+        return this.claim(params.tabId, active);
       case "Target.activateTarget": this.target(active, params.targetId); return {};
       case "OAB.results":
         return { results: this.visibleTargets(active).filter((item) => this.tabs.tab(item.tabId)?.taskRole === "result" && !item.contents.isDestroyed()).map((item) => item.contents.getURL()) };
@@ -248,7 +290,7 @@ export class TaskBrowser {
         // only checks that the page and the original tab are still on the same address.
         if (active.scope !== "task") throw new Error("settleToOriginal applies to a task page; reload page directly in source scope");
         if (typeof params.url !== "string") throw new Error("settleToOriginal needs the page address");
-        const matches = this.visibleTargets(active).filter((item) => !item.contents.isDestroyed() && item.contents.getURL() === params.url);
+        const matches = this.visibleTargets(active).filter((item) => !item.claimed && !item.contents.isDestroyed() && item.contents.getURL() === params.url);
         const target = matches[0];
         if (!target) throw new Error("The page is not a task page");
         if (matches.length > 1) throw new Error("Two task pages share this address; close one first");
@@ -266,7 +308,18 @@ export class TaskBrowser {
 
   private async initialize(active: Connection): Promise<void> {
     if (active.scope === "source") await this.openSource(active);
-    else await this.adoptRetained(active);
+    else {
+      await this.adoptRetained(active);
+      for (const tabId of this.claimedTabIds) {
+        if (this.connection !== active || this.released) return;
+        try {
+          await this.lendTab(tabId, active);
+        } catch {
+          // The user moved, closed or handed the tab to another task meanwhile; it is no longer claimed.
+          this.claimedTabIds = this.claimedTabIds.filter((id) => id !== tabId);
+        }
+      }
+    }
     if (this.connection !== active) throw new Error("Task browser disconnected");
     active.ready = true;
     for (const target of this.visibleTargets(active)) this.attach(target, active);
@@ -287,7 +340,7 @@ export class TaskBrowser {
       let release: (() => void) | undefined;
       try {
         // Task pages may open any regular web page, and popups they open join the scope too.
-        this.tabs.setPopupHooks(tab.id, (popupId) => void this.adoptPopup(popupId, false));
+        this.tabs.setPopupHooks(tab.id, (popupId) => void this.adoptPopup(popupId, "task"));
         releaseTab = this.tabs.reuseResultTab(tab.id, () => {
           revoked = true;
           const target = [...this.targets.values()].find((item) => item.tabId === tab.id);
@@ -328,21 +381,21 @@ export class TaskBrowser {
 
   /** A popup a task-controlled page opened joins the task's scope (ADR 0018): it gets the same page
    * policy and borrow release as the page that opened it, and the model sees it like any other task
-   * page. Popups of the borrowed source page keep the user's site blocklist; popups of task-created
-   * pages may open any regular web page, and only ever join a task scope. Nothing is adopted once
-   * the task is gone. */
-  private async adoptPopup(popupTabId: string, fromSource: boolean): Promise<void> {
+   * page. Popups of the borrowed source page and of a claimed tab keep the user's site blocklist;
+   * popups of task-created pages may open any regular web page, and only ever join a task scope.
+   * Nothing is adopted once the task is gone. */
+  private async adoptPopup(popupTabId: string, opener: "source" | "task" | "claimed"): Promise<void> {
     const active = this.connection;
     const tab = this.tabs.tab(popupTabId);
     // A popup inherits the scope of the page that opened it: source popups belong to a source
-    // connection, task popups to a task connection — never across (a later source connection must
-    // not inherit popups of an earlier task connection's pages).
-    if (!active || this.released || fromSource !== (active.scope === "source")) return;
+    // connection, task and claimed popups to a task connection — never across (a later source
+    // connection must not inherit popups of an earlier task connection's pages).
+    if (!active || this.released || (opener === "source") !== (active.scope === "source")) return;
     if (!tab || !tab.targetId || tab.view.webContents.isDestroyed()) return;
     if (this.targets.size >= MAX_PAGES) return;
     let release: (() => void) | undefined;
     try {
-      this.tabs.setPopupHooks(popupTabId, (id) => void this.adoptPopup(id, fromSource), fromSource ? (details) => !blockedTaskHost(details.url, this.blockedSites()) : undefined);
+      this.tabs.setPopupHooks(popupTabId, (id) => void this.adoptPopup(id, opener), opener === "task" ? undefined : (details) => !blockedTaskHost(details.url, this.blockedSites()));
       const releaseTab = this.tabs.borrowTaskTab(popupTabId, () => {
         const target = [...this.targets.values()].find((item) => item.tabId === popupTabId);
         if (target) this.dropAdopted(target);
@@ -362,8 +415,8 @@ export class TaskBrowser {
     }
   }
 
-  private checkSourceUrl(url: string): void {
-    if (!/^https?:\/\//i.test(url)) throw new Error("The original tab must be a regular web page");
+  private checkSourceUrl(url: string, what = "The original tab"): void {
+    if (!/^https?:\/\//i.test(url)) throw new Error(`${what} must be a regular web page`);
     const blocked = blockedTaskHost(url, this.blockedSites());
     if (blocked) throw new Error(`${blocked} is on the user's site blocklist`);
   }
@@ -376,11 +429,114 @@ export class TaskBrowser {
     return tab;
   }
 
-  private checkSourceDocument(contents: WebContents): void {
-    this.checkSourceUrl(contents.getURL());
+  private checkSourceDocument(contents: WebContents, what?: string): void {
+    this.checkSourceUrl(contents.getURL(), what);
     for (const frame of contents.mainFrame.framesInSubtree) {
-      if (blockedTaskHost(frame.url, this.blockedSites())) throw new Error("The original tab contains a frame on the user's site blocklist");
+      if (blockedTaskHost(frame.url, this.blockedSites())) throw new Error(`${what ?? "The original tab"} contains a frame on the user's site blocklist`);
     }
+  }
+
+  /** Why a tab cannot be claimed, or undefined when it can. A tab belongs to one task at a time, and
+   * the tab the user sent this turn from keeps its own scope. */
+  private claimBlock(tabId: string): string | undefined {
+    if (tabId === this.source?.tabId) return "This is the original tab; use scope 'source' to work on it";
+    const tab = this.tabs.tab(tabId);
+    if (!tab) return "No tab has this id; call tabList() again";
+    if (tab.releaseTask || tab.borrowedForTask) return "The tab is in use by another task";
+    if (!tab.targetId || tab.view.webContents.isDestroyed()) return "The tab is not ready";
+    const url = tab.view.webContents.getURL();
+    if (internalPageForUrl(url) || URL.parse(url)?.protocol === "chrome-extension:") return "Browser pages cannot be claimed";
+    if (!/^https?:\/\//i.test(url)) return "Only regular web pages can be claimed";
+    const blocked = blockedTaskHost(url, this.blockedSites());
+    return blocked ? `${blocked} is on the user's site blocklist` : undefined;
+  }
+
+  /** Claims a user tab for the model (ADR 0021) and brings it to the front, as Tabbit does, so the
+   * user sees the page the task is working on. */
+  private async claim(tabId: unknown, active: Connection): Promise<{ targetId: string; url: string; held?: boolean }> {
+    if (typeof tabId !== "string" || !tabId) throw new Error("claimTab expects a tab id from tabList()");
+    const held = [...this.claimed.keys()].find((target) => target.tabId === tabId);
+    if (held) return { targetId: held.id, url: held.contents.getURL(), held: true };
+    const reason = this.claimBlock(tabId);
+    if (reason) throw new Error(reason);
+    if (this.targets.size >= MAX_PAGES) throw new Error("Close an unused task page first (maximum 16)");
+    const target = await this.lendTab(tabId, active);
+    this.claimedTabIds.push(tabId);
+    this.tabs.activate(tabId);
+    return { targetId: target.id, url: target.contents.getURL() };
+  }
+
+  /** Lends the tab without reloading it. It keeps the user's site blocklist, the popups it opens
+   * inherit that list, and nothing but the user can close it. */
+  private async lendTab(tabId: string, active: Connection): Promise<Target> {
+    const tab = this.tabs.tab(tabId);
+    if (!tab?.targetId) throw new Error("The tab is not ready");
+    const { targetId, view: { webContents: contents } } = tab;
+    const blocklist = (details: Electron.HandlerDetails) => !blockedTaskHost(details.url, this.blockedSites());
+    let releaseTab: (() => void) | undefined;
+    let releasePolicy: (() => void) | undefined;
+    // Set when the user navigates, reloads or closes the tab while the claim is pending, so the
+    // borrow's revoke callback cannot be swallowed by the awaits below.
+    let revoked = false;
+    // The borrow goes first, so a tab another task already holds never has its popup hooks
+    // overwritten, and hooks are cleared only when this lend armed them. Everything is cleared in
+    // one place because the borrow lands before the awaited policy does: a failure in between must
+    // still give the tab back, or it stays marked borrowed for the rest of the session.
+    let hooksArmed = false;
+    const release = () => { releasePolicy?.(); releaseTab?.(); if (hooksArmed) this.tabs.clearPopupHooks(tabId); };
+    let lent: Target | undefined;
+    try {
+      releaseTab = this.tabs.borrowTaskTab(tabId, () => { revoked = true; this.revokeClaim(tabId); });
+      this.tabs.setPopupHooks(tabId, (popupId) => void this.adoptPopup(popupId, "claimed"), blocklist);
+      hooksArmed = true;
+      releasePolicy = await this.applyPolicy(contents, false);
+      if (revoked || this.connection !== active || this.released || contents.isDestroyed() || !tab.borrowedForTask) throw new Error("The tab changed while it was being claimed");
+      this.checkSourceDocument(contents, "A claimed tab");
+      // Re-checked at registration: a concurrent claim or page opening may have crossed the limit
+      // while the policy was awaited.
+      if (this.targets.size >= MAX_PAGES) throw new Error("Close an unused task page first (maximum 16)");
+      const target = this.trackTarget(targetId, tabId, contents, (closed) => this.revokeClaim(closed.tabId));
+      target.claimed = true;
+      this.claimed.set(target, release);
+      this.targets.set(target.id, target);
+      lent = target;
+      this.attach(target, active);
+      this.publishSnapshot();
+      return target;
+    } catch (error) {
+      // The borrow lands before the awaited policy: a failed claim must give the tab back
+      // untouched. A tab that was already attached goes back the usual way, session and listeners
+      // included.
+      if (lent) this.dropClaimed(tabId); else release();
+      throw error;
+    }
+  }
+
+  /** The user navigated, reloaded, closed a claimed tab, or a run closed its page: it leaves the task and is not taken back. */
+  private revokeClaim(tabId: string): void {
+    this.claimedTabIds = this.claimedTabIds.filter((id) => id !== tabId);
+    this.dropClaimed(tabId);
+  }
+
+  private dropClaimed(tabId: string): void {
+    const entry = [...this.claimed].find(([target]) => target.tabId === tabId);
+    if (!entry) return;
+    const [target, release] = entry;
+    this.claimed.delete(target);
+    this.targets.delete(target.id);
+    this.detachTarget(target);
+    target.removeDestroyedListener();
+    // Stop the Playwright iframe auto-attachment the same way the source path does: a
+    // cross-process iframe the page opens after it goes back to the user would sit paused,
+    // waiting for a debugger no task will ever run.
+    if (!target.contents.isDestroyed()) void target.contents.debugger.sendCommand("Target.setAutoAttach", { autoAttach: false, waitForDebuggerOnStart: false, flatten: true }).catch(() => {});
+    release();
+    this.publishSnapshot();
+  }
+
+  /** Gives every claimed tab back when the connection ends; the turn remembers them (ADR 0021). */
+  private releaseClaimed(): void {
+    for (const target of [...this.claimed.keys()]) this.dropClaimed(target.tabId);
   }
 
   private async openSource(active: Connection): Promise<void> {
@@ -392,7 +548,7 @@ export class TaskBrowser {
     const clearHooks = () => this.tabs.clearPopupHooks(tab.id);
     // A popup the source page opens joins the task's scope (ADR 0018): it inherits the user's site
     // blocklist, the same page policy and the borrow release as the page it came from.
-    this.tabs.setPopupHooks(tab.id, (popupId) => void this.adoptPopup(popupId, true), (details) => !blockedTaskHost(details.url, this.blockedSites()));
+    this.tabs.setPopupHooks(tab.id, (popupId) => void this.adoptPopup(popupId, "source"), (details) => !blockedTaskHost(details.url, this.blockedSites()));
     let releaseTab: (() => void) | undefined;
     try {
       releaseTab = this.tabs.borrowTaskTab(tab.id, () => {
@@ -496,7 +652,7 @@ export class TaskBrowser {
     const registered = this.tabs.tab(tab.id);
     if (!registered?.targetId || registered.view.webContents.isDestroyed()) throw new Error("Task page closed during startup");
     // Task pages may open any regular web page, and popups they open join the scope too.
-    this.tabs.setPopupHooks(tab.id, (popupId) => void this.adoptPopup(popupId, false));
+    this.tabs.setPopupHooks(tab.id, (popupId) => void this.adoptPopup(popupId, "task"));
     const target = this.trackTarget(registered.targetId, tab.id, registered.view.webContents, (closed) => {
       this.tabs.clearPopupHooks(closed.tabId);
       this.targets.delete(closed.id);

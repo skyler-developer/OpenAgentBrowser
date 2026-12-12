@@ -136,6 +136,9 @@ export class BrowserReceiptCollector {
   private readonly crashed = new Set<Page>();
   private readonly tracked = new WeakSet<Page>();
   private readonly assigned = new WeakSet<Page>();
+  /** Claimed user tabs (ADR 0021): lending and handing them back closes their page object without
+   * closing the tab, so receipts never report the user's tab as opened or closed. */
+  private readonly claimed = new WeakSet<Page>();
 
   private readonly context: ReturnType<Page["context"]>;
   private readonly defaultRole: BrowserPageRole;
@@ -158,8 +161,8 @@ export class BrowserReceiptCollector {
     const events = this.events.filter((event) => event.sequence > mark.sequence);
     this.deliveredSequence = this.sequence;
     const issues = dedupeIssues(events.flatMap((event) => event.kind === "issue" ? [event.issue] : []));
-    const openedPages = unique(events.flatMap((event) => event.kind === "open" ? [this.pageUrl(event.page)] : []));
-    const closedPages = unique(events.flatMap((event) => event.kind === "close" ? [event.url] : []));
+    const openedPages = unique(events.flatMap((event) => event.kind === "open" && !this.claimed.has(event.page) ? [this.pageUrl(event.page)] : []));
+    const closedPages = unique(events.flatMap((event) => event.kind === "close" && !this.claimed.has(event.page) ? [event.url] : []));
     const url = selected && !selected.isClosed() ? safeBrowserUrl(selected.url()) : "";
     const pages = this.context.pages().filter((page) => !page.isClosed());
     return {
@@ -179,12 +182,19 @@ export class BrowserReceiptCollector {
   }
 
   report(code: Extract<BrowserIssueCode, "AUTHENTICATION_REQUIRED" | "SITE_ACCESS_BLOCKED" | "BROWSER_ERROR_PAGE" | "TARGET_NOT_READY">, page: Page | undefined): void {
-    if (page && code === "AUTHENTICATION_REQUIRED") this.roles.set(page, "login-handoff");
+    if (page && code === "AUTHENTICATION_REQUIRED" && !this.claimed.has(page)) this.roles.set(page, "login-handoff");
     this.issue({ code, operation: "content check", ...(page ? { pageUrl: this.pageUrl(page) } : {}) });
   }
 
   setRole(role: "scratch" | "result", page: Page): void {
     this.roles.set(page, role);
+  }
+
+  /** A claimed user tab is never a task page: its receipts keep the user's role, and a later
+   * report cannot overwrite it (ADR 0021). */
+  markClaimed(page: Page): void {
+    this.roles.set(page, "user-original");
+    this.claimed.add(page);
   }
 
   /** Gives each page its starting role once: result for a page an earlier turn of this conversation

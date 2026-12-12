@@ -27,6 +27,10 @@ export interface TabEntry {
   role: BrowserPageRole;
   /** True for the tab the user sent the turn from. */
   original: boolean;
+  /** A tab outside this task that `claimTab` may lend it; `claimable` is false when `reason` says why. */
+  tabId?: string;
+  claimable?: boolean;
+  reason?: string;
 }
 
 const { debuggingPort, scoped, scope, taskDir } = workerData as { debuggingPort?: number; scoped: boolean; scope?: "task" | "source"; taskDir: string };
@@ -54,6 +58,8 @@ let adapter: BrowserAdapter | undefined;
 let repl: ReturnType<typeof startRepl> | undefined;
 let collector: BrowserReceiptCollector | undefined;
 let source: { url: string; title: string } | null = null;
+/** Pages behind tabs the model claimed; they stay the user's and never take a task page's role. */
+const claimedPages = new WeakSet<Page>();
 const artifactsDir = join(taskDir, "browser-artifacts");
 const REPORT_CODES = new Set(["AUTHENTICATION_REQUIRED", "SITE_ACCESS_BLOCKED", "BROWSER_ERROR_PAGE", "TARGET_NOT_READY"]);
 
@@ -108,20 +114,65 @@ async function evaluate({ code, tabs, activeTabId, source: original, inventory }
           if (scope === "source") throw new Error("The original tab is kept anyway; setPageRole applies to task pages only.");
           const target = selected ?? selectedPage();
           if (!target || !pages().includes(target)) throw new Error("setPageRole expects the current page or a Page returned by pages().");
+          if (claimedPages.has(target)) throw new Error("A claimed tab is the user's and is kept anyway; setPageRole applies to task pages only.");
           receipts.setRole(role, target);
           return target;
         },
-        tabList: async (): Promise<{ tabs: TabEntry[] }> => ({
-          tabs: [
-            ...(scope === "source" || !source ? [] : [{ url: source.url, title: source.title.slice(0, 200), role: "user-original" as const, original: true }]),
+        // On demand and in the task scope, the inventory also names every other tab of the window
+        // that the model may claim (ADR 0021); the original tab keeps its own entry.
+        tabList: async (): Promise<{ tabs: TabEntry[] }> => {
+          if (scope !== "task" || !scoped) {
+            return { tabs: [
+              ...(scope === "source" || !source ? [] : [{ url: source.url, title: source.title.slice(0, 200), role: "user-original" as const, original: true }]),
+              ...await Promise.all(pages().map(async (open): Promise<TabEntry> => ({
+                url: open.url(),
+                title: (await tabTitle(open)).slice(0, 200),
+                role: receipts.roleOf(open),
+                original: scope === "source",
+              }))),
+            ] };
+          }
+          const { tabs, claimedUrls } = await hostCommand("OAB.claimableTabs", {}) as { tabs: { tabId: string; url: string; title: string; claimable: boolean; reason?: string }[]; claimedUrls: string[] };
+          // Claimed pages are told by address; a task page at the same address would take the user's
+          // role here. The host is authoritative and refuses roles for a claimed tab, so this stays
+          // a display heuristic.
+          for (const open of pages()) if (claimedUrls.includes(open.url())) { claimedPages.add(open); receipts.markClaimed(open); }
+          return { tabs: [
+            ...(source ? [{ url: source.url, title: source.title.slice(0, 200), role: "user-original" as const, original: true }] : []),
             ...await Promise.all(pages().map(async (open): Promise<TabEntry> => ({
               url: open.url(),
               title: (await tabTitle(open)).slice(0, 200),
-              role: receipts.roleOf(open),
-              original: scope === "source",
+              role: claimedPages.has(open) ? "user-original" : receipts.roleOf(open),
+              original: false,
             }))),
-          ],
-        }),
+            ...tabs.map((tab): TabEntry => ({ tabId: tab.tabId, url: tab.url, title: tab.title.slice(0, 200), role: "user-original", original: false, claimable: tab.claimable, ...(tab.reason ? { reason: tab.reason } : {}) })),
+          ] };
+        },
+        claimTab: async (tabId: string): Promise<Page> => {
+          if (scope !== "task") throw new Error("claimTab applies to the task scope.");
+          if (typeof tabId !== "string" || !tabId) throw new Error("claimTab expects a tab id from tabList().");
+          const before = new Set(pages());
+          const { url, held } = await hostCommand("OAB.claim", { tabId }) as { targetId: string; url: string; held?: boolean };
+          // The shell attaches the tab and its page joins `pages()` when the attachment event arrives,
+          // which can be after the reply. A tab this connection already held gets no new page, so the
+          // one at its address is returned instead.
+          const deadline = Date.now() + (held ? 0 : 5000);
+          for (let known = pages().filter((open) => open.url() === url); ; known = pages().filter((open) => open.url() === url)) {
+            const fresh = known.filter((open) => !before.has(open));
+            const page: Page | undefined = fresh[fresh.length - 1] ?? known[0];
+            if (page && (fresh.length > 0 || (held && known.length === 1))) {
+              claimedPages.add(page);
+              receipts.markClaimed(page);
+              return page;
+            }
+            if (Date.now() >= deadline) {
+              if (held && known.length === 0) throw new Error("The tab is still claimed but no longer at its address; use its page from pages().");
+              if (known.length > 1) throw new Error("Two pages share this tab's address; use the one to keep from pages().");
+              throw new Error("The tab did not join this task; call tabList() and claim it again.");
+            }
+            await new Promise((resolve) => setTimeout(resolve, 50));
+          }
+        },
         settleToOriginal: async (selected?: Page) => {
           if (scope === "source") throw new Error("The original tab is already open; reload page to refresh it.");
           const target = selected ?? selectedPage();

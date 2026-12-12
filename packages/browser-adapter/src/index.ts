@@ -145,13 +145,12 @@ export class BrowserAdapter {
     return { browser: this.browser, context, page, pages };
   }
 
-  /** This connection was already scoped to the task in the Electron host. */
-  scopedReplHandles(): { browser: Browser; context: ReturnType<Page["context"]>; page: Page; pages: () => Page[] } {
+  /** This connection was already scoped to the task in the Electron host. `page` is undefined until
+   * the task has a page: task scope starts with none. */
+  scopedReplHandles(): { browser: Browser; context: ReturnType<Page["context"]>; page: Page | undefined; pages: () => Page[] } {
     const context = this.browser.contexts()[0];
     if (!context) throw new Error("No task browser context is available");
-    const page = context.pages()[0];
-    if (!page) throw new Error("No task page is available");
-    return { browser: this.browser, context, page, pages: () => context.pages() };
+    return { browser: this.browser, context, page: context.pages()[0], pages: () => context.pages() };
   }
 
   /** Drops the connection. The shell keeps running. */

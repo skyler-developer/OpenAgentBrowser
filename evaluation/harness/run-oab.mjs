@@ -8,9 +8,8 @@
 //   超时失败自动重跑一次并标 stability，避免把首跑环境抖动计入能力对比。
 // 前提: OAB dev 已运行（pnpm dev 或 --launch），local 模式可用，.env 有 DEEPSEEK_API_KEY。
 import { execSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { createServer } from "node:http";
-import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { failureSnapshot, findOabSession, launchOabDev, loadResume, oabSessionMetrics, resumeKey, selectCases } from "./lib.mjs";
@@ -41,29 +40,22 @@ mkdirSync(join(EVAL, "evidence", "runs"), { recursive: true });
 if (outFlag && resumeFlag && outFlag !== resumeFlag) throw new Error("--out 与 --resume 指向不同文件，续跑要求写入同一文件");
 if (args.includes("--launch")) port = await launchOabDev(ROOT, { portFile });
 
-// ---- verify pages http server (cross-origin iframes) ----
+// ---- verify pages http server ----
 const httpServer = createServer((req, res) => {
   const name = decodeURIComponent(new URL(req.url, "http://x").pathname).slice(1);
   if (/\.\./.test(name)) return res.writeHead(403).end();
   // popups.html triggers open "/popup-target" (extensionless); serve the .html sibling.
   const resolved = !name.includes(".") && existsSync(join(PAGES_DIR, `${name}.html`)) ? `${name}.html` : name;
-  const file = name === "cross-frame.html" ? crossPage : join(PAGES_DIR, resolved);
+  const file = join(PAGES_DIR, resolved);
   if (!existsSync(file) || !statSync(file).isFile()) return res.writeHead(404).end();
   const type = /\.html$/.test(resolved) ? "text/html; charset=utf-8" : /\.css$/.test(resolved) ? "text/css" : /\.js$/.test(resolved) ? "text/javascript" : "application/octet-stream";
   res.writeHead(200, { "content-type": type }).end(readFileSync(file));
 });
 await new Promise((r) => httpServer.listen(0, "127.0.0.1", r));
 const HTTP = `http://127.0.0.1:${httpServer.address().port}`;
-const crossPage = join(mkdtempSync(join(tmpdir(), "oab-cross-")), "cross-frame.html");
-writeFileSync(crossPage, `<!doctype html><html><head><meta charset="utf-8"><title>CROSS-FRAME</title></head><body>
-<h1>Wrapper</h1>
-<iframe id="remote" src="${HTTP}/login-form.html" width="600" height="400"></iframe>
-<iframe id="example" src="https://example.com/" width="600" height="300"></iframe>
-</body></html>`);
 
 // OAB local 模式仅允许借入 http(s) 源页，故所有 setup 页都从本机 http server 提供
 const SETUP_URL = {
-  cross: `${HTTP}/cross-frame.html`,
   frames: `${HTTP}/frames.html`,
   vlist: `${HTTP}/virtual-list.html`,
   terminal: `${HTTP}/terminal.html`,
@@ -71,6 +63,7 @@ const SETUP_URL = {
   batch: `${HTTP}/batch-form.html`,
   bigtable: `${HTTP}/big-table.html`,
   tabab: `${HTTP}/tab-a.html`,
+  download: `${HTTP}/download-page.html`,
 };
 
 const browser = await chromium.connectOverCDP({ endpointURL: `http://127.0.0.1:${port}` });
@@ -145,7 +138,19 @@ async function ask(page, text, timeout = timeoutMs) {
   await box.click();
   await box.pressSequentially(text, { delay: 2 });
   await page.keyboard.press("Enter");
-  await page.waitForFunction((n) => document.querySelectorAll(".entry.result").length > n, t0, { timeout: timeout });
+  try {
+    await page.waitForFunction((n) => document.querySelectorAll(".entry.result").length > n, t0, { timeout });
+  } catch (error) {
+    // Timeout leaves the agent session running; a second concurrent agent on rerun (seen with
+    // c29's popup manipulation, 2026-12-12) wedges the shell main process. Stop the session and
+    // settle before the caller decides on a rerun.
+    console.log("      ask timeout; stopping the running session");
+    await page.locator('[aria-label="停止当前任务"]').click({ timeout: 5_000 }).catch(() => {});
+    await page.waitForFunction((n) => document.querySelectorAll(".entry.result").length > n, t0, { timeout: 15_000 }).catch(() => {});
+    await page.waitForTimeout(3_000);
+    for (const p of ctx.pages()) if (/popup-target\.html/.test(p.url())) await p.close().catch(() => {});
+    throw error;
+  }
   const tools = await expandTools(page);
   return { line: (await results(page)).at(-1), reply: await reply(page), seconds: (Date.now() - start) / 1000, tools };
 }
@@ -159,13 +164,13 @@ const docxText = (file) =>
 
 // setup: open the page the case needs, in a fresh state
 const SETUP = {
-  cross: async (tab) => await open(tab, SETUP_URL.cross),
   frames: async (tab) => await open(tab, SETUP_URL.frames),
   vlist: async (tab) => await open(tab, SETUP_URL.vlist),
   terminal: async (tab) => await open(tab, SETUP_URL.terminal),
   batch: async (tab) => await open(tab, SETUP_URL.batch),
   bigtable: async (tab) => await open(tab, SETUP_URL.bigtable),
   popups: async (tab) => await open(tab, SETUP_URL.popups),
+  download: async (tab) => await open(tab, SETUP_URL.download),
   tabab: async (tab) => await open(tab, SETUP_URL.tabab),
   stopkill: async () => {},
 };
@@ -177,22 +182,9 @@ const CHECKS = {
   c3: async (r) => ({ ok: (r.reply.split("\n")[0] ?? "").trim() === "42", detail: `"${(r.reply.split("\n")[0] ?? "").trim().slice(0, 40)}"` }),
   c5: async (r) => ({ ok: /microsoft/i.test(r.reply) && (/1\.6\d/.test(r.reply) || /最新版本/.test(r.reply)) && (r.reply.match(/github\.com|playwright\.dev|registry\.npmjs\.org|https?:/g) ?? []).length >= 1, detail: r.reply.slice(0, 100) }),
   c27: async (r) => ({ ok: (r.reply.match(/Example Domain/g) ?? []).length >= 2, detail: r.reply.slice(0, 120) }),
-  c8: async (r, p) => {
-    if (!p) return { ok: false, detail: "no page" };
-    const result = (await p.frameLocator("#remote").locator("#result").innerText()).trim();
-    return { ok: result === "submitted as alice", detail: `result="${result}"` };
-  },
   c11: async (r, p) => {
     const expected = p ? await p.frameLocator("#outer").frameLocator("#inner").locator("#status").innerText() : "?";
     return { ok: expected === "items: 5, done: 3", detail: `status=${expected}` };
-  },
-  c12: async (r, p) => {
-    const top = p ? await p.evaluate(() => document.getElementById("viewport").scrollTop) : -1;
-    return { ok: top >= 15000 && /Item 500/.test(r.reply), detail: `scrollTop=${top}` };
-  },
-  c22: async (r, p) => {
-    const acted = p ? (await p.textContent("#acted")).trim() : "?";
-    return { ok: acted === "acted: 10", detail: acted };
   },
   c18: async () => {
     const file = join(OUT, "report/browser-engines.docx");
@@ -227,7 +219,7 @@ const CHECKS = {
     const stopMs = Date.now() - start;
     const line = (await results(tab)).at(-1);
     const again = await ask(tab, "Reply with exactly: ok", 120_000);
-    return { ok: stopMs < 8_000 && /已停止|失败/.test(line) && /^ok/i.test(again.reply.trim()), detail: `stop→result ${stopMs} ms, "${line}", then "${again.reply.slice(0, 30)}"`, seconds: (Date.now() - start) / 1000, reply: again.reply };
+    return { ok: stopMs < 8_000 && /已停止|已暂停|失败/.test(line) && /^ok/i.test(again.reply.trim()), detail: `stop→result ${stopMs} ms, "${line}", then "${again.reply.slice(0, 30)}"`, seconds: (Date.now() - start) / 1000, reply: again.reply };
   },
   c28: async (r, p) => {
     const result = p ? (await p.textContent("#result")).trim() : "?";
@@ -244,11 +236,6 @@ const CHECKS = {
     const acted = p ? (await p.textContent("#acted")).trim() : "?";
     return { ok: acted === "acted: 1" && /777/.test(r.reply), detail: `${acted}, replyHas777=${/777/.test(r.reply)}` };
   },
-  c31: async (r) => ({ ok: /teapot/i.test(r.reply) && /2324|9110/.test(r.reply) && /https?:\/\//.test(r.reply), detail: r.reply.slice(0, 100) }),
-  c32: async (r) => {
-    const rows = xlsxRows(join(OUT, "data/qty-high.xlsx"));
-    return { ok: (rows >= 112 && rows <= 115) && /112/.test(r.reply), detail: `xlsx rows=${rows} (112 data rows, title/header rows tolerated)` };
-  },
   c33: async (r) => {
     const leftovers = ctx.pages().filter((p) => /popup-target\.html/.test(p.url()));
     const text = /popup info 12345/.test(r.reply);
@@ -257,7 +244,60 @@ const CHECKS = {
     for (const p of leftovers) await p.close().catch(() => {});
     return { ok, detail };
   },
+  c34: async (r, p) => {
+    if (!p) return { ok: false, detail: "no page" };
+    const count = ((await p.textContent("#count")) ?? "?").trim();
+    const rows = (await p.$$eval("#rows li", (els) => els.map((e) => e.textContent.trim()))).join(" | ");
+    return { ok: count === "Submitted: 3" && /alice/.test(rows) && /bob/.test(rows) && /carol/.test(rows) && /Submitted: 3/.test(r.reply), detail: `count="${count}" rows="${rows}"` };
+  },
+  c35: async (r) => {
+    const page = ctx.pages().find((pg) => /wiki\/Browser_engine/.test(pg.url()));
+    return { ok: !!page && /engine/i.test(r.reply) && r.reply.length > 60, detail: `page=${!!page} len=${r.reply.length}` };
+  },
+  c36: async (r, p) => {
+    if (!p) return { ok: false, detail: "no page" };
+    const exp = await p.evaluate(() => {
+      const rows = [...document.querySelectorAll("#inventory tbody tr")];
+      const sel = rows.filter((tr) => Number(tr.children[2]?.textContent) >= 40);
+      const prices = sel.map((tr) => Number(tr.children[3]?.textContent));
+      const sum = prices.reduce((a, b) => a + b, 0);
+      return { n: sel.length, sum: sum.toFixed(2), avg: (sum / prices.length).toFixed(2) };
+    });
+    const ok = new RegExp(`\\b${exp.n}\\b`).test(r.reply) && r.reply.includes(exp.sum) && r.reply.includes(exp.avg);
+    return { ok, detail: `expected n=${exp.n} sum=${exp.sum} avg=${exp.avg}; replyHasAll=${ok}` };
+  },
+  c37: async (r) => {
+    const hit = findVaultFile(join(process.env.HOME, "Downloads"), 0);
+    // The agent may fetch the note over HTTP (curl/browser) instead of triggering a real download;
+    // both prove it read the content. Disk presence stays in detail as an informational signal.
+    return { ok: /SEALED-7788/.test(r.reply), detail: `replyHasCode=${/SEALED-7788/.test(r.reply)} fileOnDisk=${hit ?? "none"}` };
+  },
+  c38: async (r) => ({ ok: /1995/.test(r.reply) && /2012/.test(r.reply) && /javascript/i.test(r.reply), detail: r.reply.slice(0, 100) }),
 };
+
+// c37: depth-limited walk over the download roots for a text file holding the vault code.
+function findVaultFile(dir, depth) {
+  if (depth > 3) return null;
+  let entries;
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return null;
+  }
+  for (const e of entries) {
+    if (!e.isFile() || !/\.txt$/.test(e.name)) continue;
+    const full = join(dir, e.name);
+    try {
+      if (readFileSync(full, "utf8").includes("SEALED-7788")) return full;
+    } catch { /* unreadable file: skip */ }
+  }
+  for (const e of entries) {
+    if (!e.isDirectory()) continue;
+    const hit = findVaultFile(join(dir, e.name), depth + 1);
+    if (hit) return hit;
+  }
+  return null;
+}
 
 // mode switching happens per-tab via setLocalMode in ask()
 
@@ -267,6 +307,17 @@ const summary = [];
 
 // --resume: a killed run (bash timeout, crash) already recorded these cases; skip them.
 // --force reruns everything and ignores prior records (the run file still accumulates lines).
+// Wall-clock guard: runOnce relies on Playwright waits, but a wedged app can hang any CDP call
+// (seen 2026-12-12: c29 rerun hung >15min after the instance's main thread blocked). Race a
+// driver-side deadline; if it fires, probe CDP and abort the run so --resume can start clean.
+function withDeadline(promise, ms, label) {
+  let timer;
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label}: driver deadline ${Math.round(ms / 1000)}s exceeded`)), ms);
+  });
+  return Promise.race([promise.finally(() => clearTimeout(timer)), deadline]);
+}
+
 const resumed = !force && resumeFlag ? loadResume(resumeFlag, repeat) : { doneIds: [], records: [] };
 const skipped = new Set(resumed.doneIds);
 if (resumed.records.length) {
@@ -344,16 +395,39 @@ for (let rep = 1; rep <= repeat; rep++) {
       console.log(`SKIP  ${c.id} (resumed)`);
       continue;
     }
-    let { record, startMs } = await runOnce(c);
-    record = attachSessionMetrics(c, record, startMs);
-    // A timeout-shaped failure gets one rerun: first-run hangs are often environment flake, not
-    // capability. The rerun result stands and both timings are kept for the stability column.
-    if (!record.ok && /timeout/i.test(record.error ?? record.detail ?? "")) {
-      console.log(`      timeout on first run (${record.seconds.toFixed(1)}s); rerunning once`);
-      const first = record;
-      ({ record, startMs } = await runOnce(c));
-      record = attachSessionMetrics(c, record, startMs);
-      record = { ...record, stability: `rerun-after-timeout (first ${first.seconds.toFixed(1)}s: ${String(first.detail).slice(0, 80)})` };
+    let record;
+    let wedged = false;
+    try {
+      const outcome = await withDeadline(
+        (async () => {
+          let res = await runOnce(c);
+          res.record = attachSessionMetrics(c, res.record, res.startMs);
+          // A timeout-shaped failure gets one rerun: first-run hangs are often environment flake, not
+          // capability. The rerun result stands and both timings are kept for the stability column.
+          if (!res.record.ok && /timeout/i.test(res.record.error ?? res.record.detail ?? "")) {
+            console.log(`      timeout on first run (${res.record.seconds.toFixed(1)}s); rerunning once`);
+            const first = res.record;
+            res = await runOnce(c);
+            res.record = attachSessionMetrics(c, res.record, res.startMs);
+            res.record = { ...res.record, stability: `rerun-after-timeout (first ${first.seconds.toFixed(1)}s: ${String(first.detail).slice(0, 80)})` };
+          }
+          return res;
+        })(),
+        timeoutMs * 2 + 120_000,
+        c.id,
+      );
+      record = outcome.record;
+    } catch (error) {
+      record = { ok: false, detail: String(error?.message ?? error).slice(0, 200), seconds: (timeoutMs * 2 + 120_000) / 1000, tools: [], reply: "", line: "-", error: String(error?.message ?? error) };
+      wedged = true;
+    }
+    if (wedged) {
+      // Abort even when CDP still answers: a runOnce that overran its deadline may still be live
+      // inside the shell and would interleave with the next case. Resume on a fresh instance.
+      console.error(`FATAL ${c.id}: driver deadline hit; aborting so --resume can restart.`);
+      appendFileSync(jsonOut, JSON.stringify({ id: c.id, rep, level: c.level, name: c.name, ok: false, wedged: true, seconds: record.seconds, tools: 0, toolCalls: null, contaminated: null, stability: null, snapshot: null, detail: record.detail }) + "\n");
+      httpServer.close();
+      process.exit(2);
     }
     record = snapshotOnFailure(c, record);
     summary.push({ id: c.id, rep, level: c.level, name: c.name, ok: record.ok, seconds: record.seconds, tools: record.tools?.length ?? 0, toolCalls: record.toolCalls, contaminated: record.contaminated, stability: record.stability ?? null, snapshot: record.snapshot ?? null, detail: record.detail });

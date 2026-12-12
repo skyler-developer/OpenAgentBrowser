@@ -191,7 +191,10 @@ export function failureSnapshot({ runDir, caseId, record, extra }) {
  */
 export function loadResume(outFile, repeat = 1) {
   const records = readRunFile(outFile);
-  return { doneIds: records.map((r) => resumeKey(r.id, r.rep ?? 1, repeat)), records };
+  // Wedged rows are infrastructure aborts (driver deadline + dead CDP), not case outcomes; the
+  // case must rerun on resume instead of being skipped as done.
+  const resumable = records.filter((r) => !r.wedged);
+  return { doneIds: resumable.map((r) => resumeKey(r.id, r.rep ?? 1, repeat)), records };
 }
 
 const mean = (xs) => xs.reduce((a, b) => a + b, 0) / xs.length;
@@ -205,7 +208,9 @@ const meanOrNull = (xs) => (xs.length ? mean(xs) : null);
  * so every case weighs the same whatever its number of records.
  */
 export function aggregateRun(records) {
-  const kept = records.filter((r) => !r.contaminated);
+  // Wedged rows are driver aborts (deadline + dead run), not case outcomes; counting them would
+  // dilute pass rate and runs the same way --resume would have double-counted the case.
+  const kept = records.filter((r) => !r.contaminated && !r.wedged);
   const byCase = new Map();
   for (const r of kept) {
     const entry = byCase.get(r.id) ?? { id: r.id, runs: 0, passes: 0, seconds: [], toolCalls: [] };

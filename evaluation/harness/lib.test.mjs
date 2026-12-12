@@ -83,6 +83,16 @@ test("loadResume returns records and ids, ignoring a truncated last line", () =>
   rmSync(dir, { recursive: true, force: true });
 });
 
+test("loadResume excludes wedged rows from doneIds so the case reruns", () => {
+  const dir = tempDir();
+  const file = join(dir, "run.jsonl");
+  writeFileSync(file, JSON.stringify({ id: "c1", ok: true }) + "\n" + JSON.stringify({ id: "c2", ok: false, wedged: true, detail: "driver deadline" }) + "\n");
+  const { doneIds, records } = loadResume(file);
+  assert.deepEqual(doneIds, ["c1"]);
+  assert.equal(records.length, 2);
+  rmSync(dir, { recursive: true, force: true });
+});
+
 test("failureSnapshot writes a json file and returns its path", () => {
   const dir = tempDir();
   const path = failureSnapshot({ runDir: dir, caseId: "c33", record: { ok: false, detail: "x" }, extra: { openPages: ["about:blank"] } });
@@ -128,8 +138,10 @@ test("aggregateRun drops contaminated records, counts the rest for pass rate and
     { id: "c2", ok: false, seconds: 420, toolCalls: null, contaminated: true },
     { id: "c2", ok: true, seconds: 30, toolCalls: 1 },
     { id: "c3", ok: true, seconds: 5, toolCalls: null }, // no wire calls: time counts, calls do not
+    { id: "c4", ok: false, wedged: true, seconds: 420, toolCalls: null }, // driver abort: not a case outcome
   ];
   const summary = aggregateRun(records);
+  assert.equal(summary.cases.length, 3); // the wedged record does not create a case
   assert.equal(summary.cases[0].id, "c1");
   assert.equal(summary.cases[0].runs, 2);
   assert.equal(summary.cases[0].passes, 2);

@@ -95,7 +95,7 @@
   64% { transform: translateY(0) rotate(360deg); }
   100% { transform: translateY(0) rotate(360deg); }
 }
-.agent-panel.new-tab .agent-input { min-height: 164px; padding: 16px 18px 14px; border-radius: 28px; }
+.agent-panel.new-tab .agent-input { min-height: 200px; padding: 16px 18px 14px; border-radius: 28px; }
 .agent-panel.new-tab .agent-input .composer { flex: 1; min-height: 82px; max-height: min(260px, 32vh); font-size: 15px; line-height: 24px; }
 .agent-panel.new-tab .agent-input .composer-editor { min-height: 82px; max-height: min(260px, 32vh); font-size: 15px; line-height: 24px; }
 .agent-panel.new-tab .agent-bar { min-height: 40px; }
@@ -465,7 +465,21 @@
 /* Quick project/model switchers: settings searchable selects restyled as quiet panel controls. Menus
 open upward (forceUp) and share the panel's surface tokens. */
 .model-switcher, .project-switcher { width: auto; flex: 0 1 auto; align-self: center; min-width: 0; max-width: 100%; }
-.project-switcher { max-width: 150px; }
+/* The project strip sits inside the input card above the editor (Tabbit's composer header, B-013):
+unselected a quiet "选择项目" entry, selected a pill chip (Tabbit CDP spec: 28px high, 999px radius,
+0 8px padding, 13px/20px, 14px folder icon, truncate label) with a clear control beside it. */
+.composer-project-row { display: flex; align-items: center; gap: 4px; min-width: 0; min-height: 28px; }
+.composer-project-row .project-switcher { max-width: 320px; }
+.composer-project-row .project-switcher .settings-select-trigger { width: auto; min-height: 28px; height: 28px; padding: 0 8px; border-radius: 999px; color: var(--fg); font-size: 13px; line-height: 20px; gap: 6px; }
+.composer-project-row .project-switcher:not(.has-project) .settings-select-trigger { color: var(--muted); }
+.composer-project-row .project-switcher .settings-select-trigger:not(:disabled):hover, .composer-project-row .project-switcher.open .settings-select-trigger { background: var(--agent-hover); color: var(--fg); }
+.composer-project-row .project-switcher .settings-select-value { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.composer-project-row .project-switcher .settings-select-leading { display: grid; place-items: center; flex: none; }
+.composer-project-row .project-switcher .settings-select-leading svg { width: 14px; height: 14px; }
+.composer-project-row .project-switcher .settings-select-caret { display: none; }
+.composer-project-clear { flex: none; display: grid; place-items: center; width: 24px; height: 28px; padding: 0; border-radius: 999px; color: var(--muted); }
+.composer-project-clear:not(:disabled):hover { background: var(--agent-hover); color: var(--fg); }
+.composer-project-clear:disabled { cursor: default; opacity: .55; }
 /* The trigger stays content-sized while the bar has room, but must follow the switcher's shrunken
    width instead of overflowing it: a button's `width: auto` is shrink-to-fit, so without `width:
    100%` a long model name spills over the token counter next to it. */
@@ -486,7 +500,7 @@ where typing goes, and the check mark alone marks the current model. */
 .model-switcher .settings-select-option[aria-selected="true"] .settings-select-option-copy strong { color: var(--fg); }
 .model-switcher .settings-select-check { color: var(--fg); }
 .project-switcher .settings-select-option-copy small { overflow-wrap: anywhere; }
-.agent-panel.new-tab .model-switcher .settings-select-trigger, .agent-panel.new-tab .project-switcher .settings-select-trigger { font-size: 12px; }
+.agent-panel.new-tab .model-switcher .settings-select-trigger { font-size: 12px; }
 .jump-bottom { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); display: grid; place-items: center; width: 36px; height: 36px; padding: 0; border: 1px solid var(--agent-line); border-radius: 50%; background: var(--agent-surface); color: var(--fg); box-shadow: var(--shadow-pop); z-index: 2; }
 .agent-empty { display: flex; flex-direction: column; gap: 12px; margin-top: auto; padding: 20px 0 10px; }
 .agent-empty p { margin: 0; color: var(--muted); font-size: 13px; line-height: 21px; }
@@ -591,15 +605,14 @@ where typing goes, and the check mark alone marks the current model. */
 @keyframes panel-pop { from { opacity: 0; } to { opacity: 1; } }
 @keyframes mode-menu-enter { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 @container panel (max-width: 340px) {
-  /* The nested groups become direct grid tracks at 280px: reference, modes and project stay beside
-     Send; the model and its real token meter move to a second row instead of disappearing. */
+  /* The nested groups become direct grid tracks at 280px: reference and modes stay beside Send;
+     the model and its real token meter move to a second row instead of disappearing. The project
+     strip lives above the editor (B-013), outside this grid. */
   .agent-panel .agent-bar.session-bar { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; gap: 4px; }
   .agent-panel .session-bar .bar-left { display: contents; }
   .agent-panel .session-bar .session-reference { grid-column: 1; grid-row: 1; }
   .agent-panel .session-bar .mode-pills { grid-column: 2; grid-row: 1; }
-  .agent-panel .session-bar .project-switcher { grid-column: 3; grid-row: 1; width: 100%; max-width: 100%; }
-  .agent-panel .session-bar .project-switcher .settings-select-trigger { max-width: 100%; }
-  .agent-panel .session-bar .bar-right { grid-column: 1 / 4; grid-row: 2; justify-content: flex-start; margin-left: 0; }
+  .agent-panel .session-bar .bar-right { grid-column: 1 / 5; grid-row: 2; justify-content: flex-start; margin-left: 0; }
   .agent-panel .session-bar > .send, .agent-panel .session-bar > .stop { grid-column: 4; grid-row: 1; }
 }
 @container panel (min-width: 440px) {

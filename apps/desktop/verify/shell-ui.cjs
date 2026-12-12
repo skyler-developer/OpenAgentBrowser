@@ -862,7 +862,6 @@ async function verifyModelSwitcher(window, js, settingsFile) {
           const controls = [
             bar.querySelector(".session-reference"),
             bar.querySelector(".mode-pills"),
-            bar.querySelector(".project-switcher"),
             bar.querySelector(".model-switcher"),
             bar.querySelector(".send, .stop"),
             bar.querySelector(".bar-pill.static"),
@@ -872,9 +871,9 @@ async function verifyModelSwitcher(window, js, settingsFile) {
             return { name: element.className, width: rect.width, height: rect.height, left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom };
           });
           const fits = boxes.every((box) => box.width > 0 && box.height > 0 && box.left >= bounds.left - 1 && box.right <= bounds.right + 1);
-          const project = boxes[2];
-          const model = boxes[3];
-          return { fits, wrapsModel: model.top >= project.bottom, boxes, width };
+          const pills = boxes[1];
+          const model = boxes[2];
+          return { fits, wrapsModel: model.top >= pills.bottom, boxes, width };
         }, width);
         assert(toolbar.fits, `every composer control stays visible inside the ${width}px session toolbar: ${JSON.stringify(toolbar)}`);
         assert(width !== 280 || toolbar.wrapsModel, "the 280px session toolbar moves the model to its second row");
@@ -944,7 +943,7 @@ async function verifyProjectSelection(window, js, profile) {
   try {
     await until("project picker initializes before submit", () => js((trigger) => {
       const button = document.querySelector(trigger);
-      return Boolean(button && !button.disabled && button.textContent === "不关联项目");
+      return Boolean(button && !button.disabled && button.textContent === "选择项目");
     }, trigger));
 
     await click(trigger);
@@ -1006,10 +1005,22 @@ async function verifyProjectSelection(window, js, profile) {
     assert.equal(calls[0].options.projectId, saved.projects[0].id);
     assert.equal(calls[0].options.conversation, undefined);
 
+    await until("the project chip shows its clear control", () => js(() => {
+      const btn = document.querySelector(".composer-project-clear");
+      return Boolean(btn && !btn.disabled && btn.getAttribute("aria-label")?.startsWith("取消关联项目"));
+    }));
+    await click(".composer-project-clear");
+    await until("clearing a running conversation opens an unassociated empty draft", () => js((trigger) =>
+      document.querySelector(trigger)?.textContent === "选择项目" && Boolean(document.querySelector(".agent-panel.new-tab.empty")) &&
+      document.querySelector(".background-note")?.textContent.includes("1 个会话在后台回复"), trigger));
+
+    await click(trigger);
+    await js((id) => document.querySelector(`.project-switcher [role="option"][data-value="${CSS.escape(id)}"]`)?.click(), saved.projects[0].id);
+    await until("rebinding from the menu restores the chip", () => js((trigger) => document.querySelector(trigger)?.textContent === "selected-project", trigger));
     await click(trigger);
     await js(() => document.querySelector('.project-switcher [role="option"][data-value="__no_project__"]')?.click());
     await until("switching a running conversation opens an unassociated empty draft", () => js((trigger) =>
-      document.querySelector(trigger)?.textContent === "不关联项目" && Boolean(document.querySelector(".agent-panel.new-tab.empty")) &&
+      document.querySelector(trigger)?.textContent === "选择项目" && Boolean(document.querySelector(".agent-panel.new-tab.empty")) &&
       document.querySelector(".background-note")?.textContent.includes("1 个会话在后台回复"), trigger));
     window.webContents.send("agent:event", "project-1", { kind: "done", id: 1, text: "完成", sessionFile: "project-session-1.jsonl" });
     await until("finishing the old task clears only the background indicator", () => js(() => !document.querySelector(".background-note") && Boolean(document.querySelector(".agent-panel.new-tab.empty"))));

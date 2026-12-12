@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { KeyboardEvent as ReactKeyboardEvent } from "react";
+import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
 
 /** One pickable row of a searchable select. Consecutive options sharing a `section` render under
  * that non-interactive group heading (e.g. 已配置 / 常用 / 全部 / 自定义). */
@@ -44,7 +44,7 @@ function groupSearchableOptions(filtered: ReadonlyArray<SearchableOption>): Sear
 // the search field is left out (short menus, e.g. the Agent panel's quick model switcher) and the
 // trigger keeps focus for keyboard navigation. Choosing an option is the only commit path; Escape
 // and outside presses close without changing the saved value.
-export function SearchableSelect({ id, value, options, onChange, describedBy, disabled = false, searchable = true, searchPlaceholder, listLabel, emptyText = "无匹配项", loadingText = "正在加载…", status = "ready", onRetry, footerLabel, onFooterSelect, selectedLabel, className, forceUp = false, note }: {
+export function SearchableSelect({ id, value, options, onChange, describedBy, disabled = false, searchable = true, searchPlaceholder, listLabel, emptyText = "无匹配项", loadingText = "正在加载…", status = "ready", onRetry, footerLabel, onFooterSelect, selectedLabel, className, forceUp = false, note, leading }: {
   id: string;
   value: string;
   options: ReadonlyArray<SearchableOption>;
@@ -72,6 +72,8 @@ export function SearchableSelect({ id, value, options, onChange, describedBy, di
   forceUp?: boolean;
   /** Muted line pinned next to the footer action, e.g. 用于之后发送的消息. */
   note?: string;
+  /** Icon rendered before the value inside the trigger (the project chip's folder). */
+  leading?: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   const [up, setUp] = useState(false);
@@ -267,6 +269,7 @@ export function SearchableSelect({ id, value, options, onChange, describedBy, di
         onClick={() => (open ? close(true) : openMenu())}
         onKeyDown={onTriggerKeyDown}
       >
+        {leading ? <span className="settings-select-leading" aria-hidden="true">{leading}</span> : null}
         <span className="settings-select-value">{selected ? selected.label : (selectedLabel ?? value)}</span>
         <span className="settings-select-caret" aria-hidden="true">
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="m6 9 6 6 6-6" /></svg>

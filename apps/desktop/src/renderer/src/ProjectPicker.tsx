@@ -4,9 +4,13 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { ProjectRef, ProjectsView } from "../../shared/ipc";
 import { conversations } from "./conversations";
+import { PanelIcon } from "./PanelIcon";
 import { SearchableSelect, type SearchableOption } from "./SearchableSelect";
 
 const NO_PROJECT = "__no_project__";
+/** Trigger value when no project is bound: deliberately not among the options, so the trigger falls
+ * back to `selectedLabel` ("选择项目", Tabbit's unselected header) while the menu keeps 不关联项目. */
+const TRIGGER_EMPTY = "__trigger_empty__";
 
 function selectedProject(view: ProjectsView): ProjectRef | null {
   const project = view.projects.find((entry) => entry.id === view.selectedProjectId);
@@ -121,24 +125,42 @@ export function ProjectPicker({ project, disabled, onSelected, onPendingChange, 
     });
   };
 
+  // Tabbit's composer header form (matrix C-composer-project-*): the picker sits in its own strip
+  // above the editor, unselected as a quiet "选择项目" entry and selected as a pill chip with a
+  // clear control that unbinds the project (the same path as picking 不关联项目 in the menu).
   return (
-    <SearchableSelect
-      id={id}
-      className="project-switcher"
-      forceUp
-      value={project?.id ?? NO_PROJECT}
-      selectedLabel={pending ? "正在选择项目…" : project?.name ?? "选择项目"}
-      options={options}
-      onChange={choose}
-      disabled={disabled || pending}
-      status={pending ? "loading" : status}
-      onRetry={retry}
-      searchPlaceholder="搜索项目或路径"
-      emptyText="没有匹配的项目"
-      loadingText="正在读取项目…"
-      note={project ? "此目录固定到当前对话，交付物也写入这里" : "选择项目会用于之后的新对话"}
-      footerLabel="打开文件夹…"
-      onFooterSelect={() => run(() => window.piBrowser.projects.pick(), "无法打开项目文件夹，请重试。当前对话未变更。")}
-    />
+    <>
+      <SearchableSelect
+        id={id}
+        className={`project-switcher${project ? " has-project" : ""}`}
+        forceUp
+        leading={<PanelIcon name="folder" />}
+        value={project?.id ?? TRIGGER_EMPTY}
+        selectedLabel={pending ? "正在选择项目…" : project?.name ?? "选择项目"}
+        options={options}
+        onChange={choose}
+        disabled={disabled || pending}
+        status={pending ? "loading" : status}
+        onRetry={retry}
+        searchPlaceholder="搜索项目或路径"
+        emptyText="没有匹配的项目"
+        loadingText="正在读取项目…"
+        note={project ? "此目录固定到当前对话，交付物也写入这里" : "选择项目会用于之后的新对话"}
+        footerLabel="打开文件夹…"
+        onFooterSelect={() => run(() => window.piBrowser.projects.pick(), "无法打开项目文件夹，请重试。当前对话未变更。")}
+      />
+      {project ? (
+        <button
+          type="button"
+          className="composer-project-clear"
+          title="取消关联项目"
+          aria-label={`取消关联项目 ${project.name}`}
+          disabled={disabled || pending}
+          onClick={() => choose(NO_PROJECT)}
+        >
+          <PanelIcon name="close" />
+        </button>
+      ) : null}
+    </>
   );
 }

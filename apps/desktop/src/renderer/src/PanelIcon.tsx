@@ -25,6 +25,8 @@ export const ICON_PATH = {
   send: "M12 19V5m-5 5 5-5 5 5",
   attach: "M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48",
   refresh: "M20 12a8 8 0 1 1-2.34-5.66M20 4v4h-4",
+  /** The project header chip in the composer (Tabbit parity). */
+  folder: "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z",
   /** The token meter in the composer's toolbar. */
   gauge: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Zm0-9 4.5-4.5",
 } as const;

@@ -19,7 +19,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createCodemodeExtension } from "@earendil-works/pi-coding-agent";
-import { BrowserAdapter } from "@oab/browser-adapter";
+import { BrowserAdapter } from "@pibrowser/browser-adapter";
 import { createBrowserAgentSession, createBrowserTools, createPermissionGate } from "../dist/index.js";
 
 const TOOL_NAMES = ["list_tabs", "page_goto", "page_click", "page_fill", "page_inner_text", "page_wait_for", "page_screenshot", "page_evaluate", "codemode"];
@@ -59,8 +59,8 @@ function connectRpc(port) {
 
 async function run({ debuggingPort }, rpc, port) {
   if (!process.env.DEEPSEEK_API_KEY) throw new Error("DEEPSEEK_API_KEY is not set in the worker environment");
-  const agentDir = mkdtempSync(join(tmpdir(), "oab-agent-"));
-  const cwd = mkdtempSync(join(tmpdir(), "oab-cwd-"));
+  const agentDir = mkdtempSync(join(tmpdir(), "pibrowser-agent-"));
+  const cwd = mkdtempSync(join(tmpdir(), "pibrowser-cwd-"));
   const adapter = await BrowserAdapter.connect({ debuggingPort });
 
   const refreshTabs = async () => {

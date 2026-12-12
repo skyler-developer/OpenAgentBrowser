@@ -10,7 +10,7 @@ export function BookmarksBar({ bookmarks, railWidth, top }: { bookmarks: Bookmar
   return (
     <div className="bookmarks-bar" style={{ left: railWidth, top }} role="toolbar" aria-label="书签栏">
       {bookmarks.map((bookmark) => (
-        <button key={bookmark.id} className="bookmark" title={bookmark.url} onClick={() => void window.oab.tabs.navigate(bookmark.url)}>
+        <button key={bookmark.id} className="bookmark" title={bookmark.url} onClick={() => void window.piBrowser.tabs.navigate(bookmark.url)}>
           <BookmarkIcon bookmark={bookmark} />
           <span className="bookmark-title">{bookmark.title || bookmark.url}</span>
         </button>

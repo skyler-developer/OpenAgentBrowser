@@ -18,7 +18,7 @@ export function TrafficLights() {
     <div className="window-lights" role="group" aria-label="窗口控制">
       {LIGHTS.map(({ action, label }) => (
         <button key={action} type="button" className={`light ${action}`} aria-label={label} title={label}
-          onClick={() => void window.oab.shell.performWindowControl(action)}>
+          onClick={() => void window.piBrowser.shell.performWindowControl(action)}>
           <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <path d={GLYPHS[action]} />
           </svg>

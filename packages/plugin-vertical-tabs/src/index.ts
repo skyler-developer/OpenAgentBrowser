@@ -1,7 +1,7 @@
-import type { ProductUiPlugin } from "@oab/plugin-sdk";
+import type { ProductUiPlugin } from "@pibrowser/plugin-sdk";
 import { TabRail } from "./TabRail.js";
 
 export const verticalTabsPlugin = {
-  id: "oab.vertical-tabs",
+  id: "pibrowser.vertical-tabs",
   ui: [{ region: "window.verticalTabs", View: TabRail }],
 } satisfies ProductUiPlugin;

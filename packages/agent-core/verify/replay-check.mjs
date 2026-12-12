@@ -18,8 +18,8 @@ const desktop = new URL("../../../apps/desktop/", import.meta.url);
 if (process.versions.electron) {
   // Set paths before loading the product entry point; never open the user's profile.
   const { app } = await import("electron");
-  assert.ok(process.env.OAB_HISTORY_TEST_PROFILE);
-  app.setPath("userData", process.env.OAB_HISTORY_TEST_PROFILE);
+  assert.ok(process.env.PI_BROWSER_HISTORY_TEST_PROFILE);
+  app.setPath("userData", process.env.PI_BROWSER_HISTORY_TEST_PROFILE);
   await import(new URL("out/main/index.js", desktop));
 } else {
   await verify();
@@ -30,8 +30,8 @@ async function verify() {
   const { composerInstall, composerText } = require("../../../apps/desktop/verify/composer.cjs");
   const desktopRequire = createRequire(new URL("package.json", desktop));
   const electron = desktopRequire("electron");
-  const { chromium } = createRequire(require.resolve("@oab/browser-adapter"))("playwright");
-  const profile = mkdtempSync(join(tmpdir(), "oab-history-"));
+  const { chromium } = createRequire(require.resolve("@pibrowser/browser-adapter"))("playwright");
+  const profile = mkdtempSync(join(tmpdir(), "pibrowser-history-"));
   const requests = [];
   const slowResponse = Promise.withResolvers();
   let slowRequest = Promise.withResolvers();
@@ -111,7 +111,7 @@ async function verify() {
       writeFileSync(join(dir, "task.jsonl"), `${JSON.stringify({ kind: "error", id: i, message: "No session was saved" })}\n`);
     }
 
-    const env = { ...process.env, OAB_HISTORY_TEST_PROFILE: profile, DEEPSEEK_API_KEY: "test-key" };
+    const env = { ...process.env, PI_BROWSER_HISTORY_TEST_PROFILE: profile, DEEPSEEK_API_KEY: "test-key" };
     delete env.ELECTRON_RUN_AS_NODE;
     child = spawn(electron, [here], { env, stdio: "inherit" });
     exited = once(child, "exit");
@@ -131,7 +131,7 @@ async function verify() {
     // CDP also exposes an initial about:blank and the status-bubble renderer; select the actual shell.
     const isShell = (page) => page.url().endsWith("/renderer/index.html");
     const ui = context.pages().find(isShell) ?? await context.waitForEvent("page", { predicate: isShell });
-    const screenshotDir = process.env.OAB_PANEL_SCREENSHOT_DIR;
+    const screenshotDir = process.env.PI_BROWSER_PANEL_SCREENSHOT_DIR;
     if (screenshotDir) mkdirSync(screenshotDir, { recursive: true });
     const capture = async (name) => {
       if (screenshotDir) await ui.locator(".sidebar").screenshot({ path: join(screenshotDir, `${name}.png`), animations: "disabled" });
@@ -151,8 +151,8 @@ async function verify() {
       await ui.evaluate(composerInstall);
       return ui.evaluate(composerText, "[role='textbox'][aria-label='输入任务']");
     };
-    const list = () => ui.evaluate(() => window.oab.history.list());
-    const get = (id) => ui.evaluate((key) => window.oab.history.get(key), id);
+    const list = () => ui.evaluate(() => window.piBrowser.history.list());
+    const get = (id) => ui.evaluate((key) => window.piBrowser.history.get(key), id);
 
     async function send(text, outcome) {
       const results = ui.locator(".agent-log .entry.result");
@@ -168,10 +168,10 @@ async function verify() {
     }
 
     await composer.waitFor();
-    const initialTab = await ui.waitForFunction(async () => (await window.oab.tabs.list()).find((tab) => tab.active)?.id);
+    const initialTab = await ui.waitForFunction(async () => (await window.piBrowser.tabs.list()).find((tab) => tab.active)?.id);
     const blankTabId = await initialTab.jsonValue();
     await initialTab.dispose();
-    const activeTabId = (id) => ui.waitForFunction(async (expected) => (await window.oab.tabs.list()).find((tab) => tab.active)?.id === expected, id);
+    const activeTabId = (id) => ui.waitForFunction(async (expected) => (await window.piBrowser.tabs.list()).find((tab) => tab.active)?.id === expected, id);
     await ui.emulateMedia({ colorScheme: "light" });
     await capture("01-empty-light-360");
     await ui.emulateMedia({ colorScheme: "dark" });
@@ -190,14 +190,14 @@ async function verify() {
     await picker.waitFor({ state: "detached" });
     assert.equal(await composer.evaluate((editor) => editor === document.activeElement), true, "Escape closes an empty reference picker back to the composer");
     const fixtureUrl = `http://127.0.0.1:${server.address().port}/sidebar?detail=${"x".repeat(240)}`;
-    const fixtureTab = await ui.evaluate((url) => window.oab.tabs.create(url), fixtureUrl);
+    const fixtureTab = await ui.evaluate((url) => window.piBrowser.tabs.create(url), fixtureUrl);
     const pageTitle = ui.locator(".agent-page-title").filter({ hasText: /^Sidebar test page$/ });
     await pageTitle.waitFor();
     assert.equal(await ui.locator(".agent-page-url").textContent(), fixtureUrl);
     assert.equal(await ui.locator(".agent-page").getByRole("button").count(), 0);
-    await ui.evaluate(() => window.oab.tabs.create());
+    await ui.evaluate(() => window.piBrowser.tabs.create());
     await pageTitle.waitFor({ state: "detached" });
-    await ui.evaluate((id) => window.oab.tabs.activate(id), fixtureTab.id);
+    await ui.evaluate((id) => window.piBrowser.tabs.activate(id), fixtureTab.id);
     await pageTitle.waitFor();
     await ui.getByRole("button", { name: "总结当前页", exact: true }).click();
     assert.equal(await draftText(), "总结当前页面，并列出关键结论。");
@@ -220,11 +220,11 @@ async function verify() {
     const messages = ui.locator(".agent-log .entry");
     await selectMode("local");
     assert.equal(await modeButton("local").getAttribute("aria-pressed"), "true");
-    assert.equal(await ui.evaluate(() => window.oab.agent.mode()), "local");
+    assert.equal(await ui.evaluate(() => window.piBrowser.agent.mode()), "local");
     assert.equal(await messages.count(), 0, "switching to local mode leaves the conversation empty");
     await selectMode("chat");
     assert.equal(await modeButton("chat").getAttribute("aria-pressed"), "true");
-    assert.equal(await ui.evaluate(() => window.oab.agent.mode()), "chat");
+    assert.equal(await ui.evaluate(() => window.piBrowser.agent.mode()), "chat");
     assert.equal(await messages.count(), 0, "switching back to chat mode leaves the conversation empty");
 
     // The two mode pills use the native button keyboard path. Choosing one returns to the composer,
@@ -242,7 +242,7 @@ async function verify() {
 
     for (const [width, colorScheme] of [[280, "dark"], [560, "light"]]) {
       await ui.emulateMedia({ colorScheme });
-      await ui.evaluate((next) => window.oab.shell.setPanelWidth(next), width);
+      await ui.evaluate((next) => window.piBrowser.shell.setPanelWidth(next), width);
       await ui.waitForFunction((expected) => document.querySelector(".sidebar").clientWidth === expected - 1, width);
       assert.equal(await ui.locator(".agent-input").evaluate((card) => card.scrollWidth <= card.clientWidth), true);
       assert.equal(await ui.locator(".agent-page").evaluate((row) => row.scrollWidth <= row.clientWidth), true);
@@ -253,7 +253,7 @@ async function verify() {
     await send("First question", "done");
     await send("Trigger a model error", "failed");
     await send("Third question", "done");
-    await ui.evaluate(() => window.oab.shell.setPanelWidth(360));
+    await ui.evaluate(() => window.piBrowser.shell.setPanelWidth(360));
     await ui.emulateMedia({ colorScheme: "dark" });
     await capture("05-conversation-dark-360");
     await ui.locator(".agent-log .tool-group-head").first().click();
@@ -448,10 +448,10 @@ async function verify() {
     const shortHeight = (await composer.boundingBox()).height;
     await composer.fill(draft);
     assert.ok((await composer.boundingBox()).height > shortHeight);
-    const blankOpenedWhileRunning = await ui.evaluate(() => window.oab.tabs.create());
+    const blankOpenedWhileRunning = await ui.evaluate(() => window.piBrowser.tabs.create());
     await ui.locator(".agent-panel.new-tab.empty").waitFor();
     assert.equal(blankOpenedWhileRunning.id === blankTabId, false, "opening a blank tab keeps the running conversation on its original tab");
-    await ui.evaluate((id) => window.oab.tabs.activate(id), fixtureTab.id);
+    await ui.evaluate((id) => window.piBrowser.tabs.activate(id), fixtureTab.id);
     await activeTabId(fixtureTab.id);
     assert.equal(await draftText(), draft, "switching back preserves the running conversation's unsubmitted draft");
     await stopButton.click();
@@ -461,10 +461,10 @@ async function verify() {
     assert.equal(await draftText(), draft, "stopping keeps the unsubmitted draft");
     assert.deepEqual(await userTexts(), ["Standalone failure", "Fresh question\nSecond line", "Keep running until stopped"]);
 
-    await ui.evaluate((id) => window.oab.tabs.activate(id), blankOpenedWhileRunning.id);
+    await ui.evaluate((id) => window.piBrowser.tabs.activate(id), blankOpenedWhileRunning.id);
     await ui.locator(".agent-panel.new-tab.empty").waitFor();
     assert.equal(await draftText(), "", "the other blank tab stays untouched by the stopped conversation");
-    await ui.evaluate((id) => window.oab.tabs.activate(id), fixtureTab.id);
+    await ui.evaluate((id) => window.piBrowser.tabs.activate(id), fixtureTab.id);
     await pageTitle.waitFor();
     await ui.locator(".agent-panel:not(.new-tab) .agent-thread").waitFor();
     await send("Follow up after switching tabs", "done");
@@ -481,10 +481,10 @@ async function verify() {
     await ui.locator(".agent-status").filter({ hasText: "已排队" }).waitFor();
     assert.equal(await draftText(), "", "a running task accepts the follow-up into its queue");
     assert.equal(await ui.locator(".agent-log .entry.user .user-bubble").last().innerText(), draft);
-    await ui.evaluate((id) => window.oab.tabs.activate(id), blankOpenedWhileRunning.id);
+    await ui.evaluate((id) => window.piBrowser.tabs.activate(id), blankOpenedWhileRunning.id);
     await ui.locator(".agent-panel.new-tab.empty").waitFor();
     assert.equal(await draftText(), "", "a queued message does not appear in another tab");
-    await ui.evaluate((id) => window.oab.tabs.activate(id), fixtureTab.id);
+    await ui.evaluate((id) => window.piBrowser.tabs.activate(id), fixtureTab.id);
     await pageTitle.waitFor();
     await ui.locator(".entry.agent").filter({ hasText: "Still streaming" }).waitFor();
     await stopButton.click();
@@ -494,7 +494,7 @@ async function verify() {
     assert.deepEqual(await userTexts(), ["Standalone failure", "Fresh question\nSecond line", "Keep running until stopped", "Follow up after switching tabs", "Keep running until stopped"], "stopping withdraws the queued bubble instead of marking it sent");
     await composer.fill(draft);
 
-    await ui.evaluate(() => window.oab.tabs.create());
+    await ui.evaluate(() => window.piBrowser.tabs.create());
     await ui.locator(".agent-panel.new-tab.empty").waitFor();
     assert.equal(await draftText(), "", "a newly created tab starts a fresh conversation and draft");
     assert.equal(await composer.count(), 1, "the new tab owns the only composer");
@@ -522,26 +522,26 @@ async function verify() {
     await composer.fill("Keep running until window closes");
     await sendButton.click();
     await Promise.race([closeRequest.promise, delay(5_000, false, { ref: false }).then(() => assert.fail("mock model did not receive the closing window's request"))]);
-    await ui.evaluate(() => window.oab.shell.newTemporaryWindow());
+    await ui.evaluate(() => window.piBrowser.shell.newTemporaryWindow());
     const isOtherShell = (page) => page !== ui && page.url().endsWith("/renderer/index.html");
     const otherWindow = context.pages().find(isOtherShell) ?? await context.waitForEvent("page", { predicate: isOtherShell, timeout: 5_000 });
     assert.ok(otherWindow, "the temporary shell window is open");
     const lastTabId = await ui.evaluate(async () => {
-      const active = (await window.oab.tabs.list()).find((tab) => tab.active);
-      await window.oab.tabs.closeOthers(active.id);
+      const active = (await window.piBrowser.tabs.list()).find((tab) => tab.active);
+      await window.piBrowser.tabs.closeOthers(active.id);
       return active.id;
     });
-    await ui.waitForFunction(async () => (await window.oab.tabs.list()).length === 1);
+    await ui.waitForFunction(async () => (await window.piBrowser.tabs.list()).length === 1);
     const closed = ui.waitForEvent("close", { timeout: 5_000 });
     // The final tab destroys this shell; observe closure from Playwright, not the IPC reply.
     await Promise.all([
       closed,
-      ui.evaluate((id) => { void window.oab.tabs.close(id); }, lastTabId).catch(() => closed),
+      ui.evaluate((id) => { void window.piBrowser.tabs.close(id); }, lastTabId).catch(() => closed),
     ]);
     const failed = await otherWindow.waitForFunction(async () => {
-      const history = await window.oab.history.list();
+      const history = await window.piBrowser.history.list();
       for (const row of history) {
-        const detail = await window.oab.history.get(row.id);
+        const detail = await window.piBrowser.history.get(row.id);
         if (detail?.turns.some((turn) => turn.text === "Keep running until window closes" && turn.outcome === "failed")) return true;
       }
       return false;

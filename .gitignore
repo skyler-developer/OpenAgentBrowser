@@ -27,7 +27,7 @@
 !/evaluation/harness/lib.test.mjs
 !/evaluation/harness/ledger.mjs
 !/evaluation/harness/ledger.test.mjs
-!/evaluation/harness/run-oab.mjs
+!/evaluation/harness/run-pibrowser.mjs
 !/evaluation/harness/mitm-capture.py
 
 # ---- 依赖与构建产物 ----

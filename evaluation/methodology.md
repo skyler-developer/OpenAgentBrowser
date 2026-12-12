@@ -1,28 +1,28 @@
-# 评测取证与对标方法论（OAB vs 参考产品）
+# 评测取证与对标方法论（PI 浏览器 vs 参考产品）
 
-- 版本：v1.3（2026-12-11）
-- 用途：对 OAB 与参考产品（对标浏览器）做能力、速度、轮次对比评测时，**先定义证据从哪来、可信到什么程度，再跑数字**。本文沉淀 2026-12-09/10 全量对比实测（28 用例）中验证过与踩过坑的取证方式。
-- 不适用：不需要跨产品对比的单侧自测（OAB 本身只读原生日志即可）；参考产品不开放本机运行或流量不可见时，相关指标降级为「不可比」。
+- 版本：v1.5（2026-12-12）
+- 用途：对 PI 浏览器与参考产品（对标浏览器）做能力、速度、轮次对比评测时，**先定义证据从哪来、可信到什么程度，再跑数字**。本文沉淀 2026-12-09/10 全量对比实测（28 用例）中验证过与踩过坑的取证方式。
+- 不适用：不需要跨产品对比的单侧自测（PI 浏览器本身只读原生日志即可）；参考产品不开放本机运行或流量不可见时，相关指标降级为「不可比」。
 
 结论沉淀位置：对比结论与优化项进 ExecPlan / ADR；本文只保留**取证方法与坑**（本文现位于 evaluation/ 评测专区，配套用例与驱动在 evaluation/{cases,harness}/，证据在 evaluation/evidence/），不保存逐次评测数据。
 
 ## 1. 证据分层与对称性原则
 
-| 层 | 内容 | OAB | 参考产品（Tabbit 实测） |
+| 层 | 内容 | PI 浏览器 | 参考产品（Tabbit 实测） |
 |---|---|---|---|
 | L1 wire 级 | 模型请求/响应原文、每轮工具调用、thinking | 原生日志，开箱即得 | 需代理层抓包（见 §3） |
 | L2 运行时快照 | 会话页 DOM、回复文本 | 持久化，可离线复核 | 页面会被回收，跑完即失 |
 | L3 结果级 | 墙钟耗时、页面终态、产物文件 | 双侧天然可得 | 同左 |
 
-**对称性原则**：跨产品对比指标只能取自双方都可复核的层；单侧独有的证据只用于诊断（解释为什么慢/错），不进入对比结论。反例教训：早期「轮次对比」一度用 OAB L1 对 Tabbit L3 得出结论，属于不对称证据，作废重测。
+**对称性原则**：跨产品对比指标只能取自双方都可复核的层；单侧独有的证据只用于诊断（解释为什么慢/错），不进入对比结论。反例教训：早期「轮次对比」一度用 PI 浏览器 L1 对 Tabbit L3 得出结论，属于不对称证据，作废重测。
 
-## 2. OAB 侧：原生日志即证据，无需额外处理
+## 2. PI 浏览器侧：原生日志即证据，无需额外处理
 
 落点（dev 实例的 userData 下，目录名以本机实际为准）：
 
 - `tasks/<任务>/task.jsonl`：事件流。`kind=tool` 记录每次工具调用的名称与入参（含 `query_receipt` 的 `wait_ms`）、`durationMs`、token 用量、结果行。步数/耗时瓶颈分析用它。
 - `agent/sessions/local/*.jsonl`：pi 会话原文。完整消息链，含模型 thinking、每次 toolCall 代码与返回、回执状态。逐轮复盘用它。
-- 判定 OAB 行为时优先读这两处**原回执**，不要依赖 UI 转述（AGENTS.md 既有规则同样适用于评测）。
+- 判定 PI 浏览器行为时优先读这两处**原回执**，不要依赖 UI 转述（AGENTS.md 既有规则同样适用于评测）。
 
 注意：`debug-port` 文件可能滞后于实际端口；dev 重启后用 `lsof -nP -iTCP -sTCP:LISTEN | grep -i electron` 扫描最可靠。壳 UI 是单页面，所有标签页的会话 DOM 都在壳 renderer 页内（`about:blank` 原生页 + 壳绘制），驱动时勿假设每标签一个 target。
 
@@ -49,7 +49,7 @@ open -na "<App>.app" --args --remote-debugging-port=9333 \
 
 ## 4. 指标口径（双侧对齐后才可比）
 
-| 指标 | OAB 取法 | 参考产品取法 |
+| 指标 | PI 浏览器取法 | 参考产品取法 |
 |---|---|---|
 | 模型轮次 | session jsonl 的 assistant 消息数 | `responses` POST 次数 |
 | 每轮工具调用 | toolCall 条目 | SSE `output_item.added(function_call)` |
@@ -57,26 +57,26 @@ open -na "<App>.app" --args --remote-debugging-port=9333 \
 | 上下文完整性 | 消息链原文 | POST body input 数组 |
 | 任务墙钟 | 发送→完成（驱动计时） | 同左（注意其自报「用时」不含排队与轮询延迟，对比以墙钟为准） |
 
-公平性前提：双侧同一模型（实测将 Tabbit 本地任务从默认模型手动切到与 OAB 同代 deepseek flash）、提示词逐字一致、判定不看自述而看 DOM 终态与产物文件。
+公平性前提：双侧同一模型（实测将 Tabbit 本地任务从默认模型手动切到与 PI 浏览器同代 deepseek flash）、提示词逐字一致、判定不看自述而看 DOM 终态与产物文件。
 
 ## 5. 实测坑清单（复用前先读）
 
-1. **file:// 借入被拒**：OAB 本机模式只允许借入 `http(s)` 源页（安全设计）。评测 setup 页必须由本地 http server 提供；server 必须连子目录资产（如 `vendor/`）一起服务，否则组件页（canvas 终端等）静默假死，两侧都会产出「假通过」。
+1. **file:// 借入被拒**：PI 浏览器本机模式只允许借入 `http(s)` 源页（安全设计）。评测 setup 页必须由本地 http server 提供；server 必须连子目录资产（如 `vendor/`）一起服务，否则组件页（canvas 终端等）静默假死，两侧都会产出「假通过」。
 2. **残留标签页污染判定**：按 URL 后缀匹配 setup 页时，先关闭同后缀旧页；「同 URL 排除」条件会漏关同 URL 旧页，导致读到上一次的 DOM 终态。
 3. **上游页面漂移**：公网页面会改版（实测 example.com 的链接文案与 h1 由其 `/s.js` 动态注入，example.org 无 h1）。期望值写死会导致正确回复被判失败；发现双侧一致「失败」时先核对该页面的当前真实 DOM。
 4. **网络瞬断归因**：DNS 污染与 API 瞬断（ENOTFOUND）会造成整批超时，属环境故障非能力差异；重跑恢复后以重跑数据为准，并在报告标注。
-5. **产物路径差异**：OAB 统一落交付根（`~/Downloads/OpenAgentBrowser/`）；参考产品落会话工作目录（可能写进任意 cwd，实测为 `~/Documents/work/data-agent-related/`）。判定前先清理双侧陈旧产物，否则存在性检查会误判；checker 检索路径需同时覆盖参考产品 agent cwd（已修）；同时注意一侧驱动的「预清理」可能误删另一侧产物——证据须在判定时即落日志。
+5. **产物路径差异**：PI 浏览器统一落交付根（`~/Downloads/PI 浏览器/`）；参考产品落会话工作目录（可能写进任意 cwd，实测为 `~/Documents/work/data-agent-related/`）。判定前先清理双侧陈旧产物，否则存在性检查会误判；checker 检索路径需同时覆盖参考产品 agent cwd（已修）；同时注意一侧驱动的「预清理」可能误删另一侧产物——证据须在判定时即落日志。
 6. **敏感信息**：wire 抓包含登录态与 cookie，证据目录只留本地、不入 git、不进提交；报告里营销/遥测域名等无关流量脱敏或略去。
 7. **「能力失败」与「判定口径错配」必须分清**：双侧一致或单侧失败时，先核对产物是否落在 checker 之外的路径、行数口径是否把装饰行计入（实测 c32 表头外多 2 行标题行被判 FAIL，数据行实际全对；c18/c19 文件落在参考产品 agent cwd 被误判）。修复 checker 后须离线复核旧证据并修正报告结论。
-8. **OAB 侧 tools 指标口径**：run-oab 汇总的 tools 数是 UI 转写行数（≈实际调用数的 2 倍，含回执行）；跨侧工具次数对比必须用 pi session jsonl 的 toolCall 数与 wire 的 function_call 数，不要用驱动汇总值。
-9. **评测代理可读仓库与 harness 源码（证据污染）**：OAB 本机模式 bash 有全盘访问，实测 c33 代理用 lsof/ps 找到 fixture server 后 `cd` 进仓库读了 harness、cases.json 与页面源码，可能影响行为可信度。今日缓解：无（产物判定仍以 DOM 终态与文件为准，未因自述变化）；根治方向：评测在隔离的临时 checkout/独立构建上跑（P2，待用户确认）。
-10. **环境残留与超时打断**：旧 mitmdump 可能残留占用 8080（启动前先 lsof 检查）；bash 工具单命令 10 分钟上限会杀全量跑——驱动已逐用例落盘 jsonl，被杀后用 `--only` 补跑剩余用例并合并；OAB 侧首跑被杀后全量重跑，runs 目录会残留孤儿 partial 文件，归档时以完整 20 条为准。
+8. **PI 浏览器侧 tools 指标口径**：驱动汇总的 tools 数是 UI 转写行数（≈实际调用数的 2 倍，含回执行）；跨侧工具次数对比必须用 pi session jsonl 的 toolCall 数与 wire 的 function_call 数，不要用驱动汇总值。
+9. **评测代理可读仓库与 harness 源码（证据污染）**：PI 浏览器本机模式 bash 有全盘访问，实测 c33 代理用 lsof/ps 找到 fixture server 后 `cd` 进仓库读了 harness、cases.json 与页面源码，可能影响行为可信度。今日缓解：无（产物判定仍以 DOM 终态与文件为准，未因自述变化）；根治方向：评测在隔离的临时 checkout/独立构建上跑（P2，待用户确认）。
+10. **环境残留与超时打断**：旧 mitmdump 可能残留占用 8080（启动前先 lsof 检查）；bash 工具单命令 10 分钟上限会杀全量跑——驱动已逐用例落盘 jsonl，被杀后用 `--only` 补跑剩余用例并合并；PI 浏览器侧首跑被杀后全量重跑，runs 目录会残留孤儿 partial 文件，归档时以完整 20 条为准。
 11. **run-tabbit 过滤 skip 用例**：`skip:"tabbit"` 的用例（如 c25）此前未在驱动中过滤，会在 Tabbit 侧误报 FAIL（已修）。
 12. **首跑超时 ≠ 能力失败**：同用例首跑超时、重跑通过属环境抖动（实测 Tabbit c33）。机制：驱动对 timeout 形失败自动重跑一次，重跑结果生效并落 `stability: "rerun-after-timeout"`，报告将此类用例单独标注为稳定性问题，不计入能力差异。
 13. **原生错误弹窗卡死 CDP（2026-12-12）**：主进程未捕获异常弹 `NSAlert runModal` 阻塞主线程，CDP 端口 TCP 可连但永不响应，仅 SIGKILL 可恢复；且 stderr/实例日志常无栈。定位手段：`sample <pid> 3` 看 `runModal` 帧，或 `screencapture -x` 截屏读弹窗全文（含完整 JS 栈）。驱动已加驱动侧死线（withDeadline）+ CDP 健康探测，死线触发且 CDP 死则 abort（exit 2），用 `--resume` 续跑。重启实例前必须 `rm -f <profile>/Singleton*`。
 14. **out/main 构建产物陈旧（2026-12-12）**：手动起的 electron 实例加载 `out/main/index.js`；改了主进程源码后 `electron-vite dev` 的 watcher 未必重建（其 electron 子进程死亡时 watcher 空转）。改完主进程必须 `npx electron-vite build` 并在产物中确认改动确实存在，再重启实例，否则会把「修复无效」误判成「修复错误」。
 15. **主线程单阻塞源：错误弹窗 vs 死锁要分清（2026-12-12）**：同一现象（CDP 无响应 + 主进程存活）有两种根因：未捕获异常弹窗（可截屏看到 TypeError 栈，按栈修码）与纯死锁（弹窗不存在，sample 看 JS 栈）。先截屏再采样，不要直接假设其一。
-16. **DNS 污染侧向性（2026-12-12）**：公网用例（wikipedia 系）在直连下间歇被劫持（解析到 facebook 段 IP），单侧慢 20–40 倍且不稳定；双侧网络路径必须对齐（本日改为 OAB 直连代理、Tabbit 经 mitm→上游代理），基线须在同条件下重跑（L-001 直连 vs L-002 代理不可跨比）。
+16. **DNS 污染侧向性（2026-12-12）**：公网用例（wikipedia 系）在直连下间歇被劫持（解析到 facebook 段 IP），单侧慢 20–40 倍且不稳定；双侧网络路径必须对齐（本日改为 PI 浏览器直连代理、Tabbit 经 mitm→上游代理），基线须在同条件下重跑（L-001 直连 vs L-002 代理不可跨比）。
 17. **UI 措辞漂移打崩判定器（2026-12-12）**：壳文案从「已停止」改为「已暂停生成」后 c25 判定器确定性 FAIL。判定器匹配 UI 文本时用可容忍的正则（多候选词），发现双侧行为正常但单侧判定失败时先 diff 判定器与当前 UI 文本。
 18. **agent 走捷径绕开被测能力（2026-12-12）**：c37 意在测下载通道，agent 用 bash curl 直取内容，回复合规但通道未被测。判定按「拿到内容」通过时，须在报告中注明通道未被强约束；要测通道本身需在用例语义中排除旁路（如禁 bash）。
 
@@ -84,25 +84,25 @@ open -na "<App>.app" --args --remote-debugging-port=9333 \
 
 共享库 `evaluation/harness/lib.mjs`（单测 `lib.test.mjs`），双侧驱动均已接入：
 
-- **口径归一**：每用例记录新增 `toolCalls` 字段（实际调用数）：OAB 取 pi session jsonl 的 toolCall 条目，Tabbit 取 wire（mitm.jsonl）`"type":"function_call"` 计数。报告消费 `toolCalls`；`tools`（UI 转写行数）仅作留存，坑 8 作废。Tabbit 需 mitm 抓包在跑才可得，未抓包时为 null 并提示。
-- **污染检测（隔离的检测半边）**：扫描代理侧证据（OAB session jsonl 的 tool 参数/结果；Tabbit wire req/resp body）命中 `personal/OpenAgentBrowser`、`evaluation/`、`run-oab/run-tabbit`、`mitm-capture` 等标记时，该用例标 `contaminated: true`，汇总行打印 `CONTAMINATED` 并从能力对比剔除。根治（真正隔离）需产品侧会话工作区沙箱或独立用户账号跑评测，待用户决策；在此之前检测是唯一可自动化的一半。
+- **口径归一**：每用例记录新增 `toolCalls` 字段（实际调用数）：PI 浏览器取 pi session jsonl 的 toolCall 条目，Tabbit 取 wire（mitm.jsonl）`"type":"function_call"` 计数。报告消费 `toolCalls`；`tools`（UI 转写行数）仅作留存，坑 8 作废。Tabbit 需 mitm 抓包在跑才可得，未抓包时为 null 并提示。
+- **污染检测（隔离的检测半边）**：扫描代理侧证据（PI 浏览器 session jsonl 的 tool 参数/结果；Tabbit wire req/resp body）命中 `personal/pibrowser`（及其改名前的路径 `personal/OpenAgentBrowser`）、`evaluation/`、`run-pibrowser/run-oab/run-tabbit`、`mitm-capture` 等标记时，该用例标 `contaminated: true`，汇总行打印 `CONTAMINATED` 并从能力对比剔除。根治（真正隔离）需产品侧会话工作区沙箱或独立用户账号跑评测，待用户决策；在此之前检测是唯一可自动化的一半。
 - **失败证据快照**：任一用例 FAIL 时自动落 `evaluation/evidence/runs/<跑次名>/failures/<case>.json`：原始 record、代理侧 trace（session 文件路径、uiTools）、开放页面 URL、交付目录文件清单（Tabbit 侧另有 session 目录清单与 checker 搜索过的候选路径）。目的：把坑 7 的「能力失败 vs 判定口径错配」区分变成离线可判，不必重跑。快照不复制 wire body（坑 6 红线）。
 - **断点续跑**：`--out FILE` 固定跑次文件；被杀后 `--resume FILE` 续跑，已记录用例跳过（截断的末行容忍）；`--force` 全量重跑（历史行仍保留在文件里）。
-- **就绪探针与自动拉起**：`run-oab.mjs --launch`：先按 debug-port 文件与全部 Electron 监听端口探测壳 UI（避免与他人实例冲突、port 文件陈旧时不再盲目 spawn），无健康实例才 `pnpm dev`，含「0 页面闪退重试一次」与就绪超时报错；日志落 `/tmp/oab-dev-eval.log`。
+- **就绪探针与自动拉起**：`run-pibrowser.mjs --launch`：先按 debug-port 文件与全部 Electron 监听端口探测壳 UI（避免与他人实例冲突、port 文件陈旧时不再盲目 spawn），无健康实例才 `pnpm dev`，含「0 页面闪退重试一次」与就绪超时报错；日志落 `/tmp/pibrowser-dev-eval.log`。
 - **mitm 守卫**：`run-tabbit.mjs` 启动时检查 8080（`--mitm-port` 可改）：在听的 mitmdump 直接复用（抓包已开）；陌生进程占用则报错不杀；无抓包时 toolCalls/contaminated 口径缺失并在汇总提示。
 
 用法示例：
 
 ```sh
-node evaluation/harness/run-oab.mjs --launch --out evaluation/evidence/runs/oab-YYYYMMDD.jsonl --timeout 420
+node evaluation/harness/run-pibrowser.mjs --launch --out evaluation/evidence/runs/pibrowser-YYYYMMDD.jsonl --timeout 420
 # 被杀后续跑：
-node evaluation/harness/run-oab.mjs --launch --resume evaluation/evidence/runs/oab-YYYYMMDD.jsonl
+node evaluation/harness/run-pibrowser.mjs --launch --resume evaluation/evidence/runs/pibrowser-YYYYMMDD.jsonl
 node evaluation/harness/run-tabbit.mjs --out evaluation/evidence/runs/tabbit-YYYYMMDD.jsonl
 ```
 
 ## 7. 工件位置与入库边界
 
-- 入库（已过公开边界复查）：本文、共享库与台账脚本 `evaluation/harness/lib.mjs`、`ledger.mjs`、OAB 侧驱动 `run-oab.mjs`、抓包脚本 `mitm-capture.py`，以及单测 `lib.test.mjs`、`ledger.test.mjs`（`pnpm test:evaluation`，不连浏览器、不调模型）。
+- 入库（已过公开边界复查）：本文、共享库与台账脚本 `evaluation/harness/lib.mjs`、`ledger.mjs`、PI 浏览器侧驱动 `run-pibrowser.mjs`、抓包脚本 `mitm-capture.py`，以及单测 `lib.test.mjs`、`ledger.test.mjs`（`pnpm test:evaluation`，不连浏览器、不调模型）。
 - 仅本地（不入库）：用例集 `evaluation/cases/cases.json`、`evaluation/README.md`、参考产品侧驱动 `run-tabbit.mjs` 与探针 `wire-probe.mjs`（两者依赖本地的参考产品实验工具目录）、全部证据 `evaluation/evidence/`。
 - wire 证据流：`evaluation/evidence/wire/`（含完整模型上下文与登录态，永不入库）。
 - 评测报告与汇总数据：`evaluation/evidence/<跑次>/`；实验台账：`evaluation/evidence/ledger.tsv`。
@@ -117,7 +117,7 @@ node evaluation/harness/run-tabbit.mjs --out evaluation/evidence/runs/tabbit-YYY
 
 ```sh
 # 基线：环境就绪后、改动任何代码之前；每例 3 轮
-node evaluation/harness/run-oab.mjs --port <调试端口> --pinned --repeat 3 --out evaluation/evidence/runs/pinned-base-<日期>.jsonl
+node evaluation/harness/run-pibrowser.mjs --port <调试端口> --pinned --repeat 3 --out evaluation/evidence/runs/pinned-base-<日期>.jsonl
 node evaluation/harness/ledger.mjs add evaluation/evidence/runs/pinned-base-<日期>.jsonl --description "基线"
 # 改动后：确认 dev 实例已加载新代码（必要时重启），同一条命令换输出文件名
 node evaluation/harness/ledger.mjs add evaluation/evidence/runs/pinned-after-<日期>.jsonl --against <基线行号> --description "<本次改了什么>"
@@ -162,3 +162,4 @@ node evaluation/harness/ledger.mjs show
 - 2026-12-11 v1.2：坑 8（tools 口径）由驱动归一解决，新增坑 12（首跑超时口径）；新增 §6 机制化工具：lib.mjs 共享库（toolCalls 归一、污染检测、失败快照、续跑、就绪探针、mitm 守卫）+ 单测。后续跑次直接消费 `toolCalls`/`contaminated`/`stability` 字段。
 - 2026-12-11 v1.3：harness（除依赖本地工具的参考产品侧驱动与探针）与本文纳入 git，§7 改为入库边界；新增 §8 固定回归组与实验台账（每例 3 轮、`--pinned`/`--repeat`、按噪声判定四种结论及处置）和 §9 评测器修改的提交规则。
 - 2026-12-12 v1.4：新增坑 13–18（错误弹窗卡死 CDP 与定位手段、out/main 陈旧构建、阻塞源分诊、DNS 污染侧向性与双侧网络对齐、UI 措辞漂移、agent 走捷径绕开被测能力）；驱动新增驱动侧死线 + CDP 健康探测 + ask 超时停止会话。来源：用例集 v2.2 双侧全量 + c29/c33 弹窗卡死 P0 修复全程。
+- 2026-12-12 v1.5：产品标识统一为 `pibrowser`（ADR 0023）：PI 浏览器侧驱动改名为 `run-pibrowser.mjs`，跑次文件与日志用 `pibrowser-` 前缀；污染标记同时覆盖改名前后的仓库路径与驱动名，既有证据文件名不改。

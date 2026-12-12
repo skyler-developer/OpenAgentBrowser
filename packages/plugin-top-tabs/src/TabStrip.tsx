@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { draggedAddress, TAB_DRAG_TYPE, TAB_TEAR_OFF_DISTANCE, type ProductTabs, type ProductUiRegions } from "@oab/plugin-sdk";
+import { draggedAddress, TAB_DRAG_TYPE, TAB_TEAR_OFF_DISTANCE, type ProductTabs, type ProductUiRegions } from "@pibrowser/plugin-sdk";
 
 // The horizontal tab strip (Chrome's default placement, and what Tabbit shows): favicon or
 // loading spinner, title, audio indicator and close button per tab; pinned tabs collapse to
@@ -15,7 +15,7 @@ export function TopTabs({ tabs }: ProductUiRegions["window.topTabs"]) {
   return (
     <header
       className="tabstrip"
-      data-oab-tab-view
+      data-pibrowser-tab-view
       role="tablist"
       aria-label="标签页"
       aria-orientation="horizontal"

@@ -511,7 +511,7 @@ function linkNode(href: string, label: string, key: number, bare = false): React
       onClick={(event) => {
         // Links open in a new tab (not the current page): the panel is a reading surface.
         event.preventDefault();
-        void window.oab.tabs.create(href);
+        void window.piBrowser.tabs.create(href);
       }}
     >
       {label}

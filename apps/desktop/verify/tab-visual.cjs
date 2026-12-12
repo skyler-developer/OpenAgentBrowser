@@ -15,7 +15,7 @@ async function until(label, predicate) {
 }
 
 async function main() {
-  const profile = await mkdtemp(join(tmpdir(), "oab-tab-visual-"));
+  const profile = await mkdtemp(join(tmpdir(), "pibrowser-tab-visual-"));
   app.on("before-quit", (event) => event.preventDefault());
   const originalPopup = Menu.prototype.popup;
   let popup;
@@ -63,17 +63,17 @@ async function main() {
       await js(() => document.querySelector('.grouped-edit button[aria-label="完成分组编辑"]').click());
     };
     await until("tab strip ready", () => js(() => Boolean(document.querySelector(".strip-tab.active"))));
-    const titles = ["Gmail", "OpenAgentBrowser", "Design review", "Project roadmap with a long title", "Research notes", "New Tab"];
+    const titles = ["Gmail", "PI 浏览器", "Design review", "Project roadmap with a long title", "Research notes", "New Tab"];
     for (const title of titles) {
       const url = `data:text/html,${encodeURIComponent(`<!doctype html><title>${title}</title><body style="font:16px system-ui;padding:32px">${title}</body>`)}`;
-      await js((url) => window.oab.tabs.create(url), url);
+      await js((url) => window.piBrowser.tabs.create(url), url);
     }
     await until("multiple real tabs", () => js((count) => document.querySelectorAll(".strip-tab").length === count, titles.length + 1));
     await until("tab titles and loading indicators settle", () => js(() => !document.querySelector(".strip-tab .spinner")));
     const capture = async (name) => {
       await new Promise((resolve) => setTimeout(resolve, 150));
       const image = await window.capturePage();
-      const path = `/tmp/oab-${name}.png`;
+      const path = `/tmp/pibrowser-${name}.png`;
       await writeFile(path, image.toPNG());
       return path;
     };
@@ -87,16 +87,16 @@ async function main() {
     }));
     await js(() => document.querySelector('.settings-body input[type="checkbox"]').click());
     await js(async () => {
-      const active = (await window.oab.tabs.list()).find((tab) => tab.active);
-      if (active?.url === "oab://settings") await window.oab.tabs.close(active.id);
+      const active = (await window.piBrowser.tabs.list()).find((tab) => tab.active);
+      if (active?.url === "pibrowser://settings") await window.piBrowser.tabs.close(active.id);
     });
     await until("settings tab closes", () => js(() => !document.querySelector(".settings")));
-    await until("grouped horizontal tabs", () => js(() => Boolean(document.querySelector('[data-product-plugin="oab.tab-groups"] .grouped-tabs'))).catch(() => false));
+    await until("grouped horizontal tabs", () => js(() => Boolean(document.querySelector('[data-product-plugin="pibrowser.tab-groups"] .grouped-tabs'))).catch(() => false));
     await createGroupForActiveTab("工作", true);
     await until("first inline group", () => js(() => Boolean(document.querySelector(".grouped-heading"))));
     await js(async () => {
-      const tabs = await window.oab.tabs.list();
-      await window.oab.tabs.activate(tabs[tabs.length - 2].id);
+      const tabs = await window.piBrowser.tabs.list();
+      await window.piBrowser.tabs.activate(tabs[tabs.length - 2].id);
     });
     await createGroupForActiveTab("研究", false);
     await until("two inline groups", () => js(() => document.querySelectorAll(".grouped-heading").length === 2));

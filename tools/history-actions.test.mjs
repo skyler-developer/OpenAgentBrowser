@@ -30,7 +30,7 @@ async function seedConversation(store, { turns, sessionFile, running = false }) 
 }
 
 test("setStarred flags every turn of one conversation and listConversations surfaces it", async () => {
-  const userData = mkdtempSync(join(tmpdir(), "oab-tasks-"));
+  const userData = mkdtempSync(join(tmpdir(), "pibrowser-tasks-"));
   try {
     const store = new TaskStore(userData);
     const sessionFile = join(userData, "sessions", "chat", "a.jsonl");
@@ -50,7 +50,7 @@ test("setStarred flags every turn of one conversation and listConversations surf
 });
 
 test("deleteConversation refuses a running conversation and reports the session file", async () => {
-  const userData = mkdtempSync(join(tmpdir(), "oab-tasks-"));
+  const userData = mkdtempSync(join(tmpdir(), "pibrowser-tasks-"));
   try {
     const store = new TaskStore(userData);
     const sessionFile = join(userData, "sessions", "chat", "a.jsonl");
@@ -69,7 +69,7 @@ test("deleteConversation refuses a running conversation and reports the session 
 });
 
 test("forkCopy replays the prefix turns onto the forked session file", async () => {
-  const userData = mkdtempSync(join(tmpdir(), "oab-tasks-"));
+  const userData = mkdtempSync(join(tmpdir(), "pibrowser-tasks-"));
   try {
     const store = new TaskStore(userData);
     const sessionFile = join(userData, "sessions", "chat", "a.jsonl");
@@ -98,7 +98,7 @@ test("forkCopy replays the prefix turns onto the forked session file", async () 
 });
 
 test("conversationSessionFile finds the session of any retained turn", async () => {
-  const userData = mkdtempSync(join(tmpdir(), "oab-tasks-"));
+  const userData = mkdtempSync(join(tmpdir(), "pibrowser-tasks-"));
   try {
     const store = new TaskStore(userData);
     const sessionFile = join(userData, "sessions", "chat", "a.jsonl");

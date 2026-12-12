@@ -1,7 +1,7 @@
 // End-to-end Chrome extension verification. Node orchestrates three real Electron launches so
 // disabled/enabled restoration is tested across process boundaries with one disposable profile.
-// OAB_VERIFY_EXTENSION_DIR opts into a smoke test for a trusted, unpacked third-party MV3 bundle.
-// OAB_VERIFY_EXTENSION_DNR=1 additionally verifies modifyHeaders on the local HTTP server.
+// PI_BROWSER_VERIFY_EXTENSION_DIR opts into a smoke test for a trusted, unpacked third-party MV3 bundle.
+// PI_BROWSER_VERIFY_EXTENSION_DNR=1 additionally verifies modifyHeaders on the local HTTP server.
 const assert = require("node:assert/strict");
 const { execFile } = require("node:child_process");
 const { mkdir, mkdtemp, readFile, rename, rmdir, rm, stat, writeFile } = require("node:fs/promises");
@@ -10,8 +10,8 @@ const { tmpdir } = require("node:os");
 const { join, resolve } = require("node:path");
 const { promisify } = require("node:util");
 
-const externalBundle = process.env.OAB_VERIFY_EXTENSION_DIR ? resolve(process.env.OAB_VERIFY_EXTENSION_DIR) : undefined;
-const verifyExternalDnr = process.env.OAB_VERIFY_EXTENSION_DNR === "1";
+const externalBundle = process.env.PI_BROWSER_VERIFY_EXTENSION_DIR ? resolve(process.env.PI_BROWSER_VERIFY_EXTENSION_DIR) : undefined;
+const verifyExternalDnr = process.env.PI_BROWSER_VERIFY_EXTENSION_DNR === "1";
 const fixture = externalBundle || join(__dirname, "extension-fixture");
 const execFileAsync = promisify(execFile);
 
@@ -28,12 +28,12 @@ async function until(label, predicate, timeout = 12_000) {
 
 async function orchestrate() {
   const electron = require("electron");
-  const profile = await mkdtemp(join(tmpdir(), "oab-chrome-extensions-"));
+  const profile = await mkdtemp(join(tmpdir(), "pibrowser-chrome-extensions-"));
   const ruleHeaders = [];
   const server = http.createServer((request, response) => {
     response.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
     if (request.url === "/rule-probe") {
-      ruleHeaders.push(request.headers["x-oab-extension-probe"]);
+      ruleHeaders.push(request.headers["x-pibrowser-extension-probe"]);
       response.end("<!doctype html><title>Local request probe</title>");
       return;
     }
@@ -109,7 +109,7 @@ async function runStage(stage, profile, baseUrl, knownId) {
     const workerErrors = [];
     if (externalBundle) {
       await app.whenReady();
-      const target = session.fromPartition("persist:oab-main");
+      const target = session.fromPartition("persist:pibrowser-main");
       target.serviceWorkers.on("console-message", (_event, details) => {
         if (details.sourceUrl?.startsWith("chrome-extension:") && /Uncaught/.test(details.message)) workerErrors.push(details.message);
       });
@@ -118,10 +118,10 @@ async function runStage(stage, profile, baseUrl, knownId) {
     await until("browser shell", () => BrowserWindow.getAllWindows().some((win) => win.webContents.getURL().includes("/renderer/")));
     shellWindow = BrowserWindow.getAllWindows().find((win) => win.webContents.getURL().includes("/renderer/"));
     const js = (fn, ...args) => shellWindow.webContents.executeJavaScript(`(${fn})(...${JSON.stringify(args)})`);
-    const view = () => js(() => window.oab.chromeExtensions.view());
-    const mainSession = session.fromPartition("persist:oab-main");
+    const view = () => js(() => window.piBrowser.chromeExtensions.view());
+    const mainSession = session.fromPartition("persist:pibrowser-main");
     const createPage = async (path, expectScript) => {
-      const summary = await js((url) => window.oab.tabs.create(url), `${baseUrl}${path}`);
+      const summary = await js((url) => window.piBrowser.tabs.create(url), `${baseUrl}${path}`);
       const contents = webContents.fromId(summary.webContentsId);
       await until(`page loaded ${path}`, () => !contents.isDestroyed() && !contents.isLoading());
       if (expectScript) {
@@ -139,8 +139,8 @@ async function runStage(stage, profile, baseUrl, knownId) {
     };
     const closeSettings = async () => {
       await js(async () => {
-        const active = (await window.oab.tabs.list()).find((tab) => tab.active);
-        if (active?.url === "oab://settings") await window.oab.tabs.close(active.id);
+        const active = (await window.piBrowser.tabs.list()).find((tab) => tab.active);
+        if (active?.url === "pibrowser://settings") await window.piBrowser.tabs.close(active.id);
       });
       await until("settings closed", () => js(() => !document.querySelector(".settings")));
     };
@@ -151,7 +151,7 @@ async function runStage(stage, profile, baseUrl, knownId) {
       assert(manifest.action?.default_popup && manifest.background?.service_worker, "external smoke test requires an action popup and worker");
       if (stage === "external-install") {
         accept = true;
-        assert((await js(() => window.oab.chromeExtensions.installUnpacked())).entries.some((entry) => entry.enabled));
+        assert((await js(() => window.piBrowser.chromeExtensions.installUnpacked())).entries.some((entry) => entry.enabled));
         assert.equal(prompts[0].defaultId, 0);
         assert.equal(prompts[0].cancelId, 0);
       }
@@ -177,7 +177,7 @@ async function runStage(stage, profile, baseUrl, knownId) {
             id: 2_000_000_000,
             priority: 1,
             condition: { urlFilter: `|${baseUrl}/rule-probe|`, resourceTypes: ["main_frame"] },
-            action: { type: "modifyHeaders", requestHeaders: [{ header: "x-oab-extension-probe", operation: "set", value: "verified" }] },
+            action: { type: "modifyHeaders", requestHeaders: [{ header: "x-pibrowser-extension-probe", operation: "set", value: "verified" }] },
           }] : [],
         })})`);
         // Open the probe in a hidden window with the same session; opening a shell tab can blur
@@ -200,7 +200,7 @@ async function runStage(stage, profile, baseUrl, knownId) {
       console.log(`PASS: ${manifest.name} ${entry.version} (${stage})`);
       popup.close();
     } else if (stage === "install") {
-      assert.equal(await js(() => window.oab.chromeExtensions.installUnpacked()), null);
+      assert.equal(await js(() => window.piBrowser.chromeExtensions.installUnpacked()), null);
       assert.equal((await view()).entries.length, 0);
       assert.equal(prompts[0].defaultId, 0);
       assert.equal(prompts[0].cancelId, 0);
@@ -216,7 +216,7 @@ async function runStage(stage, profile, baseUrl, knownId) {
       });
       const entry = (await view()).entries[0];
       const id = entry.id;
-      assert.equal(entry.name, "OAB MV3 Verification");
+      assert.equal(entry.name, "PI 浏览器 MV3 Verification");
       assert.equal(entry.manifestVersion, 3);
       assert.equal(entry.source, "unpacked");
       assert.equal(entry.enabled, true);
@@ -245,21 +245,21 @@ async function runStage(stage, profile, baseUrl, knownId) {
         const article = document.querySelector(`[data-extension-id="${id}"]`);
         [...article.querySelectorAll("button")].find((button) => button.textContent === "选项").click();
       }, id);
-      await until("extension options tab", () => js(() => window.oab.tabs.list().then((tabs) =>
+      await until("extension options tab", () => js(() => window.piBrowser.tabs.list().then((tabs) =>
         tabs.find((tab) => tab.active)?.url.includes("/options.html"))));
-      let tabs = await js(() => window.oab.tabs.list());
+      let tabs = await js(() => window.piBrowser.tabs.list());
       const optionsTab = tabs.find((tab) => tab.active);
-      assert(tabs.some((tab) => tab.url === "oab://settings" && !tab.active), "opening extension options keeps the settings tab");
+      assert(tabs.some((tab) => tab.url === "pibrowser://settings" && !tab.active), "opening extension options keeps the settings tab");
       const options = webContents.fromId(optionsTab.webContentsId);
       await until("service worker, storage and tabs.query", () => options.executeJavaScript(`window.runProbe().then((result) =>
         result.ok && result.stored.optionsProbe && result.stored.workerStarted && result.hasHttpTab && result.tabCount >= 2)`).catch(() => false));
       const created = await options.executeJavaScript(`window.runProbe(${JSON.stringify(`${baseUrl}/created-by-extension`)})`);
       assert.equal(created.ok, true);
       assert.equal(typeof created.created.id, "number");
-      await until("chrome.tabs.create uses a real OAB tab", () => js((expected) => window.oab.tabs.list().then((tabs) =>
+      await until("chrome.tabs.create uses a real PI 浏览器 tab", () => js((expected) => window.piBrowser.tabs.list().then((tabs) =>
         tabs.some((tab) => tab.url === expected)), `${baseUrl}/created-by-extension`));
 
-      await js((id) => window.oab.tabs.activate(id), normal.id);
+      await js((id) => window.piBrowser.tabs.activate(id), normal.id);
       shellWindow.focus();
       await until("browser action button", () => js((id) => {
         const list = document.querySelector("browser-action-list");
@@ -271,28 +271,28 @@ async function runStage(stage, profile, baseUrl, knownId) {
       await until("popup storage and runtime messaging", () => popup.webContents.executeJavaScript(`document.body.dataset.ready === "true" &&
         JSON.parse(document.querySelector("#result").textContent).probe.ok`).catch(() => false));
       assert(popup.getBounds().width > 0 && popup.getBounds().height > 0);
-      await writeFile("/tmp/oab-chrome-extension-popup.png", (await popup.webContents.capturePage()).toPNG());
+      await writeFile("/tmp/pibrowser-chrome-extension-popup.png", (await popup.webContents.capturePage()).toPNG());
       popup.close();
 
-      await js(() => window.oab.shell.newTemporaryWindow());
+      await js(() => window.piBrowser.shell.newTemporaryWindow());
       await until("temporary shell", () => BrowserWindow.getAllWindows().some((win) =>
         win !== shellWindow && win.webContents.getURL().includes("/renderer/")));
       const temporary = BrowserWindow.getAllWindows().find((win) =>
         win !== shellWindow && win.webContents.getURL().includes("/renderer/"));
-      await until("temporary extension isolation", () => temporary.webContents.executeJavaScript(`window.oab.chromeExtensions.view().then((view) =>
+      await until("temporary extension isolation", () => temporary.webContents.executeJavaScript(`window.piBrowser.chromeExtensions.view().then((view) =>
         !view.managementAvailable && view.entries.length === 0 && !customElements.get("browser-action-list") && !document.querySelector("browser-action-list") &&
-        window.oab.shell.layout().then((layout) => !layout.chromeExtensionsAvailable))`).catch(() => false));
-      const temporaryError = await temporary.webContents.executeJavaScript(`window.oab.chromeExtensions.setEnabled(${JSON.stringify(id)}, true).then(() => "", (error) => error.message)`);
+        window.piBrowser.shell.layout().then((layout) => !layout.chromeExtensionsAvailable))`).catch(() => false));
+      const temporaryError = await temporary.webContents.executeJavaScript(`window.piBrowser.chromeExtensions.setEnabled(${JSON.stringify(id)}, true).then(() => "", (error) => error.message)`);
       assert.match(temporaryError, /临时窗口/);
       temporary.close();
       shellWindow.focus();
 
-      const invalidBoolean = await js((id) => window.oab.chromeExtensions.setEnabled(id, "false").then(() => "", (error) => error.message), id);
+      const invalidBoolean = await js((id) => window.piBrowser.chromeExtensions.setEnabled(id, "false").then(() => "", (error) => error.message), id);
       assert.match(invalidBoolean, /布尔值/);
-      const invalidId = await js((id) => window.oab.chromeExtensions.setEnabled([id], false).then(() => "", (error) => error.message), id);
+      const invalidId = await js((id) => window.piBrowser.chromeExtensions.setEnabled([id], false).then(() => "", (error) => error.message), id);
       assert.match(invalidId, /扩展 ID/);
       const promptCount = prompts.length;
-      const duplicateError = await js(() => window.oab.chromeExtensions.installUnpacked().then(() => "", (error) => error.message));
+      const duplicateError = await js(() => window.piBrowser.chromeExtensions.installUnpacked().then(() => "", (error) => error.message));
       assert.match(duplicateError, /已安装/);
       assert.equal(prompts.length, promptCount, "duplicate install is rejected before another permission prompt");
       assert.equal(mainSession.extensions.getExtension(id).id, id);
@@ -302,14 +302,14 @@ async function runStage(stage, profile, baseUrl, knownId) {
       await rename(recordsPath, backup);
       try {
         await mkdir(recordsPath);
-        await assert.rejects(js((id) => window.oab.chromeExtensions.setEnabled(id, false), id));
+        await assert.rejects(js((id) => window.piBrowser.chromeExtensions.setEnabled(id, false), id));
         assert.equal(mainSession.extensions.getExtension(id).id, id, "failed registry write leaves the loaded extension alone");
         assert.equal((await view()).entries[0].enabled, true);
       } finally {
         await rmdir(recordsPath);
         await rename(backup, recordsPath);
       }
-      await js((id) => window.oab.chromeExtensions.setEnabled(id, false), id);
+      await js((id) => window.piBrowser.chromeExtensions.setEnabled(id, false), id);
       assert.equal(Boolean(mainSession.extensions.getExtension(id)), false);
       await createPage("/disabled", false);
       const disabledRegistry = JSON.parse(await readFile(join(profile, "chrome-extensions.json"), "utf8"));
@@ -319,7 +319,7 @@ async function runStage(stage, profile, baseUrl, knownId) {
       const id = knownId;
       assert.equal(Boolean(mainSession.extensions.getExtension(id)), false, "disabled extension must not load during startup");
       await createPage("/disabled-restart", false);
-      await js((id) => window.oab.chromeExtensions.setEnabled(id, true), id);
+      await js((id) => window.piBrowser.chromeExtensions.setEnabled(id, true), id);
       await until("extension enabled after restart", () => Boolean(mainSession.extensions.getExtension(id)));
       await createPage("/enabled-again", true);
       const registry = JSON.parse(await readFile(join(profile, "chrome-extensions.json"), "utf8"));
@@ -329,7 +329,7 @@ async function runStage(stage, profile, baseUrl, knownId) {
       const id = knownId;
       assert.equal(mainSession.extensions.getExtension(id).id, id, "enabled extension restored during startup");
       await createPage("/enabled-restart", true);
-      const optionsTab = await js((url) => window.oab.tabs.create(url), `chrome-extension://${id}/options.html`);
+      const optionsTab = await js((url) => window.piBrowser.tabs.create(url), `chrome-extension://${id}/options.html`);
       const options = webContents.fromId(optionsTab.webContentsId);
       await until("storage persists across restarts", () => options.executeJavaScript(`window.runProbe().then((result) =>
         result.ok && result.stored.optionsProbe && result.stored.workerStarted && result.stored.workerStarts >= 1)`).catch(() => false));
@@ -343,7 +343,7 @@ async function runStage(stage, profile, baseUrl, knownId) {
           const entry = document.querySelector(".chrome-extension-entry");
           return body.scrollWidth <= body.clientWidth && entry.getBoundingClientRect().right <= body.getBoundingClientRect().right;
         }), `${theme} extension settings has no horizontal overflow`);
-        await writeFile(`/tmp/oab-chrome-extensions-settings-${theme}.png`, (await shellWindow.webContents.capturePage()).toPNG());
+        await writeFile(`/tmp/pibrowser-chrome-extensions-settings-${theme}.png`, (await shellWindow.webContents.capturePage()).toPNG());
       }
       shellWindow.setContentSize(760, 700);
       await until("narrow extension settings", () => js(() => {
@@ -351,7 +351,7 @@ async function runStage(stage, profile, baseUrl, knownId) {
         const entry = document.querySelector(".chrome-extension-entry");
         return body.scrollWidth <= body.clientWidth && entry.getBoundingClientRect().right <= body.getBoundingClientRect().right;
       }));
-      await writeFile("/tmp/oab-chrome-extensions-settings-narrow-dark.png", (await shellWindow.webContents.capturePage()).toPNG());
+      await writeFile("/tmp/pibrowser-chrome-extensions-settings-narrow-dark.png", (await shellWindow.webContents.capturePage()).toPNG());
 
       const remove = () => js((id) => {
         const article = document.querySelector(`[data-extension-id="${id}"]`);
@@ -370,13 +370,13 @@ async function runStage(stage, profile, baseUrl, knownId) {
       await assert.rejects(stat(managedPath), /ENOENT/);
 
       const concurrent = await js(() => Promise.allSettled([
-        window.oab.chromeExtensions.installUnpacked(),
-        window.oab.chromeExtensions.installUnpacked(),
+        window.piBrowser.chromeExtensions.installUnpacked(),
+        window.piBrowser.chromeExtensions.installUnpacked(),
       ]).then((results) => results.map((result) => result.status)));
       assert.deepEqual(concurrent.sort(), ["fulfilled", "rejected"], "concurrent duplicate installs are serialized");
       await until("one extension survives concurrent installation", async () => (await view()).entries.length === 1);
       const reinstalled = (await view()).entries[0];
-      await js((id) => window.oab.chromeExtensions.uninstall(id), reinstalled.id);
+      await js((id) => window.piBrowser.chromeExtensions.uninstall(id), reinstalled.id);
       await until("concurrent verification cleanup", async () => (await view()).entries.length === 0);
       await closeSettings();
       console.log("PASS: enabled restart restored storage and scripts; responsive settings, confirmed uninstall and concurrent install serialization passed");

@@ -182,7 +182,7 @@ export function ModelSettings({ view, draft, updateDraft, onViewPatch }: {
     setKeyNotice(null);
     let stored = false;
     try {
-      ({ stored } = await window.oab.settings.setApiKey(id, value));
+      ({ stored } = await window.piBrowser.settings.setApiKey(id, value));
     } catch {
       setKeyNotice({ tone: "error", text: "保存 Key 失败，请重试。输入已保留。" });
       setKeyBusy(false);
@@ -204,7 +204,7 @@ export function ModelSettings({ view, draft, updateDraft, onViewPatch }: {
     setKeyBusy(true);
     setKeyNotice(null);
     try {
-      await window.oab.settings.clearApiKey(id);
+      await window.piBrowser.settings.clearApiKey(id);
       setKeyDrafts((current) => { const next = { ...current }; delete next[id]; return next; });
       setKeyNotice({ tone: "success", text: "Key 已清除。使用该供应商前需要重新填写。" });
       applyKeyState(id, false);
@@ -275,7 +275,7 @@ export function ModelSettings({ view, draft, updateDraft, onViewPatch }: {
     setConfirmDelete(null);
     // The provider's key slot goes away with it; keeping a stale secret would be misleading.
     try {
-      await window.oab.settings.clearApiKey(id);
+      await window.piBrowser.settings.clearApiKey(id);
       const hasApiKeys = { ...view.hasApiKeys };
       delete hasApiKeys[id];
       onViewPatch({ hasApiKeys });
@@ -423,7 +423,7 @@ export function ModelSettings({ view, draft, updateDraft, onViewPatch }: {
           hasKey={dialog.mode === "edit" ? view.hasApiKeys[dialog.providerId] === true : false}
           openerLabel={dialog.mode === "edit" ? "编辑自定义供应商" : "添加自定义供应商"}
           returnFocusRef={dialogRefReturn}
-          onDiscover={(request: DiscoverModelsRequest) => window.oab.settings.discoverModels(request)}
+          onDiscover={(request: DiscoverModelsRequest) => window.piBrowser.settings.discoverModels(request)}
           onCancel={closeDialog}
           onSave={saveDialog}
         />

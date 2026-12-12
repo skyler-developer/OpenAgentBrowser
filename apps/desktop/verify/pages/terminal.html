@@ -69,7 +69,7 @@
         }
       });
       // Test hook for the verification harness only.
-      window.__oabTerminal = { buffer: () => term.buffer.active.getLine(term.buffer.active.length - 1)?.translateToString(true) ?? "" };
+      window.__piBrowserTerminal = { buffer: () => term.buffer.active.getLine(term.buffer.active.length - 1)?.translateToString(true) ?? "" };
     </script>
   </body>
 </html>

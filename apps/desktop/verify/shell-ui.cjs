@@ -78,7 +78,7 @@ async function launchShell(profile) {
 }
 
 async function main() {
-  const profile = await mkdtemp(join(tmpdir(), "oab-shell-ui-"));
+  const profile = await mkdtemp(join(tmpdir(), "pibrowser-shell-ui-"));
   const sourceTheme = nativeTheme.themeSource;
   try {
     const workspaceDir = join(profile, "workspace");
@@ -86,8 +86,8 @@ async function main() {
     const settingsFile = join(profile, "settings.json");
     await writeFile(settingsFile, JSON.stringify({ workspaceDir }));
     const { window, js } = await launchShell(profile);
-    const only = process.env.OAB_VERIFY_ONLY;
-    if (only && only !== "model" && only !== "downloads" && only !== "shell" && only !== "newtab") throw new Error(`Unknown OAB_VERIFY_ONLY: ${only}`);
+    const only = process.env.PI_BROWSER_VERIFY_ONLY;
+    if (only && only !== "model" && only !== "downloads" && only !== "shell" && only !== "newtab") throw new Error(`Unknown PI_BROWSER_VERIFY_ONLY: ${only}`);
     if (only === "model") await verifyModelSwitcher(window, js, settingsFile);
     else if (only === "downloads") await verifyDownloadsTab(window, js, profile);
     else if (only === "newtab") await verifyNewTabWindow(window, js);
@@ -125,7 +125,7 @@ function closeSettingsTab(js) {
 }
 
 async function verifyDownloadsTab(window, js, profile) {
-  const tabs = () => js(() => window.oab.tabs.list());
+  const tabs = () => js(() => window.piBrowser.tabs.list());
   const visible = () => js(() => Boolean(document.querySelector('.downloads-page:not([hidden])')));
   const menuItem = (menu, label) => Menu.getApplicationMenu().items.find((item) => item.label === menu).submenu.items.find((item) => item.label === label);
   const search = '.downloads-search input';
@@ -136,7 +136,7 @@ async function verifyDownloadsTab(window, js, profile) {
   }, search, value);
   await until('shell startup has selected its first tab', async () => (await tabs()).some((tab) => tab.active && !tab.loading));
   const original = (await tabs()).find((tab) => tab.active);
-  const page = await js(() => window.oab.tabs.create('data:text/html,<title>Download tab source</title><input id="source">'));
+  const page = await js(() => window.piBrowser.tabs.create('data:text/html,<title>Download tab source</title><input id="source">'));
   const native = window.contentView.children.find((view) => view.webContents?.id === page.webContentsId);
   await until('downloads source is visible', () => native.getVisible() && !native.webContents.isLoading());
   await native.webContents.executeJavaScript('document.querySelector("#source").value = "retained"');
@@ -145,7 +145,7 @@ async function verifyDownloadsTab(window, js, profile) {
   const fixtureDir = join(profile, 'downloads');
   await mkdir(fixtureDir);
   app.setPath('downloads', fixtureDir);
-  const oldTheme = (await js(() => window.oab.settings.get())).theme;
+  const oldTheme = (await js(() => window.piBrowser.settings.get())).theme;
   const oldSize = window.getContentSize();
   const oldClipboard = await clipboard.readText();
   const requested = [];
@@ -163,7 +163,7 @@ async function verifyDownloadsTab(window, js, profile) {
     const origin = `http://127.0.0.1:${server.address().port}`;
     for (const name of ['one', 'two', 'three']) native.webContents.downloadURL(`${origin}/${name}`);
     native.webContents.downloadURL(`${origin}/pending`);
-    const records = () => js(() => window.oab.downloads.list());
+    const records = () => js(() => window.piBrowser.downloads.list());
     const priorDiagnostics = diagState;
     diagState = async () => `${await priorDiagnostics()} requests=${JSON.stringify(requested)} downloads=${JSON.stringify(await records())}`;
     try {
@@ -181,14 +181,14 @@ async function verifyDownloadsTab(window, js, profile) {
     await until('download tab takes focus and hides the native page', async () => !native.getVisible() && await visible() &&
       await js((selector) => document.activeElement?.matches(selector), search));
     const download = (await tabs()).find((tab) => tab.active);
-    assert.equal(download.url, 'oab://downloads');
+    assert.equal(download.url, 'pibrowser://downloads');
     assert.equal(download.title, '下载记录');
     assert.equal((await tabs()).length, priorCount + 1, 'rapid opens reuse a single downloads tab');
     const placeholder = window.contentView.children.find((view) => view.webContents?.id === download.webContentsId);
     assert.equal(placeholder.getVisible(), false);
-    assert.equal(await placeholder.webContents.executeJavaScript('typeof window.oab'), 'undefined');
+    assert.equal(await placeholder.webContents.executeJavaScript('typeof window.piBrowser'), 'undefined');
     assert(await js((id) => document.querySelector(`[role="tab"][data-tab-id="${id}"]`)?.getAttribute('aria-selected') === 'true' &&
-      document.querySelector('.omnibox input').value === 'oab://downloads' && document.querySelector('#agent-sidebar').hidden &&
+      document.querySelector('.omnibox input').value === 'pibrowser://downloads' && document.querySelector('#agent-sidebar').hidden &&
       document.querySelector('.downloads-page').getBoundingClientRect().right === innerWidth && !document.querySelector('.page-overlay'), download.id));
     await until('rows are grouped by local date', () => js(() => document.querySelector('.downloads-group h2')?.textContent === '今天' &&
       document.querySelectorAll('.downloads-row').length === 4));
@@ -197,7 +197,7 @@ async function verifyDownloadsTab(window, js, profile) {
     await setSearch('REPORT-ONE');
     await until('download search matches filenames case-insensitively', () => js(() => document.querySelectorAll('.downloads-row').length === 1 &&
       document.querySelector('.downloads-filename')?.textContent === 'report-one.txt'));
-    await js((id) => window.oab.tabs.activate(id), page.id);
+    await js((id) => window.piBrowser.tabs.activate(id), page.id);
     await until('switching to the source restores the native page', () => native.getVisible());
     assert.equal(await native.webContents.executeJavaScript('document.querySelector("#source").value'), 'retained');
     menuItem('History', 'Downloads').click();
@@ -213,9 +213,9 @@ async function verifyDownloadsTab(window, js, profile) {
     await setSearch('');
     await until('remaining items reappear', () => js(() => document.querySelectorAll('.downloads-row').length === 3));
     for (const theme of ['light', 'dark']) {
-      await js((theme) => window.oab.settings.setTheme(theme), theme);
+      await js((theme) => window.piBrowser.settings.setTheme(theme), theme);
       await until(`downloads adopt ${theme} theme`, () => js((theme) => matchMedia(`(prefers-color-scheme: ${theme})`).matches, theme));
-      await writeWindowCapture(join(tmpdir(), `oab-downloads-${theme}.png`), window);
+      await writeWindowCapture(join(tmpdir(), `pibrowser-downloads-${theme}.png`), window);
     }
     menuItem('View', 'Show Vertical Tabs').click();
     window.setContentSize(730, 650);
@@ -225,7 +225,7 @@ async function verifyDownloadsTab(window, js, profile) {
       const list = document.querySelector('.downloads-scroll');
       return rail && surface.left === rail.getBoundingClientRect().right && surface.right === innerWidth && list.scrollWidth === list.clientWidth;
     }));
-    await writeWindowCapture(join(tmpdir(), 'oab-downloads-narrow-dark.png'), window);
+    await writeWindowCapture(join(tmpdir(), 'pibrowser-downloads-narrow-dark.png'), window);
     menuItem('View', 'Show Vertical Tabs').click();
     await js(() => document.querySelector('.downloads-clear').click());
     await until('clear all skips downloads still in progress', async () => {
@@ -239,33 +239,33 @@ async function verifyDownloadsTab(window, js, profile) {
     await until('empty download history is shown', () => js(() => document.querySelector('.downloads-empty')?.textContent.includes('暂无下载记录')));
     menuItem('File', 'Close Tab').click();
     await until('closing the tab returns to the source', async () => (await tabs()).length === priorCount && native.getVisible());
-    await js(() => window.oab.tabs.navigate('chrome://downloads/'));
-    await until('Chrome address alias opens the internal page in place', async () => await visible() && (await tabs()).find((tab) => tab.active)?.url === 'oab://downloads');
-    await js(() => window.oab.tabs.back());
+    await js(() => window.piBrowser.tabs.navigate('chrome://downloads/'));
+    await until('Chrome address alias opens the internal page in place', async () => await visible() && (await tabs()).find((tab) => tab.active)?.url === 'pibrowser://downloads');
+    await js(() => window.piBrowser.tabs.back());
     await until('Back from typed downloads returns to its native page', async () => !(await visible()) && native.getVisible());
-    await js(() => window.oab.tabs.forward());
+    await js(() => window.piBrowser.tabs.forward());
     await until('Forward restores the internal page', async () => await visible() && !native.getVisible());
     console.log('PASS: downloads tab opens from toolbar, menu and address; reuses tabs, restores native page, groups and filters downloads, copies and removes records without deleting files, and fits both tab layouts');
   } finally {
     if (await js(() => Boolean(document.querySelector('.rail-slot-fixed')))) menuItem('View', 'Show Vertical Tabs').click();
     window.setContentSize(...oldSize);
-    await js((theme) => window.oab.settings.setTheme(theme), oldTheme);
+    await js((theme) => window.piBrowser.settings.setTheme(theme), oldTheme);
     await clipboard.writeText(oldClipboard);
     app.setPath('downloads', downloadsDir);
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
     const current = await tabs();
-    for (const row of current) if (row.id === page.id || row.internalPage === 'downloads') await js((id) => window.oab.tabs.close(id), row.id);
-    await js((id) => window.oab.tabs.activate(id), original.id);
+    for (const row of current) if (row.id === page.id || row.internalPage === 'downloads') await js((id) => window.piBrowser.tabs.close(id), row.id);
+    await js((id) => window.piBrowser.tabs.activate(id), original.id);
     await until('downloads test restores the original tab', async () => (await tabs()).find((tab) => tab.active)?.id === original.id && !(await visible()));
   }
 }
 
 async function verifySettingsTab(window, js) {
-  const tabs = () => js(() => window.oab.tabs.list());
+  const tabs = () => js(() => window.piBrowser.tabs.list());
   const settingsVisible = () => js(() => Boolean(document.querySelector('.settings:not([hidden])')));
   const original = (await tabs()).find((tab) => tab.active);
-  const page = await js(() => window.oab.tabs.create("data:text/html,<title>Settings tab test</title><input id=retained>"));
+  const page = await js(() => window.piBrowser.tabs.create("data:text/html,<title>Settings tab test</title><input id=retained>"));
   const nativePage = window.contentView.children.find((view) => view.webContents?.id === page.webContentsId);
   await until("web tab is visible", () => nativePage.getVisible() && !nativePage.webContents.isLoading());
   await nativePage.webContents.executeJavaScript("document.querySelector('#retained').value = 'preserved'");
@@ -277,13 +277,13 @@ async function verifySettingsTab(window, js) {
   });
   await until("settings opens a foreground tab", async () => !nativePage.getVisible() && await settingsVisible());
   const settings = (await tabs()).find((tab) => tab.active);
-  assert.equal(settings.url, "oab://settings");
+  assert.equal(settings.url, "pibrowser://settings");
   assert.equal(settings.title, "设置");
   assert.equal((await tabs()).length, initialCount + 1, "rapid opens share one settings tab");
   const internalView = window.contentView.children.find((view) => view.webContents?.id === settings.webContentsId);
-  assert.equal(await internalView.webContents.executeJavaScript("typeof window.oab"), "undefined", "the internal document has no privileged bridge");
+  assert.equal(await internalView.webContents.executeJavaScript("typeof window.piBrowser"), "undefined", "the internal document has no privileged bridge");
   assert(await js((id) => document.querySelector(`[role="tab"][data-tab-id="${id}"]`)?.getAttribute("aria-selected") === "true" &&
-    document.querySelector(".omnibox input").value === "oab://settings" &&
+    document.querySelector(".omnibox input").value === "pibrowser://settings" &&
     document.querySelector(".settings").getBoundingClientRect().right === innerWidth &&
     document.querySelector("#agent-sidebar").hidden, settings.id), "settings has a selected tab, its own address and the full content area");
   await js(() => {
@@ -295,25 +295,25 @@ async function verifySettingsTab(window, js) {
   await until("switching tabs restores the native web view", async () => nativePage.getVisible() && !await settingsVisible());
   assert.equal(await nativePage.webContents.executeJavaScript("document.querySelector('#retained').value"), "preserved");
   if (process.platform === "darwin") Menu.getApplicationMenu().items[0].submenu.items.find((item) => item.label === "设置…").click();
-  else await js(() => window.oab.settings.open());
+  else await js(() => window.piBrowser.settings.open());
   await until("settings command reselects the existing tab without resetting its section", () => js(() =>
     document.querySelector(".settings:not([hidden]) .settings-nav [aria-current=page]")?.textContent === "插件"));
   assert.equal((await tabs()).find((tab) => tab.active).id, settings.id);
   assert.equal((await tabs()).length, initialCount + 1);
   await closeSettingsTab(js);
   await until("tab close returns to the browsing tab", async () => nativePage.getVisible() && (await tabs()).length === initialCount);
-  const reopened = await js(() => window.oab.tabs.reopenClosedTab());
-  assert.equal(reopened.url, "oab://settings");
+  const reopened = await js(() => window.piBrowser.tabs.reopenClosedTab());
+  assert.equal(reopened.url, "pibrowser://settings");
   await until("closed settings can be reopened as a tab", settingsVisible);
-  await js(() => window.oab.tabs.navigate("data:text/html,<title>After Settings</title>"));
+  await js(() => window.piBrowser.tabs.navigate("data:text/html,<title>After Settings</title>"));
   await until("navigation in settings uses normal tab history", async () => !await settingsVisible() && (await tabs()).find((tab) => tab.id === reopened.id)?.canGoBack);
-  await js(() => window.oab.tabs.back());
+  await js(() => window.piBrowser.tabs.back());
   await until("back restores the settings surface", settingsVisible);
   Menu.getApplicationMenu().items.find((item) => item.label === "File").submenu.items.find((item) => item.label === "Close Tab").click();
   await until("the Close Tab command (Cmd-W) also closes settings", async () => (await tabs()).length === initialCount);
   await js(async (pageId, originalId) => {
-    await window.oab.tabs.activate(originalId);
-    await window.oab.tabs.close(pageId);
+    await window.piBrowser.tabs.activate(originalId);
+    await window.piBrowser.tabs.close(pageId);
   }, page.id, original.id);
   console.log("PASS: native settings tab open, reuse, switch, close, reopen, history and isolated internal document");
 }
@@ -435,7 +435,7 @@ async function verifySettingsExperience(window, js, settingsFile) {
   });
 
   // Per-provider key: save never claims verification, a stored key never echoes back, then clear.
-  await setInput("#settings-api-key", "oab-verify-key");
+  await setInput("#settings-api-key", "pibrowser-verify-key");
   await js(() => [...document.querySelectorAll(".settings-key-editor button")].find((button) => button.textContent.includes("保存 Key"))?.click());
   await until("key save reports storage without claiming verification", () => js(() => {
     const notice = document.querySelector('[data-setting-row="settings-api-key"] .settings-notice')?.textContent ?? "";
@@ -521,7 +521,7 @@ async function verifySettingsExperience(window, js, settingsFile) {
         getComputedStyle(settings).backgroundColor === (theme === "dark" ? "rgb(31, 31, 35)" : "rgb(244, 244, 245)") &&
         getComputedStyle(content).opacity === "1";
     }, theme));
-    await writeWindowCapture(`/tmp/oab-settings-${theme}.png`, window);
+    await writeWindowCapture(`/tmp/pibrowser-settings-${theme}.png`, window);
     assert(await js(() => {
       const body = document.querySelector(".settings-body");
       const group = document.querySelector(".settings-group");
@@ -534,7 +534,7 @@ async function verifySettingsExperience(window, js, settingsFile) {
     const body = document.querySelector(".settings-body").getBoundingClientRect();
     return body.top >= sidebar.bottom && document.querySelector(".settings-body").scrollWidth <= document.querySelector(".settings-body").clientWidth;
   }));
-  await writeWindowCapture("/tmp/oab-settings-narrow-dark.png", window);
+  await writeWindowCapture("/tmp/pibrowser-settings-narrow-dark.png", window);
   window.setContentSize(1180, 690);
   await closeSettingsTab(js);
   await until("settings close after all edits are saved", () => js(() => !document.querySelector(".settings")));
@@ -567,12 +567,12 @@ async function verifyModelSwitcher(window, js, settingsFile) {
 
   // Two custom endpoints make the menu deterministic without depending on the OS keychain: custom
   // providers are always listed, key or not, so switching between them needs no stored key.
-  await js(() => window.oab.settings.save({ customProviders: [
+  await js(() => window.piBrowser.settings.save({ customProviders: [
     { id: "custom-a", name: "验证网关甲", baseUrl: "http://127.0.0.1:9/v1", api: "openai-completions", models: [{ id: "model-a", name: "Alpha Model" }] },
     { id: "custom-b", name: "验证网关乙", baseUrl: "http://127.0.0.1:9/v1", api: "openai-completions", models: [{ id: "model-b", name: "Beta Model" }] },
   ] }));
   window.setContentSize(1280, 800);
-  await js(() => window.oab.tabs.create());
+  await js(() => window.piBrowser.tabs.create());
   await until("new-tab composer shows the model switcher", () => js(() => Boolean(document.querySelector(".agent-panel.new-tab.empty #agent-model-switcher"))));
   await until("the trigger shows the default model's short name", async () => (await switcher()).label === "DeepSeek Flash");
 
@@ -682,7 +682,7 @@ async function verifyModelSwitcher(window, js, settingsFile) {
     return Promise.resolve(taskId);
   };
   ipcMain.handle("agent:prompt", respondWithModel);
-  const listTabs = () => js(async () => await window.oab.tabs.list());
+  const listTabs = () => js(async () => await window.piBrowser.tabs.list());
   const submit = async (text) => {
     await js(composerSet, COMPOSER, text);
     await until("send button enables", () => js(() => !document.querySelector("button.send[aria-label='发送']").disabled));
@@ -757,9 +757,9 @@ async function verifyModelSwitcher(window, js, settingsFile) {
   await until("queued receipt is visible", () => js(() => document.querySelector(".agent-status")?.textContent.includes("浏览器任务等待执行")));
   sendReceipt({ kind: "browser-receipt", requestId: "receipt-ui", status: "running", ...evidence });
   await until("running receipt is visible", () => js(() => document.querySelector(".agent-status")?.textContent.includes("浏览器任务运行中")));
-  await js(() => window.oab.tabs.create());
+  await js(() => window.piBrowser.tabs.create());
   await until("another blank tab opens during the browser task", () => js(() => Boolean(document.querySelector(".agent-panel.new-tab.empty"))));
-  await js((id) => window.oab.tabs.activate(id), firstTab);
+  await js((id) => window.piBrowser.tabs.activate(id), firstTab);
   await until("switching back restores the stored running phase", () => js(() => document.querySelector(".agent-status")?.textContent.includes("浏览器任务运行中")));
   sendReceipt({
     kind: "browser-receipt", requestId: "receipt-ui", status: "ok",
@@ -774,7 +774,7 @@ async function verifyModelSwitcher(window, js, settingsFile) {
   sendReceipt({ kind: "handoff", callId: "", category: "login", reason: "需要登录后继续。", tabIds: ["tab-result"] });
   // A receipt that never reports a result must not read as success once the task ends.
   sendReceipt({ kind: "browser-receipt", requestId: "receipt-unfinished", status: "running", ...evidence });
-  sendReceipt({ kind: "file", path: "/tmp/oab-ai-report.txt" });
+  sendReceipt({ kind: "file", path: "/tmp/pibrowser-ai-report.txt" });
   sendReceipt({ kind: "done", id: 100, text: "需要接管", sessionFile: "", completion: "needs-handoff" });
   await until("receipt rows read as quiet state lines without evidence text", () => js(() => {
     // The step tree is collapsed once the task is over, so a reader opens it level by level.
@@ -810,12 +810,12 @@ async function verifyModelSwitcher(window, js, settingsFile) {
   ipcMain.removeHandler("agent:reveal");
   try {
     ipcMain.handle("agent:reveal", (_event, path) => { revealed.push(path); });
-    await click('.file-card[aria-label="在 Finder 中显示 oab-ai-report.txt"]');
-    await until("the deliverable reveals its own path", async () => revealed.length === 1 && revealed[0] === "/tmp/oab-ai-report.txt");
+    await click('.file-card[aria-label="在 Finder 中显示 pibrowser-ai-report.txt"]');
+    await until("the deliverable reveals its own path", async () => revealed.length === 1 && revealed[0] === "/tmp/pibrowser-ai-report.txt");
     ipcMain.removeHandler("agent:reveal");
     ipcMain.handle("agent:reveal", async () => { throw new Error("injected reveal failure"); });
-    await click('.file-card[aria-label="在 Finder 中显示 oab-ai-report.txt"]');
-    await until("a failed reveal explains the recovery in place", () => js(() => document.querySelector(".agent-action-error")?.textContent.includes("无法在 Finder 中显示 oab-ai-report.txt")));
+    await click('.file-card[aria-label="在 Finder 中显示 pibrowser-ai-report.txt"]');
+    await until("a failed reveal explains the recovery in place", () => js(() => document.querySelector(".agent-action-error")?.textContent.includes("无法在 Finder 中显示 pibrowser-ai-report.txt")));
   } finally {
     ipcMain.removeHandler("agent:reveal");
     ipcMain.handle("agent:reveal", revealHandler);
@@ -878,9 +878,9 @@ async function verifyModelSwitcher(window, js, settingsFile) {
         }, width);
         assert(toolbar.fits, `every composer control stays visible inside the ${width}px session toolbar: ${JSON.stringify(toolbar)}`);
         assert(width !== 280 || toolbar.wrapsModel, "the 280px session toolbar moves the model to its second row");
-        if (process.env.OAB_AI_SCREENSHOT_DIR) {
-          await mkdir(process.env.OAB_AI_SCREENSHOT_DIR, { recursive: true });
-          await writeWindowCapture(join(process.env.OAB_AI_SCREENSHOT_DIR, `receipts-${theme}-${width}.png`), window);
+        if (process.env.PI_BROWSER_AI_SCREENSHOT_DIR) {
+          await mkdir(process.env.PI_BROWSER_AI_SCREENSHOT_DIR, { recursive: true });
+          await writeWindowCapture(join(process.env.PI_BROWSER_AI_SCREENSHOT_DIR, `receipts-${theme}-${width}.png`), window);
           if (width === 360) {
             await until("receipt detail tree expands", () => js(() => {
               // Idempotent: the tree may already be open from the evidence assertion above.
@@ -889,7 +889,7 @@ async function verifyModelSwitcher(window, js, settingsFile) {
               const steps = [...document.querySelectorAll(".browser-step")];
               return steps.length > 0 && steps.every((step) => step.getBoundingClientRect().height > 0);
             }));
-            await writeWindowCapture(join(process.env.OAB_AI_SCREENSHOT_DIR, `receipts-${theme}-360-expanded.png`), window);
+            await writeWindowCapture(join(process.env.PI_BROWSER_AI_SCREENSHOT_DIR, `receipts-${theme}-360-expanded.png`), window);
           }
         }
       }
@@ -905,18 +905,18 @@ async function verifyModelSwitcher(window, js, settingsFile) {
 
   ipcMain.removeHandler("agent:prompt");
   ipcMain.handle("agent:prompt", respondWithModel);
-  await js(() => window.oab.tabs.create());
+  await js(() => window.piBrowser.tabs.create());
   await until("second blank tab starts a fresh conversation", () => js(() => Boolean(document.querySelector(".agent-panel.new-tab.empty [role='textbox'][aria-label='输入任务']"))));
   const secondTab = (await listTabs()).find((tab) => tab.active).id;
   await submit("第二个会话的模型");
   await until("the second conversation announces its own model", async () => (await footer()).includes("任务模型 model-2"));
-  await js((id) => window.oab.tabs.activate(id), firstTab);
+  await js((id) => window.piBrowser.tabs.activate(id), firstTab);
   await until("switching tabs keeps the first conversation's model", async () => (await footer()).includes("任务模型 model-1"));
-  await js((id) => window.oab.tabs.activate(id), secondTab);
+  await js((id) => window.piBrowser.tabs.activate(id), secondTab);
   await until("switching back keeps the second conversation's model", async () => (await footer()).includes("任务模型 model-2"));
   // Leave the active tab as the later verifies expect it: a blank tab with an empty conversation.
   // The other tabs stay (Ctrl-Tab cycling needs more than one).
-  await js(() => window.oab.tabs.create());
+  await js(() => window.piBrowser.tabs.create());
   await until("a fresh blank tab is active", () => js(() => Boolean(document.querySelector(".agent-panel.new-tab.empty [role='textbox'][aria-label='输入任务']"))));
   console.log("PASS: model switcher opens upward without a search field, keyboard, failure recovery and the settings entry; tasks show their actual model and parallel conversations never cross");
 }
@@ -957,7 +957,7 @@ async function verifyProjectSelection(window, js, profile) {
     await click(trigger);
     await js(() => [...document.querySelectorAll(".project-switcher .settings-select-menu button")].find((button) => button.textContent === "打开文件夹…")?.click());
     await until("native project cancellation settles without a selection", () => cancelCalls === 1 && js((trigger) => !document.querySelector(trigger)?.disabled, trigger));
-    assert.equal(await js(async () => (await window.oab.projects.list()).selectedProjectId), null);
+    assert.equal(await js(async () => (await window.piBrowser.projects.list()).selectedProjectId), null);
 
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [projectDir] });
     await click(trigger);
@@ -978,11 +978,11 @@ async function verifyProjectSelection(window, js, profile) {
     nativeTheme.themeSource = "light";
     await until("project picker light screenshot", () => js(() => matchMedia("(prefers-color-scheme: light)").matches));
     await settle();
-    await writeWindowCapture("/tmp/oab-project-picker-light.png", window);
+    await writeWindowCapture("/tmp/pibrowser-project-picker-light.png", window);
     nativeTheme.themeSource = "dark";
     await until("project picker dark screenshot", () => js(() => matchMedia("(prefers-color-scheme: dark)").matches && Boolean(document.querySelector(".project-switcher .settings-select-menu"))));
     await settle();
-    await writeWindowCapture("/tmp/oab-project-picker-dark.png", window);
+    await writeWindowCapture("/tmp/pibrowser-project-picker-dark.png", window);
     nativeTheme.themeSource = originalTheme;
     await key("Escape");
 
@@ -1021,7 +1021,7 @@ async function verifyProjectSelection(window, js, profile) {
 }
 
 async function verifyNewTabWindow(window, js) {
-  await js(() => window.oab.tabs.create());
+  await js(() => window.piBrowser.tabs.create());
   await until("a new tab starts a fresh full-page conversation", () => js(() => Boolean(document.querySelector(".agent-panel.new-tab.empty"))));
   const vertical = Menu.getApplicationMenu().items.find((item) => item.label === "View").submenu.items.find((item) => item.label === "Show Vertical Tabs");
   if (vertical.checked) vertical.click();
@@ -1029,7 +1029,7 @@ async function verifyNewTabWindow(window, js) {
   window.setContentSize(1280, 800);
   await until("full new-tab window ready", () => js(() => matchMedia("(prefers-color-scheme: dark)").matches &&
     Boolean(document.querySelector(".agent-panel.new-tab.empty") && document.querySelector(".top-tabs-slot"))));
-  await writeWindowCapture("/tmp/oab-new-tab-window-dark.png", window);
+  await writeWindowCapture("/tmp/pibrowser-new-tab-window-dark.png", window);
   window.setContentSize(640, 600);
   await until("narrow new-tab composer stays within the window", () => js(() => {
     const composer = document.querySelector(".agent-panel.new-tab.empty .agent-input");
@@ -1037,12 +1037,12 @@ async function verifyNewTabWindow(window, js) {
     return rect.left >= 0 && rect.right <= innerWidth && composer.scrollWidth <= composer.clientWidth &&
       document.documentElement.scrollWidth === innerWidth;
   }));
-  await writeWindowCapture("/tmp/oab-new-tab-window-narrow-dark.png", window);
+  await writeWindowCapture("/tmp/pibrowser-new-tab-window-narrow-dark.png", window);
   console.log("PASS: new tab full-window and narrow layouts keep one composer without overflow");
   await verifyNewTabMark(js);
   await verifyNewTabComposerActions(window, js);
   await verifyNewTabSuggestions(window, js);
-  if (process.env.OAB_VERIFY_LIVE_BING === "1") await verifyLiveBingSuggestions(js);
+  if (process.env.PI_BROWSER_VERIFY_LIVE_BING === "1") await verifyLiveBingSuggestions(js);
 }
 
 /** The idle mark is a bare logo that hops and turns, then eases back to rest on the first key press. */
@@ -1064,15 +1064,15 @@ async function verifyNewTabMark(js) {
   assert.match(await pose(), /^matrix\(/, "the mark keeps its pose in flight while it starts back to rest");
   await until("the mark eases back to its original position", async () => (await pose()) === "none");
   // The panel is one instance across tabs, so the next new tab must play the idle animation again.
-  await js(() => window.oab.tabs.create());
+  await js(() => window.piBrowser.tabs.create());
   await until("another new tab plays the idle animation again", async () => (await mark()).animation === "mark-play");
   console.log("PASS: the new-tab mark is bare, hops and turns while idle, and settles on the first key of its tab");
 }
 
 async function verifyLiveBingSuggestions(js) {
-  await js(() => window.oab.tabs.create());
+  await js(() => window.piBrowser.tabs.create());
   const field = ".agent-panel.new-tab.empty .agent-input " + COMPOSER;
-  await until("new tab ready for a live Bing request", () => js((field) => window.__oabComposerText(field) === "" && Boolean(document.querySelector('.agent-panel.new-tab .mode-pills button[aria-label="对话"]:not([aria-disabled="true"])')), field));
+  await until("new tab ready for a live Bing request", () => js((field) => window.__piBrowserComposerText(field) === "" && Boolean(document.querySelector('.agent-panel.new-tab .mode-pills button[aria-label="对话"]:not([aria-disabled="true"])')), field));
   const originalFetch = globalThis.fetch;
   const attempts = [];
   globalThis.fetch = async (url, options) => {
@@ -1121,7 +1121,7 @@ async function verifyNewTabComposerActions(window, js) {
   assert(await js(() => document.activeElement.matches(".composer-action:first-child")), "Up selects the chat action");
   await key("Escape");
   assert.deepEqual(await actionLabels(), [], "Escape dismisses the input actions");
-  assert(await js((selector) => document.activeElement.matches(selector) && window.__oabComposerText(selector).length > 0, selector), "Escape returns focus and keeps the draft");
+  assert(await js((selector) => document.activeElement.matches(selector) && window.__piBrowserComposerText(selector).length > 0, selector), "Escape returns focus and keeps the draft");
 
   const prompts = [];
   let promptSeq = 0;
@@ -1153,7 +1153,7 @@ async function verifyNewTabComposerActions(window, js) {
     assert.deepEqual(searches, [], "sending a chat does not navigate to Bing");
     // Tabbit parity (matrix N7): the hosted conversation becomes the tab's title (a session is a tab).
     await until("the tab takes the conversation's title", () => js(async (query) => {
-      const active = (await window.oab.tabs.list()).find((tab) => tab.active);
+      const active = (await window.piBrowser.tabs.list()).find((tab) => tab.active);
       return active?.title === query;
     }, query));
 
@@ -1162,16 +1162,16 @@ async function verifyNewTabComposerActions(window, js) {
       if (useShortcut) await key("Enter", process.platform === "darwin" ? { metaKey: true } : { ctrlKey: true });
       else await js(() => document.querySelector(".composer-action:last-child").click());
       await until("Bing search navigates the active tab with the draft as a query", () => js(async (draft) => {
-        const active = (await window.oab.tabs.list()).find((tab) => tab.active);
+        const active = (await window.piBrowser.tabs.list()).find((tab) => tab.active);
         const url = URL.parse(active?.url ?? "");
         return url?.origin === "https://www.bing.com" && url.pathname === "/search" && url.searchParams.get("q") === draft &&
           !document.querySelector(".agent-panel.new-tab, .composer-actions");
       }, draft));
       await until("navigation restores the page's own title", () => js(async () => {
-        const active = (await window.oab.tabs.list()).find((tab) => tab.active);
+        const active = (await window.piBrowser.tabs.list()).find((tab) => tab.active);
         return active?.title === "Bing fixture";
       }));
-      await js(() => window.oab.tabs.create());
+      await js(() => window.piBrowser.tabs.create());
       await until("another new tab is ready", () => js(() => Boolean(document.querySelector('.agent-panel.new-tab.empty .mode-pills button[aria-label="对话"]:not([aria-disabled="true"])'))));
     }
     assert.deepEqual(prompts, [query, "用回车发送"], "Bing click and shortcut do not submit a prompt");
@@ -1185,11 +1185,11 @@ async function verifyNewTabComposerActions(window, js) {
     await js((selector) => document.querySelector(selector).focus(), selector);
     await key("Enter");
     await until("Enter on a URL draft navigates the active tab in place", () => js(async () => {
-      const active = (await window.oab.tabs.list()).find((tab) => tab.active);
+      const active = (await window.piBrowser.tabs.list()).find((tab) => tab.active);
       return active?.url === "https://example.org/compose?q=1" && !document.querySelector(".agent-panel.new-tab, .composer-actions");
     }));
     assert.deepEqual(prompts, [query, "用回车发送"], "Enter on a URL draft never submits a prompt");
-    await js(() => window.oab.tabs.create());
+    await js(() => window.piBrowser.tabs.create());
     await until("another new tab is ready", () => js(() => Boolean(document.querySelector('.agent-panel.new-tab.empty .mode-pills button[aria-label="对话"]:not([aria-disabled="true"])'))));
   } finally {
     protocol.unhandle("https");
@@ -1231,7 +1231,7 @@ async function verifyNewTabSuggestions(window, js) {
     assert.deepEqual(requests, [], "IME composition must not be sent to Bing");
     await type("旧关键词", "compositionend");
     await until("committed text requests Bing suggestions", () => Boolean(resolveOlder)).catch(async (error) => {
-      const state = await js(async (field) => ({ active: (await window.oab.tabs.list()).find((tab) => tab.active), draft: window.__oabComposerText(field), focused: document.activeElement?.matches(field) }), field);
+      const state = await js(async (field) => ({ active: (await window.piBrowser.tabs.list()).find((tab) => tab.active), draft: window.__piBrowserComposerText(field), focused: document.activeElement?.matches(field) }), field);
       throw new Error(`${error.message}: ${JSON.stringify({ requests, requestUserAgent, ...state })}`);
     });
     await type("北");
@@ -1240,7 +1240,7 @@ async function verifyNewTabSuggestions(window, js) {
     assert.deepEqual(requests, ["旧关键词", draft], "quick edits only send the final draft");
     assert.deepEqual(await rows(), terms.slice(0, 2), "drop the original term and duplicates and keep at most two suggestions");
     resolveOlder(Response.json(["旧关键词", ["过期的联想"]]));
-    await js(() => window.oab.tabs.list());
+    await js(() => window.piBrowser.tabs.list());
     assert.deepEqual(await rows(), terms.slice(0, 2), "a slower response cannot replace the current suggestions");
 
     const logo = await js(() => {
@@ -1282,12 +1282,12 @@ async function verifyNewTabSuggestions(window, js) {
       debuggerClient.detach();
     }
     await until("selecting a suggestion searches for that term, not the original draft", () => js(async (term) => {
-      const active = (await window.oab.tabs.list()).find((tab) => tab.active);
+      const active = (await window.piBrowser.tabs.list()).find((tab) => tab.active);
       const url = URL.parse(active?.url ?? "");
       return url?.origin === "https://www.bing.com" && url.pathname === "/search" && url.searchParams.get("q") === term;
     }, terms[0]));
-    const activeId = await js(async () => (await window.oab.tabs.list()).find((tab) => tab.active).id);
-    assert.deepEqual(await js((id) => window.oab.shell.newTabSearchSuggest(id, "普通网页草稿"), activeId), [], "the main process does not request suggestions on ordinary pages");
+    const activeId = await js(async () => (await window.piBrowser.tabs.list()).find((tab) => tab.active).id);
+    assert.deepEqual(await js((id) => window.piBrowser.shell.newTabSearchSuggest(id, "普通网页草稿"), activeId), [], "the main process does not request suggestions on ordinary pages");
   } finally {
     resolveOlder?.(Response.json([]));
     globalThis.fetch = fetch;
@@ -1298,14 +1298,14 @@ async function verifyNewTabSuggestions(window, js) {
 
 async function verifyLastTabClosesWindow(window, js) {
   const remaining = await js(async () => {
-    const tabs = await window.oab.tabs.list();
+    const tabs = await window.piBrowser.tabs.list();
     const active = tabs.find((tab) => tab.active);
     if (!active) throw new Error("no active tab to close");
-    await window.oab.tabs.closeOthers(active.id);
+    await window.piBrowser.tabs.closeOthers(active.id);
     return active.id;
   });
   await until("all but the active tab are closed", () => js(async (id) => {
-    const tabs = await window.oab.tabs.list();
+    const tabs = await window.piBrowser.tabs.list();
     return tabs.length === 1 && tabs[0].id === id;
   }, remaining));
   let windowAllClosed = false;
@@ -1324,7 +1324,7 @@ async function verifyLastTabClosesWindow(window, js) {
 async function verifyPagePopups(window, js) {
   const windows = BrowserWindow.getAllWindows().length;
   const requests = [];
-  const protocol = session.fromPartition("persist:oab-main").protocol;
+  const protocol = session.fromPartition("persist:pibrowser-main").protocol;
   protocol.handle("https", (request) => {
     const url = new URL(request.url);
     if (url.hostname !== "popups.example") return new Response("not found", { status: 404 });
@@ -1337,7 +1337,7 @@ async function verifyPagePopups(window, js) {
     return new Response(readFileSync(join(__dirname, "pages", "popups.html")),
       { headers: { "Content-Type": "text/html" } });
   });
-  const tabs = () => js(() => window.oab.tabs.list());
+  const tabs = () => js(() => window.piBrowser.tabs.list());
   const views = () => window.contentView.children.filter(isPageView(window));
   const activeView = async () => {
     const active = (await tabs()).find((tab) => tab.active);
@@ -1357,7 +1357,7 @@ async function verifyPagePopups(window, js) {
   };
   try {
     // Creating the opener with its URL side-steps the new-tab page that owns a blank tab.
-    const openerTab = await js(() => window.oab.tabs.create("https://popups.example/"));
+    const openerTab = await js(() => window.piBrowser.tabs.create("https://popups.example/"));
     const opener = window.contentView.children.find((view) => view.webContents?.id === openerTab.webContentsId);
     await until("opener page loaded", () => opener.webContents.executeJavaScript("Boolean(document.getElementById('post'))"));
     const openerUrl = opener.webContents.getURL();
@@ -1372,11 +1372,11 @@ async function verifyPagePopups(window, js) {
 
     const linked = await opened("a target=_blank link becomes the active tab after the opener", openerTab.id, click("link"));
     assert.equal(await (await activeView()).webContents.executeJavaScript("window.opener"), null, "a default (noopener) link stays noopener");
-    await js((id) => window.oab.tabs.close(id), linked.find((tab) => tab.active).id);
+    await js((id) => window.piBrowser.tabs.close(id), linked.find((tab) => tab.active).id);
 
     const posted = await opened("a POST form targeting a new tab becomes a tab", openerTab.id, click("post"));
     assert.equal(await (await activeView()).webContents.executeJavaScript("document.getElementById('method').textContent"), "POST", "the POST body reaches the new tab");
-    await js((id) => window.oab.tabs.close(id), posted.find((tab) => tab.active).id);
+    await js((id) => window.piBrowser.tabs.close(id), posted.find((tab) => tab.active).id);
 
     await click("blank-popup")();
     await until("a popup the opener writes into becomes the active tab", async () => (await tabs()).length === linked.length &&
@@ -1393,7 +1393,7 @@ async function verifyPagePopups(window, js) {
   } finally {
     protocol.unhandle("https");
     const remaining = await tabs();
-    await js((id) => window.oab.tabs.closeOthers(id), remaining[0].id);
+    await js((id) => window.piBrowser.tabs.closeOthers(id), remaining[0].id);
     const views = window.contentView.children.filter(isPageView(window));
     await Promise.all(views.map((view) => view.webContents.loadFile(join(__dirname, "pages", "tab-a.html"))));
   }
@@ -1411,13 +1411,13 @@ async function verifyServerAsks(window, js) {
   // The app asks asynchronously; the stub answers on a later tick, as a click would.
   electron.dialog.showMessageBox = async (options) => { shown.push(options); return { response: answer.choice, checkboxChecked: false }; };
   electron.shell.openExternal = async (url) => { opened.push(url); };
-  const protocol = session.fromPartition("persist:oab-main").protocol;
+  const protocol = session.fromPartition("persist:pibrowser-main").protocol;
   protocol.handle("https", (request) => new Response(
     `<!doctype html><meta charset=utf-8><title>${new URL(request.url).pathname.slice(1)}</title><a id="mail" href="mailto:someone@example.com">mail</a>`,
     { headers: { "Content-Type": "text/html" } }));
   const cancellable = () => ({ defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } });
   try {
-    const openerTab = await js(() => window.oab.tabs.create("https://asks.example/first"));
+    const openerTab = await js(() => window.piBrowser.tabs.create("https://asks.example/first"));
     const view = window.contentView.children.find((child) => child.webContents?.id === openerTab.webContentsId);
     const wc = view.webContents;
     const waitFor = (url) => until(`${url} loaded`, () => wc.executeJavaScript("document.title === '" + url + "'"));
@@ -1465,14 +1465,14 @@ async function verifyServerAsks(window, js) {
     assert.equal(wc.getURL(), "https://asks.example/first", "the page stays where it was");
     assert.deepEqual(shown[0].buttons, ["取消", "打开"]);
     answer.choice = 1;
-    const tabsBefore = (await js(() => window.oab.tabs.list())).length;
+    const tabsBefore = (await js(() => window.piBrowser.tabs.list())).length;
     await wc.executeJavaScript("document.getElementById('mail').click(); void window.open('tel:+8610')");
     await until("Confirming opens the system handler", () => opened.length === 2);
     await new Promise((resolve) => setTimeout(resolve, 300));
     assert.deepEqual(opened, ["mailto:someone@example.com", "tel:+8610"]);
     await new Promise((resolve) => setTimeout(resolve, 500));
     assert.equal(wc.getURL(), "https://asks.example/first", "a mailto: link does not navigate");
-    assert.equal((await js(() => window.oab.tabs.list())).length, tabsBefore, "window.open('tel:') does not leave a blank tab");
+    assert.equal((await js(() => window.piBrowser.tabs.list())).length, tabsBefore, "window.open('tel:') does not leave a blank tab");
     assert.equal(BrowserWindow.getAllWindows().length, 1, "no second window is created");
     console.log("PASS: mailto: and tel: links from a page go to the system after a confirmation");
 
@@ -1503,20 +1503,20 @@ async function verifyServerAsks(window, js) {
     console.log("PASS: a certificate error offers to go back or proceed, and remembers the choice per host");
 
     // Closing the tab that asked cancels its login and takes the form with it.
-    const extraTab = await js(() => window.oab.tabs.create("https://asks.example/third"));
+    const extraTab = await js(() => window.piBrowser.tabs.create("https://asks.example/third"));
     const extraView = window.contentView.children.find((child) => child.webContents?.id === extraTab.webContentsId);
     let closed;
     extraView.webContents.emit("login", cancellable(), {}, { isProxy: false, scheme: "basic", host: "intranet.example", port: 443, realm: "Admin" }, (username, password) => { closed = [username, password]; });
     await until("the login form opens for the new tab", async () => Boolean(await form()));
-    await js((id) => window.oab.tabs.close(id), extraTab.id);
+    await js((id) => window.piBrowser.tabs.close(id), extraTab.id);
     await until("closing the tab cancels its login and form", async () => closed !== undefined && !(await form()));
     console.log("PASS: closing the tab that asked for a login cancels it");
   } finally {
     electron.dialog.showMessageBox = realBox;
     electron.shell.openExternal = realOpen;
     protocol.unhandle("https");
-    const remaining = await js(() => window.oab.tabs.list());
-    await js((id) => window.oab.tabs.closeOthers(id), remaining[0].id);
+    const remaining = await js(() => window.piBrowser.tabs.list());
+    await js((id) => window.piBrowser.tabs.closeOthers(id), remaining[0].id);
     // The shell's own attached views (omnibox suggestions, status bubble) stay and keep their document; only tab views are reloaded.
     await Promise.all(window.contentView.children.filter(isPageView(window))
       .map((child) => child.webContents.loadFile(join(__dirname, "pages", "tab-a.html"))));
@@ -1527,7 +1527,7 @@ async function verifyServerAsks(window, js) {
 // which keys stop and step, the window title, the link under the pointer, and tabs that change window
 // with their page intact.
 async function verifyTabInteractions(window, js) {
-  const protocol = session.fromPartition("persist:oab-main").protocol;
+  const protocol = session.fromPartition("persist:pibrowser-main").protocol;
   const requests = [];
   protocol.handle("https", (request) => {
     const path = new URL(request.url).pathname;
@@ -1537,7 +1537,7 @@ async function verifyTabInteractions(window, js) {
     return path === "/slow" ? new Promise((resolve) => setTimeout(() => resolve(new Response(page, { headers: { "Content-Type": "text/html" } })), 4000))
       : new Response(page, { headers: { "Content-Type": "text/html" } });
   });
-  const tabs = () => js(() => window.oab.tabs.list());
+  const tabs = () => js(() => window.piBrowser.tabs.list());
   const active = async () => (await tabs()).find((tab) => tab.active);
   const viewOf = (tab) => window.contentView.children.find((child) => child.webContents?.id === tab.webContentsId);
   const key = async (target, keyCode, modifiers) => {
@@ -1558,43 +1558,43 @@ async function verifyTabInteractions(window, js) {
   };
   try {
     // The window is titled after the active page; Cmd-T opens next to the active tab.
-    const first = await js(() => window.oab.tabs.create("https://tabs.example/first"));
+    const first = await js(() => window.piBrowser.tabs.create("https://tabs.example/first"));
     await until("first page loaded", () => viewOf(first).webContents.executeJavaScript("document.title === 'first'"));
     assert.equal(window.getTitle(), "first", "the window is titled after the active page");
-    const other = await js(() => window.oab.tabs.create("https://tabs.example/other"));
-    await js((id) => window.oab.tabs.activate(id), first.id);
+    const other = await js(() => window.piBrowser.tabs.create("https://tabs.example/other"));
+    await js((id) => window.piBrowser.tabs.activate(id), first.id);
     assert.equal(window.getTitle(), "first", "the title follows the active tab");
     menuItem("File", "New Tab");
     await until("Cmd-T opens a tab after the active one", async () => {
       const list = await tabs();
       return list.length >= 4 && list[list.findIndex((tab) => tab.id === first.id) + 1]?.active && list[list.findIndex((tab) => tab.id === first.id) + 2]?.id === other.id;
     });
-    await js((id) => window.oab.tabs.close(id), (await active()).id);
-    await js((id) => window.oab.tabs.activate(id), first.id);
+    await js((id) => window.piBrowser.tabs.close(id), (await active()).id);
+    await js((id) => window.piBrowser.tabs.activate(id), first.id);
 
     // Escape stops a loading page; Cmd-ArrowLeft goes back once a second page has loaded.
-    await js(() => window.oab.tabs.navigate("https://tabs.example/slow"));
+    await js(() => window.piBrowser.tabs.navigate("https://tabs.example/slow"));
     await until("slow page started loading", () => requests.includes("/slow"));
     await key(viewOf(first).webContents, "Escape", []);
     await until("Escape stops loading", () => !viewOf(first).webContents.isLoading());
-    await js(() => window.oab.tabs.navigate("https://tabs.example/second"));
+    await js(() => window.piBrowser.tabs.navigate("https://tabs.example/second"));
     await until("second page loaded", () => viewOf(first).webContents.executeJavaScript("document.title === 'second'"));
     menuItem("History", "Back");
     await until("Cmd-Left goes back", () => viewOf(first).webContents.getURL() === "https://tabs.example/first");
 
     // Enter variants: a background tab next to the active one, a foreground tab, a new window.
     const before = await tabs();
-    const opened = await js(() => window.oab.tabs.navigate("https://tabs.example/background", "new-tab"));
+    const opened = await js(() => window.piBrowser.tabs.navigate("https://tabs.example/background", "new-tab"));
     const after = await tabs();
     assert.equal(after.length, before.length + 1, "Cmd-Enter opens one tab");
     assert.equal(after[after.findIndex((tab) => tab.id === opened.id) - 1].id, first.id, "the new tab follows the active one");
     assert.equal((await active()).id, first.id, "Cmd-Enter keeps the current tab in front");
-    const front = await js(() => window.oab.tabs.navigate("https://tabs.example/front", "foreground-tab"));
+    const front = await js(() => window.piBrowser.tabs.navigate("https://tabs.example/front", "foreground-tab"));
     assert.equal((await active()).id, front.id, "Cmd-Shift-Enter opens in front");
-    await js((id) => window.oab.tabs.close(id), front.id);
-    await js((id) => window.oab.tabs.close(id), opened.id);
+    await js((id) => window.piBrowser.tabs.close(id), front.id);
+    await js((id) => window.piBrowser.tabs.close(id), opened.id);
     const windows = openWindows().length;
-    await js(() => window.oab.tabs.navigate("https://tabs.example/window", "new-window"));
+    await js(() => window.piBrowser.tabs.navigate("https://tabs.example/window", "new-window"));
     await until("Option-Enter opens a window", () => openWindows().length === windows + 1);
     const extra = openWindows().find((win) => win !== window);
     await until("the new window shows the address", () => extra.contentView.children.some((child) => child.webContents?.getURL() === "https://tabs.example/window"));
@@ -1623,7 +1623,7 @@ async function verifyTabInteractions(window, js) {
 
     // Shift-Cmd-V reads the clipboard into the active tab.
     clipboard.writeText("https://tabs.example/pasted");
-    await js(() => window.oab.shell.pasteAndGo());
+    await js(() => window.piBrowser.shell.pasteAndGo());
     await until("Paste and Go opens the clipboard's address", async () => viewOf(await active()).webContents.getURL() === "https://tabs.example/pasted");
 
     // Cmd-Option-ArrowRight selects the neighbouring tab and stays at the end.
@@ -1635,15 +1635,15 @@ async function verifyTabInteractions(window, js) {
     assert.equal((await active()).id, atEnd.id, "the last tab stays selected");
 
     // Closing a tab returns to the tab that opened it; otherwise to its right-hand neighbour.
-    await js((id) => window.oab.tabs.activate(id), first.id);
+    await js((id) => window.piBrowser.tabs.activate(id), first.id);
     await viewOf(first).webContents.executeJavaScript("void window.open('https://tabs.example/popup', 'p')");
     await until("the popup becomes the active tab", async () => (await active()).url === "https://tabs.example/popup");
     const popup = await active();
-    await js((id) => window.oab.tabs.close(id), popup.id);
+    await js((id) => window.piBrowser.tabs.close(id), popup.id);
     assert.equal((await active()).id, first.id, "closing a popup returns to the tab that opened it");
-    const neighbour = await js(() => window.oab.tabs.navigate("https://tabs.example/neighbour", "foreground-tab"));
-    await js((id) => window.oab.tabs.activate(id), first.id);
-    await js((id) => window.oab.tabs.close(id), first.id);
+    const neighbour = await js(() => window.piBrowser.tabs.navigate("https://tabs.example/neighbour", "foreground-tab"));
+    await js((id) => window.piBrowser.tabs.activate(id), first.id);
+    await js((id) => window.piBrowser.tabs.close(id), first.id);
     assert.equal((await active()).id, neighbour.id, "closing a tab selects the one to its right");
 
     // The link under the pointer is shown in a native bubble view docked at the page's bottom-left, as in Chrome.
@@ -1684,7 +1684,7 @@ async function verifyTabInteractions(window, js) {
     // A point on the display but outside every window: where a tab would be dropped to tear it off.
     const work = screen.getPrimaryDisplay().workArea;
     const outside = { x: work.x + 8, y: work.y + work.height - 8 };
-    await js((id, point) => window.oab.tabs.dragEnd(id, point.x, point.y), dragged.id, outside).catch((error) => console.log("DRAG-ERR", error.message));
+    await js((id, point) => window.piBrowser.tabs.dragEnd(id, point.x, point.y), dragged.id, outside).catch((error) => console.log("DRAG-ERR", error.message));
     await until("a tab dropped off the window gets its own", () => openWindows().length === windowsBeforeDrag + 1);
     const torn = openWindows().find((win) => win !== window);
     await until("the torn-off window shows the tab's address", () => torn.contentView.children.some((child) => child.webContents?.getURL() === "https://tabs.example/neighbour" && child.getVisible()));
@@ -1693,8 +1693,8 @@ async function verifyTabInteractions(window, js) {
 
     // Dropped onto another window, the tab joins it the same way.
     const bounds = window.getBounds();
-    const tornTab = await torn.webContents.executeJavaScript("window.oab.tabs.list().then((list) => list.find((tab) => tab.active).id)");
-    await torn.webContents.executeJavaScript(`window.oab.tabs.dragEnd(${JSON.stringify(tornTab)}, ${bounds.x + 200}, ${bounds.y + 200})`).catch((error) => console.log("DRAG-ERR", error.message));
+    const tornTab = await torn.webContents.executeJavaScript("window.piBrowser.tabs.list().then((list) => list.find((tab) => tab.active).id)");
+    await torn.webContents.executeJavaScript(`window.piBrowser.tabs.dragEnd(${JSON.stringify(tornTab)}, ${bounds.x + 200}, ${bounds.y + 200})`).catch((error) => console.log("DRAG-ERR", error.message));
     await until("a tab dropped on a window joins it", () => window.contentView.children.some((child) => child.webContents?.getURL() === "https://tabs.example/neighbour" && child.getVisible()));
     await until("the window it left closes with its last tab", () => torn.isDestroyed());
 
@@ -1712,8 +1712,8 @@ async function verifyTabInteractions(window, js) {
   } finally {
     protocol.unhandle("https");
     for (const win of openWindows()) if (win !== window) win.close();
-    const remaining = await js(() => window.oab.tabs.list());
-    await js((id) => window.oab.tabs.closeOthers(id), remaining[0].id);
+    const remaining = await js(() => window.piBrowser.tabs.list());
+    await js((id) => window.piBrowser.tabs.closeOthers(id), remaining[0].id);
     // The shell's own attached views (omnibox suggestions, status bubble) stay and keep their document; only tab views are reloaded.
     await Promise.all(window.contentView.children.filter(isPageView(window))
       .map((child) => child.webContents.loadFile(join(__dirname, "pages", "tab-a.html"))));
@@ -1774,7 +1774,7 @@ async function verifyThemePreference(js, settingsFile) {
     assert.equal(JSON.parse(await readFile(settingsFile, "utf8")).theme, preference);
   }
 
-  const invalidThemeError = await js(() => window.oab.settings.setTheme("invalid").then(() => "", (error) => error.message));
+  const invalidThemeError = await js(() => window.piBrowser.settings.setTheme("invalid").then(() => "", (error) => error.message));
   assert.match(invalidThemeError, /Invalid theme preference/);
   assert.equal(nativeTheme.themeSource, "dark", "invalid values do not change the active theme");
   await closeSettings();
@@ -1784,7 +1784,7 @@ async function verifyThemePreference(js, settingsFile) {
 }
 
 async function verifyThemeRestart(settingsFile) {
-  const profile = await mkdtemp(join(tmpdir(), "oab-theme-restart-"));
+  const profile = await mkdtemp(join(tmpdir(), "pibrowser-theme-restart-"));
   try {
     // Reuse the actual saved settings in a separate profile so both Electron processes can run safely.
     await copyFile(settingsFile, join(profile, "settings.json"));
@@ -1805,12 +1805,12 @@ async function verifyRestoredTheme(profile) {
 }
 
 async function verifyBundledTopTabs(js) {
-  const slot = '[data-product-region="window.topTabs"][data-product-plugin="oab.top-tabs"]';
+  const slot = '[data-product-region="window.topTabs"][data-product-plugin="pibrowser.top-tabs"]';
   await until("bundled top tabs ready on a clean profile", () => js((slot) => Boolean(document.querySelector(`${slot} .strip-tab.active`)), slot).catch(() => false));
-  assert.deepEqual((await js(() => window.oab.plugins.view())).installed, [], "built-in tabs need no external installation");
+  assert.deepEqual((await js(() => window.piBrowser.plugins.view())).installed, [], "built-in tabs need no external installation");
   const clickNew = () => js((slot) => document.querySelector(`${slot} .tab-new`).click(), slot);
   const count = (length) => js((slot, length) => document.querySelectorAll(`${slot} .strip-tab`).length === length, slot, length);
-  const activeTab = () => js(async () => (await window.oab.tabs.list()).find((tab) => tab.active)?.id);
+  const activeTab = () => js(async () => (await window.piBrowser.tabs.list()).find((tab) => tab.active)?.id);
   const key = (key) => js((key) => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })), key);
   const original = await activeTab();
   await clickNew();
@@ -1843,15 +1843,15 @@ async function verifyBundledTopTabs(js) {
     }, slot, targetId, after);
     return accepted;
   };
-  const second = await js(async () => (await window.oab.tabs.list()).find((tab) => !tab.active)?.id);
+  const second = await js(async () => (await window.piBrowser.tabs.list()).find((tab) => !tab.active)?.id);
   assert(await dragTab(second, original, false), "top tab drag sets an insertion target");
   await until("top tabs reorder before an adjacent tab", () => js(async (first, second) => {
-    const ids = (await window.oab.tabs.list()).map(({ id }) => id);
+    const ids = (await window.piBrowser.tabs.list()).map(({ id }) => id);
     return ids[0] === second && ids[1] === first;
   }, original, second));
   assert(await dragTab(second, original, true), "top tab drag supports the trailing insertion target");
   await until("top tabs restore their original order", () => js(async (first, second) => {
-    const ids = (await window.oab.tabs.list()).map(({ id }) => id);
+    const ids = (await window.piBrowser.tabs.list()).map(({ id }) => id);
     return ids[0] === first && ids[1] === second;
   }, original, second));
   await js((slot) => document.querySelector(`${slot} .strip-tab:last-of-type .close`).click(), slot);
@@ -1860,14 +1860,14 @@ async function verifyBundledTopTabs(js) {
   await until("two shell tabs for the remaining checks", () => count(2));
 }
 
-const verticalTabsSlot = '[data-product-region="window.verticalTabs"][data-product-plugin="oab.vertical-tabs"]';
+const verticalTabsSlot = '[data-product-region="window.verticalTabs"][data-product-plugin="pibrowser.vertical-tabs"]';
 const topTabsSlot = '[data-product-region="window.topTabs"]';
 
 async function verifyBundledVerticalTabs(js) {
   const viewAction = (label) => Menu.getApplicationMenu().items.find((item) => item.label === "View").submenu.items.find((item) => item.label === label);
   const rail = `${verticalTabsSlot} .rail`;
   const click = (selector) => js((selector) => document.querySelector(selector).click(), selector);
-  const activeTab = () => js(async () => (await window.oab.tabs.list()).find((tab) => tab.active)?.id);
+  const activeTab = () => js(async () => (await window.piBrowser.tabs.list()).find((tab) => tab.active)?.id);
   const count = (length) => js((rail, length) => document.querySelectorAll(`${rail} .rail-tab`).length === length, rail, length);
   const original = await activeTab();
   viewAction("Show Vertical Tabs").click();
@@ -1951,7 +1951,7 @@ async function verifyShellUi(window, js) {
     document.activeElement?.matches('.agent-head button[aria-label="展开历史会话"]')));
 
   // The remaining panel checks exercise the ordinary sidebar rather than the full-page new tab.
-  await js(() => window.oab.tabs.navigate("data:text/html,<title>Shell UI test</title>"));
+  await js(() => window.piBrowser.tabs.navigate("data:text/html,<title>Shell UI test</title>"));
   await until("ordinary page restores the sidebar presentation", () => js(() => Boolean(document.querySelector(".agent-panel:not(.new-tab)"))));
 
   const search = '.agent-head button[aria-label="搜索对话"]';
@@ -1990,9 +1990,9 @@ async function verifyShellUi(window, js) {
   await until("history exit copy unmounts", () => js(() => !document.querySelector(".history")));
 
   await focus(".omnibox input");
-  const active = await js(async () => (await window.oab.tabs.list()).find((tab) => tab.active).id);
+  const active = await js(async () => (await window.piBrowser.tabs.list()).find((tab) => tab.active).id);
   await key("Tab", { ctrlKey: true });
-  await until("keyboard tab switch", () => js(async (id) => (await window.oab.tabs.list()).find((tab) => tab.active).id !== id, active));
+  await until("keyboard tab switch", () => js(async (id) => (await window.piBrowser.tabs.list()).find((tab) => tab.active).id !== id, active));
   assert(await focused(".omnibox input"), "tab switching preserves address focus");
 
   const views = window.contentView.children.filter(isPageView(window));
@@ -2029,7 +2029,7 @@ async function verifyShellUi(window, js) {
           document.activeElement?.matches('[role="dialog"]') &&
           getComputedStyle(document.querySelector('.site-panel header button')).outlineStyle === "none" &&
           document.querySelector('[role="dialog"]').textContent.includes("site.example") &&
-          !window.oab && document.querySelector('[role="dialog"]').scrollHeight <= innerHeight`);
+          !window.piBrowser && document.querySelector('[role="dialog"]').scrollHeight <= innerHeight`);
       });
       return floatingView();
     };
@@ -2093,7 +2093,7 @@ async function verifyShellUi(window, js) {
   // The native page view follows the same rule: flush with the header while the bar is not drawn.
   await until("empty bookmarks bar stays hidden with the preference on", async () => !await js(() => document.querySelector(".bookmarks-bar")) &&
     page.getBounds().y === await js(() => document.querySelector(".topbar").getBoundingClientRect().bottom));
-  await js(() => window.oab.bookmarks.add("示例站点", "https://example.com/", ""));
+  await js(() => window.piBrowser.bookmarks.add("示例站点", "https://example.com/", ""));
   await until("first bookmark reveals the bar", async () => await js(() => Boolean(document.querySelector(".bookmarks-bar"))) &&
     page.getBounds().y === await js(() => document.querySelector(".bookmarks-bar").getBoundingClientRect().bottom));
   for (const vertical of [false, true]) {
@@ -2114,7 +2114,7 @@ async function verifyShellUi(window, js) {
         await until(`${theme} color scheme`, () => js((theme) => matchMedia(`(prefers-color-scheme: ${theme})`).matches, theme));
         for (const width of [280, 360, 560, 708]) {
           window.setContentSize(width === 560 ? 940 : 1180, 690);
-          await js((width) => window.oab.shell.setPanelWidth(width), width);
+          await js((width) => window.piBrowser.shell.setPanelWidth(width), width);
           await until(`${layout}, bookmarks ${bookmarks}, ${theme}: sidebar ${width} and native alignment`, async () => {
             const shell = await js(() => {
               const sidebar = document.querySelector(".sidebar").getBoundingClientRect();
@@ -2215,23 +2215,23 @@ async function verifyShellUi(window, js) {
     const grip = document.querySelector(".panel-resizer");
     return sidebar.width === width && sidebar.left === pageRight && Number(grip.getAttribute("aria-valuemax")) === max;
   }, width, max, page.getBounds().x + page.getBounds().width);
-  await js(() => window.oab.shell.setPanelWidth(344));
+  await js(() => window.piBrowser.shell.setPanelWidth(344));
   await until("sidebar restores its normal width", () => panelAligned(344, 708));
   await focus(".panel-resizer");
   window.webContents.sendInputEvent({ type: "keyDown", keyCode: "End" });
   window.webContents.sendInputEvent({ type: "keyUp", keyCode: "End" });
   await until("End also reaches the current 60% limit", () => panelAligned(708, 708));
-  await js(() => window.oab.shell.setPanelWidth(2000));
+  await js(() => window.piBrowser.shell.setPanelWidth(2000));
   assert(await panelAligned(708, 708), "the main process clamps a width above 60%");
   window.setContentSize(801, 690);
   await until("narrower windows clamp the sidebar and native view together", () => panelAligned(480, 480));
   window.setContentSize(1180, 690);
   await until("growing the window restores the preferred width", () => panelAligned(708, 708));
-  await js(() => window.oab.shell.setPanelWidth(344));
+  await js(() => window.piBrowser.shell.setPanelWidth(344));
   await until("sidebar returns to its working width", () => panelAligned(344, 708));
   // The shell toggle animates native page bounds and the React sidebar together. Check a frame in
   // flight, a quick reversal from that frame, and reduced motion's immediate final geometry.
-  await js(() => window.oab.shell.togglePanel(true));
+  await js(() => window.piBrowser.shell.togglePanel(true));
   const firstHideWidth = await js(() => document.querySelector(".sidebar").getBoundingClientRect().width);
   assert(firstHideWidth > 280 && firstHideWidth <= 344,
     `the first hide frame stays near the visible width instead of flashing closed (got ${firstHideWidth})`);
@@ -2240,13 +2240,13 @@ async function verifyShellUi(window, js) {
     return width > 0 && width < 344 && document.querySelector(".sidebar").getBoundingClientRect().left === pageRight &&
       document.querySelector(".sidebar").inert === false && document.querySelector(".agent-panel").inert;
   }, page.getBounds().x + page.getBounds().width));
-  await js(() => window.oab.shell.togglePanel(true));
+  await js(() => window.piBrowser.shell.togglePanel(true));
   await until("quick sidebar reversal continues from the in-flight width", () => js(() => {
     const sidebar = document.querySelector(".sidebar");
     return sidebar.getBoundingClientRect().width > 0 && !document.querySelector(".agent-panel").inert;
   }));
   await until("quick sidebar reversal settles fully open", () => panelAligned(344, 708));
-  await js(() => window.oab.shell.togglePanel(false));
+  await js(() => window.piBrowser.shell.togglePanel(false));
   assert(await js((pageRight, contentWidth) =>
     document.querySelector("#agent-sidebar").hidden && document.querySelector(".chat-toggle").getAttribute("aria-pressed") === "false" &&
     pageRight === contentWidth,
@@ -2254,7 +2254,7 @@ async function verifyShellUi(window, js) {
   "reduced-motion sidebar hide is immediate and aligns the native page");
   await until("closed toggle restores the product mark", () => js(() =>
     Number(getComputedStyle(document.querySelector(".chat-toggle-logo")).opacity) === 1));
-  await js(() => window.oab.shell.togglePanel(false));
+  await js(() => window.piBrowser.shell.togglePanel(false));
   await until("reduced-motion sidebar show is immediate and aligned", () => panelAligned(344, 708));
   await until("the open sidebar toggle shows its collapse glyph", () => js(() =>
     Number(getComputedStyle(document.querySelector(".chat-toggle .toolbar-icon")).opacity) === 1));
@@ -2290,7 +2290,7 @@ async function verifyParallelConversations(window, js, until) {
   ipcMain.removeHandler("agent:prompt");
   ipcMain.handle("agent:prompt", () => Promise.resolve(`synthetic-${++seq}`));
   // A fresh blank tab guarantees the full-page panel (and its event subscription) is mounted.
-  await js(() => window.oab.tabs.create());
+  await js(() => window.piBrowser.tabs.create());
   await until("parallel test tab ready", () => js(() => Boolean(document.querySelector(".agent-panel.new-tab.empty [role='textbox'][aria-label='输入任务']"))));
   const send = (taskId, event) => window.webContents.send("agent:event", taskId, event);
   const thread = () => js(() => ({
@@ -2387,10 +2387,10 @@ async function verifyPerTabConversations(window, js, until) {
   const { ipcMain } = require("electron");
   ipcMain.removeHandler("agent:prompt");
   ipcMain.handle("agent:prompt", () => Promise.resolve("synthetic-per-tab"));
-  const list = () => js(async () => (await window.oab.tabs.list()).map((tab) => ({ id: tab.id, active: tab.active })));
-  await js(() => window.oab.tabs.create());
+  const list = () => js(async () => (await window.piBrowser.tabs.list()).map((tab) => ({ id: tab.id, active: tab.active })));
+  await js(() => window.piBrowser.tabs.create());
   const home = (await list()).find((tab) => tab.active).id;
-  await js(() => window.oab.tabs.create());
+  await js(() => window.piBrowser.tabs.create());
   const chat = (await list()).find((tab) => tab.active).id;
   await until("second blank tab starts a fresh conversation", () => js(() => Boolean(document.querySelector(".agent-panel.new-tab.empty"))));
   const send = (taskId, event) => window.webContents.send("agent:event", taskId, event);
@@ -2402,12 +2402,12 @@ async function verifyPerTabConversations(window, js, until) {
   send("synthetic-per-tab", { kind: "message", text: "B 页的回复" });
   await until("the conversation appears on its own tab", () => js(() => document.querySelector(".agent-log").textContent.includes("B 页的回复")));
   // Switch back to the blank tab that never sent anything: it must stay in its default state.
-  await js((id) => window.oab.tabs.activate(id), home);
+  await js((id) => window.piBrowser.tabs.activate(id), home);
   await until("the untouched tab keeps its default state", () => js(() => Boolean(document.querySelector(".agent-panel.new-tab.empty")) &&
     !document.querySelector(".agent-log").textContent.includes("B 页的回复")));
   assert(await js(() => document.querySelector(".agent-thread").dataset.taskId === undefined), "the untouched tab shows no task");
   // Switching back to the second tab shows its own conversation, not a fresh draft.
-  await js((id) => window.oab.tabs.activate(id), chat);
+  await js((id) => window.piBrowser.tabs.activate(id), chat);
   await until("the conversation returns with its tab", () => js(() => document.querySelector(".agent-log").textContent.includes("B 页的回复") &&
     document.querySelector(".agent-thread").dataset.taskId === "synthetic-per-tab"));
   send("synthetic-per-tab", { kind: "done", id: 9, text: "B 页的回复", sessionFile: "per-tab.jsonl" });
@@ -2440,9 +2440,9 @@ async function verifyPendingAddress(page, js) {
   protocol.handle("https", (request) => request.url === url
     ? new Promise((resolve) => { answer = resolve; })
     : new Response("<!doctype html><title>Recovered</title>", { headers: { "Content-Type": "text/html" } }));
-  const active = () => js(async () => (await window.oab.tabs.list()).find((tab) => tab.active));
+  const active = () => js(async () => (await window.piBrowser.tabs.list()).find((tab) => tab.active));
   try {
-    await js((url) => window.oab.tabs.navigate(url), url);
+    await js((url) => window.piBrowser.tabs.navigate(url), url);
     await until("a navigation that has not committed yet shows its address in the omnibox", async () =>
       page.webContents.isLoading() && page.webContents.getURL().startsWith("file:") &&
       (await active()).url === url && await js(() => document.querySelector(".omnibox input").value === "slow.example/article?page=2"));
@@ -2469,7 +2469,7 @@ async function verifyNavigationError(page, js) {
     }
     return new Response("<!doctype html><title>Recovered</title><p>Page loaded</p>", { headers: { "Content-Type": "text/html" } });
   });
-  const active = () => js(async () => (await window.oab.tabs.list()).find((tab) => tab.active));
+  const active = () => js(async () => (await window.piBrowser.tabs.list()).find((tab) => tab.active));
   const errorVisible = () => js((url) => {
     const error = document.querySelector(".navigation-error");
     const address = document.querySelector(".omnibox input");
@@ -2477,14 +2477,14 @@ async function verifyNavigationError(page, js) {
       address.value === url && !document.querySelector(".site-trigger");
   }, url);
   try {
-    await js((url) => window.oab.tabs.navigate(url), url);
+    await js((url) => window.piBrowser.tabs.navigate(url), url);
     await until("failed navigation keeps the target URL and renders a retry action", async () => !page.getVisible() && await errorVisible());
     assert.equal((await active()).url, url);
-    assert(!(await js(() => window.oab.browserHistory.list())).some((entry) => entry.url === url), "failed requests are not saved as visits");
-    await js(() => window.oab.tabs.back());
+    assert(!(await js(() => window.piBrowser.browserHistory.list())).some((entry) => entry.url === url), "failed requests are not saved as visits");
+    await js(() => window.piBrowser.tabs.back());
     await until("Back restores the previous page and clears the error", async () => page.getVisible() && !page.webContents.isLoading() &&
       (await active()).url.startsWith("file:") && !(await active()).navigationError);
-    await js(() => window.oab.tabs.forward());
+    await js(() => window.piBrowser.tabs.forward());
     await until("Forward returns directly to the failure without a synthetic history entry", async () => !page.getVisible() && await errorVisible());
 
     const beforeReload = attempts;
@@ -2494,7 +2494,7 @@ async function verifyNavigationError(page, js) {
     await js(() => document.querySelector(".navigation-error button").click());
     await until("retry recovers at the same URL", async () => page.getVisible() && !page.webContents.isLoading() &&
       page.webContents.getURL() === url && !(await active()).navigationError);
-    await js(() => window.oab.tabs.back());
+    await js(() => window.piBrowser.tabs.back());
     await until("retry did not add any extra Back step", async () => page.getVisible() && !page.webContents.isLoading() &&
       (await active()).url.startsWith("file:"));
   } finally {
@@ -2591,10 +2591,10 @@ async function verifyAgentScrolling(window, js) {
     const block = document.querySelector(selector);
     return block.clientHeight > 0 && block.scrollHeight > block.clientHeight;
   }, detail));
-  if (process.env.OAB_AI_SCREENSHOT_DIR) {
+  if (process.env.PI_BROWSER_AI_SCREENSHOT_DIR) {
     await js(() => document.querySelector(".tool-node")?.scrollIntoView({ block: "center" }));
     await new Promise((resolve) => setTimeout(resolve, 200));
-    await writeWindowCapture(join(process.env.OAB_AI_SCREENSHOT_DIR, "execution-node.png"), window);
+    await writeWindowCapture(join(process.env.PI_BROWSER_AI_SCREENSHOT_DIR, "execution-node.png"), window);
   }
 
   const position = (selector) => js((selector) => {
@@ -2666,7 +2666,7 @@ async function verifyMarkdownBlocks(window, js) {
     "Text with ~~gone~~ and bare https://example.com/path, plus [OpenAI](https://openai.com).", "",
     "- [ ] todo one", "- [x] todo two", "",
     "```python", code, "```", "",
-    "| Feature | OAB |", "| --- | --- |", "| Code copy | yes |",
+    "| Feature | PI 浏览器 |", "| --- | --- |", "| Code copy | yes |",
   ].join("\n");
   const send = (event) => window.webContents.send("agent:event", null, event);
   send({ kind: "message", text });
@@ -2721,7 +2721,7 @@ async function verifyMarkdownBlocks(window, js) {
   await js(`() => (${rootOf("PYTHON")}).querySelector('button[aria-label="下载代码"]').click()`);
   let saved = null;
   await until("code download reaches the download manager", async () => {
-    saved = (await js(() => window.oab.downloads.list())).find(savedAs("code.py"));
+    saved = (await js(() => window.piBrowser.downloads.list())).find(savedAs("code.py"));
     return Boolean(saved);
   });
   assert.equal(await readFile(saved.savePath, "utf8"), code, "the saved file holds the raw code");
@@ -2729,15 +2729,15 @@ async function verifyMarkdownBlocks(window, js) {
   await captureCopies();
   await js(`() => (${rootOf("PYTHON")}).querySelector('button[aria-label="复制表格"]').click()`);
   await until("copy table puts Markdown source on the clipboard", () => js((expected) => window.__copied[0] === expected,
-    "| Feature | OAB |\n| --- | --- |\n| Code copy | yes |"));
+    "| Feature | PI 浏览器 |\n| --- | --- |\n| Code copy | yes |"));
 
   await js(`() => (${rootOf("PYTHON")}).querySelector('button[aria-label="下载表格为 CSV"]').click()`);
   let csv = null;
   await until("table CSV download reaches the download manager", async () => {
-    csv = (await js(() => window.oab.downloads.list())).find(savedAs("table.csv"));
+    csv = (await js(() => window.piBrowser.downloads.list())).find(savedAs("table.csv"));
     return Boolean(csv);
   });
-  assert.equal(await readFile(csv.savePath, "utf8"), '\uFEFF"Feature","OAB"\n"Code copy","yes"', "CSV has a byte-order mark and quoted cells");
+  assert.equal(await readFile(csv.savePath, "utf8"), '\uFEFF"Feature","PI 浏览器"\n"Code copy","yes"', "CSV has a byte-order mark and quoted cells");
   await Promise.all([unlink(saved.savePath), unlink(csv.savePath)]);
 
   await js(`() => (${rootOf("PYTHON")}).querySelector('button[aria-label="展开表格"]').click()`);
@@ -2778,7 +2778,7 @@ async function verifyMarkdownBlocks(window, js) {
 // pointer intent, and stale reports about replaced rows are dropped.
 async function verifyOmniboxSuggestions(window, js) {
   const pageUrl = `file://${join(__dirname, "pages", "tab-a.html")}`;
-  await js((url) => window.oab.tabs.create(url), pageUrl);
+  await js((url) => window.piBrowser.tabs.create(url), pageUrl);
   let page = null;
   await until("local page opens in a visible tab view", () => {
     page = window.contentView.children.find((child) => child.getVisible() && child.webContents?.getURL().includes("tab-a.html")) ?? null;
@@ -2800,19 +2800,19 @@ async function verifyOmniboxSuggestions(window, js) {
     on: row.classList.contains("on"), history: Boolean(row.querySelector(".suggest-remove")),
   }))`);
   const rows = [
-    { kind: "history", text: "OAB first page", url: "https://first.example/", id: 11 },
-    { kind: "history", text: "https://second.example/oab", url: "https://second.example/oab", id: 12 },
+    { kind: "history", text: "pibrowser first page", url: "https://first.example/", id: 11 },
+    { kind: "history", text: "https://second.example/pibrowser", url: "https://second.example/oab", id: 12 },
   ];
   const removed = [];
   ipcMain.removeHandler("omnibox:suggest");
   ipcMain.removeHandler("omnibox:search-suggest");
   ipcMain.removeHandler("omnibox:remove-history");
   ipcMain.handle("omnibox:suggest", (_e, query) => rows.filter((row) => row.text.toLowerCase().includes(String(query).toLowerCase())));
-  ipcMain.handle("omnibox:search-suggest", () => [{ kind: "suggest", text: "oab engine suggestion" }]);
+  ipcMain.handle("omnibox:search-suggest", () => [{ kind: "suggest", text: "pibrowser engine suggestion" }]);
   ipcMain.handle("omnibox:remove-history", (_e, id) => { removed.push(id); rows.splice(rows.findIndex((row) => row.id === id), 1); });
   try {
     const pageBounds = page.getBounds();
-    await type("oab");
+    await type("pibrowser");
     await until("suggestions open in a native view above the page", async () => {
       const view = suggestionView();
       return view?.getVisible() && await view.webContents.executeJavaScript('document.querySelectorAll(".suggest-row").length === 3');
@@ -2826,12 +2826,12 @@ async function verifyOmniboxSuggestions(window, js) {
       bounds.x < pageBounds.x + pageBounds.width && bounds.x + bounds.width > pageBounds.x, "the suggestions overlap the page area");
     assert(window.contentView.children.indexOf(view) > window.contentView.children.indexOf(page), "the suggestions view is stacked above the page view");
     assert(page.getVisible() && page.getBounds().y === pageBounds.y, "the page stays visible and in place under the suggestions");
-    assert(await view.webContents.executeJavaScript('!window.oab && document.querySelector("[role=listbox]").getAttribute("aria-label") === "地址与搜索建议"'),
+    assert(await view.webContents.executeJavaScript('!window.piBrowser && document.querySelector("[role=listbox]").getAttribute("aria-label") === "地址与搜索建议"'),
       "the suggestions view has the listbox and no shell APIs");
     assert.deepEqual(await shownRows(view), [
-      { text: "OAB first page", bold: "OAB", on: false, history: true },
-      { text: "https://second.example/oab", bold: "oab", on: false, history: true },
-      { text: "oab engine suggestion", bold: "oab", on: false, history: false },
+      { text: "pibrowser first page", bold: "pibrowser", on: false, history: true },
+      { text: "https://second.example/pibrowser", bold: "pibrowser", on: false, history: true },
+      { text: "pibrowser engine suggestion", bold: "pibrowser", on: false, history: false },
     ], "history rows come first, the draft is bolded, and only history rows offer removal");
     await js(() => document.querySelector(".omnibox input").focus());
     await key("ArrowDown");
@@ -2851,25 +2851,25 @@ async function verifyOmniboxSuggestions(window, js) {
     view2.webContents.sendInputEvent({ type: "mouseDown", button: "left", clickCount: 1, x: 40, y: Math.round(height - 7 - 30 / 2) });
     view2.webContents.sendInputEvent({ type: "mouseUp", button: "left", clickCount: 1, x: 40, y: Math.round(height - 7 - 30 / 2) });
     // The network is not part of this check: the navigation starting is the proof of the click.
-    assert.equal(await navigated, "https://www.google.com/search?q=oab%20engine%20suggestion", "clicking a search suggestion searches for it");
+    assert.equal(await navigated, "https://www.google.com/search?q=pibrowser%20engine%20suggestion", "clicking a search suggestion searches for it");
     page.webContents.stop();
     await until("the chosen suggestion closes the suggestions view", async () => !suggestionView()?.getVisible() && !(await focusedInput()));
 
-    await type("oab");
+    await type("pibrowser");
     await until("typing reopens the suggestions view", async () => {
       const reopened = suggestionView();
       return reopened?.getVisible() && await reopened.webContents.executeJavaScript('document.querySelectorAll(".suggest-row").length === 3');
     });
     await suggestionView().webContents.executeJavaScript('document.querySelector(".suggest-remove").click()');
     await until("the row's remove button deletes that history entry and row", async () =>
-      (await shownRows(suggestionView())).map((row) => row.text).join() === "https://second.example/oab,oab engine suggestion");
+      (await shownRows(suggestionView())).map((row) => row.text).join() === "https://second.example/pibrowser,pibrowser engine suggestion");
     assert.deepEqual(removed, [11], "removal goes through the history store");
     // A press in the view moved native focus to it; the shell must hold it again for typing and keys.
     await until("removing a row returns keyboard focus to the address bar", () => js(() => document.hasFocus() && document.activeElement?.matches(".omnibox input")));
-    assert(await js(() => document.querySelector(".omnibox input").value === "oab"), "returning focus keeps the typed draft");
+    assert(await js(() => document.querySelector(".omnibox input").value === "pibrowser"), "returning focus keeps the typed draft");
     await key("Escape");
     await until("Escape closes the suggestions and keeps the typed text", async () => !suggestionView()?.getVisible() &&
-      await js(() => document.querySelector(".omnibox input").value === "oab"));
+      await js(() => document.querySelector(".omnibox input").value === "pibrowser"));
 
     await type("oa");
     const closed = (label) => until(label, async () => !suggestionView()?.getVisible() &&

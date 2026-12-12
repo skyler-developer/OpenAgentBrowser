@@ -54,7 +54,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   customProviders: [],
   provider: { id: "deepseek", name: "DeepSeek", model: "deepseek-flash" },
   defaultMode: "chat",
-  workspaceDir: join(homedir(), "Downloads", "OpenAgentBrowser"),
+  workspaceDir: join(homedir(), "Downloads", "PI 浏览器"),
   blockedSites: [],
   warnBeforeQuit: false,
   searchEngine: "google",
@@ -66,6 +66,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   panelWidth: LAYOUT.sidebarWidth,
   historyColumnWidth: HISTORY_COLUMN_WIDTH.default,
 };
+
+/** The deliverables directory's default while the product identifier was still OpenAgentBrowser. */
+const LEGACY_DEFAULT_WORKSPACE_DIR = join(homedir(), "Downloads", "OpenAgentBrowser");
 
 export function isThemePreference(value: unknown): value is ThemePreference {
   return value === "system" || value === "light" || value === "dark";
@@ -203,6 +206,9 @@ export class SettingsStore {
       panelWidth: typeof parsed.panelWidth === "number" && Number.isFinite(parsed.panelWidth) ? parsed.panelWidth : DEFAULT_SETTINGS.panelWidth,
       theme: isThemePreference(parsed.theme) ? parsed.theme : DEFAULT_SETTINGS.theme,
       historyColumnWidth: clampHistoryColumnWidth(parsed.historyColumnWidth),
+      // A deliverables directory that still equals the pre-rename default follows the new default;
+      // any other directory is the user's own choice and stays (ADR 0023).
+      ...(parsed.workspaceDir === LEGACY_DEFAULT_WORKSPACE_DIR ? { workspaceDir: DEFAULT_SETTINGS.workspaceDir } : {}),
     };
     this.migrateSecrets(parsed.provider?.id ?? selectedModel.providerId);
     return settings;

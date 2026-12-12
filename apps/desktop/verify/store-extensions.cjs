@@ -9,7 +9,7 @@ const { join } = require("node:path");
 const { promisify } = require("node:util");
 
 const execFileAsync = promisify(execFile);
-const REPORT_PATH = "/tmp/oab-chrome-store-compatibility.json";
+const REPORT_PATH = "/tmp/pibrowser-chrome-store-compatibility.json";
 const EXTENSIONS = {
   ublock: "ddkjiahejlhfcafbddmgiahcphecmpfh",
   darkReader: "eimadpbcbfnmbkopoojfekhnkhdbieeh",
@@ -27,7 +27,7 @@ async function until(label, predicate, timeout = 25_000) {
 
 async function orchestrate() {
   const electron = require("electron");
-  const profile = await mkdtemp(join(tmpdir(), "oab-store-extensions-"));
+  const profile = await mkdtemp(join(tmpdir(), "pibrowser-store-extensions-"));
   const server = http.createServer((_request, response) => {
     response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
     response.end("<!doctype html><title>Dark Reader target</title><style>body{background:#fff;color:#111}</style><main><h1>Readable page</h1><p>Dark Reader compatibility target.</p></main>");
@@ -72,24 +72,24 @@ async function runStage(stage, profile, baseUrl) {
     await until("browser shell", () => BrowserWindow.getAllWindows().some((win) => win.webContents.getURL().includes("/renderer/")));
     const shellWindow = BrowserWindow.getAllWindows().find((win) => win.webContents.getURL().includes("/renderer/"));
     const js = (fn, ...args) => shellWindow.webContents.executeJavaScript(`(${fn})(...${JSON.stringify(args)})`);
-    const view = () => js(() => window.oab.chromeExtensions.view());
-    const mainSession = session.fromPartition("persist:oab-main");
+    const view = () => js(() => window.piBrowser.chromeExtensions.view());
+    const mainSession = session.fromPartition("persist:pibrowser-main");
     const entry = async (id) => (await view()).entries.find((item) => item.id === id);
     const waitEntry = async (id) => {
       await until(`extension ${id}`, async () => Boolean(await entry(id)));
       return entry(id);
     };
     const createTab = async (url) => {
-      const summary = await js((url) => window.oab.tabs.create(url), url);
+      const summary = await js((url) => window.piBrowser.tabs.create(url), url);
       const contents = webContents.fromId(summary.webContentsId);
       await until(`tab loaded ${url}`, () => !contents.isDestroyed() && !contents.isLoading());
       return { summary, contents };
     };
     const openOptions = async (id) => {
-      await js((id) => window.oab.chromeExtensions.openOptions(id), id);
-      await until(`options ${id}`, () => js((id) => window.oab.tabs.list().then((tabs) =>
+      await js((id) => window.piBrowser.chromeExtensions.openOptions(id), id);
+      await until(`options ${id}`, () => js((id) => window.piBrowser.tabs.list().then((tabs) =>
         tabs.find((tab) => tab.active)?.url.startsWith(`chrome-extension://${id}/`)), id));
-      const tabs = await js(() => window.oab.tabs.list());
+      const tabs = await js(() => window.piBrowser.tabs.list());
       const active = tabs.find((tab) => tab.active);
       const contents = webContents.fromId(active.webContentsId);
       await until(`options loaded ${id}`, () => !contents.isLoading());
@@ -181,9 +181,9 @@ async function runStage(stage, profile, baseUrl) {
       await until("immersive translate service worker", () => Object.values(mainSession.serviceWorkers.getAllRunning())
         .some((worker) => worker.scope.startsWith(`chrome-extension://${EXTENSIONS.immersiveTranslate}/`)));
 
-      await js((id) => window.oab.tabs.list().then((tabs) => {
+      await js((id) => window.piBrowser.tabs.list().then((tabs) => {
         const target = tabs.find((tab) => tab.url.startsWith("http://127.0.0.1:"));
-        return window.oab.tabs.activate(target.id);
+        return window.piBrowser.tabs.activate(target.id);
       }), EXTENSIONS.darkReader);
       shellWindow.focus();
       await until("Dark Reader toolbar action", () => js((id) => {
@@ -242,7 +242,7 @@ async function runStage(stage, profile, baseUrl) {
       accept = true;
       await removeFromStore();
       assert.equal(await entry(EXTENSIONS.ublock), undefined);
-      for (const id of [EXTENSIONS.darkReader, EXTENSIONS.immersiveTranslate]) await js((id) => window.oab.chromeExtensions.uninstall(id), id);
+      for (const id of [EXTENSIONS.darkReader, EXTENSIONS.immersiveTranslate]) await js((id) => window.piBrowser.chromeExtensions.uninstall(id), id);
       assert.deepEqual((await view()).entries, []);
       const report = { ...previous, restartRestored: true, storeUninstall: true, storeRemovalCancellationAndConfirmation: true };
       await writeFile(REPORT_PATH, JSON.stringify(report, null, 2));

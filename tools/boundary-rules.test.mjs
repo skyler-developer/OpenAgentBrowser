@@ -23,7 +23,7 @@ const cases = [
   {
     name: "product plugin: SDK imports are allowed",
     file: "packages/plugin-tab-groups/src/x.ts",
-    code: `import type { ProductTab } from "@oab/plugin-sdk";\nexport type T = ProductTab;\n`,
+    code: `import type { ProductTab } from "@pibrowser/plugin-sdk";\nexport type T = ProductTab;\n`,
     expectError: null,
   },
   {
@@ -47,7 +47,7 @@ const cases = [
   {
     name: "agent-core: importing browser-adapter is allowed",
     file: "packages/agent-core/src/x.ts",
-    code: `import type { TabInfo } from "@oab/browser-adapter";\nexport type T = TabInfo;\n`,
+    code: `import type { TabInfo } from "@pibrowser/browser-adapter";\nexport type T = TabInfo;\n`,
     expectError: null,
   },
   {
@@ -65,7 +65,7 @@ const cases = [
   {
     name: "browser-adapter: importing agent-core is rejected",
     file: "packages/browser-adapter/src/x.ts",
-    code: `import type { T } from "@oab/agent-core";\nexport type U = T;\n`,
+    code: `import type { T } from "@pibrowser/agent-core";\nexport type U = T;\n`,
     expectError: /lowest layer/,
   },
   {
@@ -77,13 +77,13 @@ const cases = [
   {
     name: "desktop: value import of agent-core is rejected",
     file: "apps/desktop/src/main/x.ts",
-    code: `import { createBrowserAgentSession } from "@oab/agent-core";\nexport const x = createBrowserAgentSession;\n`,
+    code: `import { createBrowserAgentSession } from "@pibrowser/agent-core";\nexport const x = createBrowserAgentSession;\n`,
     expectError: /must not import agent-core code/,
   },
   {
     name: "desktop: type import of agent-core is allowed",
     file: "apps/desktop/src/main/x.ts",
-    code: `import type { BrowserAgentSessionOptions } from "@oab/agent-core";\nexport type T = BrowserAgentSessionOptions;\n`,
+    code: `import type { BrowserAgentSessionOptions } from "@pibrowser/agent-core";\nexport type T = BrowserAgentSessionOptions;\n`,
     expectError: null,
   },
 ];

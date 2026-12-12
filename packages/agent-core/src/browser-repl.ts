@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { appendFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Worker } from "node:worker_threads";
-import type { TabInfo } from "@oab/browser-adapter";
+import type { TabInfo } from "@pibrowser/browser-adapter";
 import type { TaskBrowserScope } from "./protocol.js";
 import {
   emptyBrowserEvidence,

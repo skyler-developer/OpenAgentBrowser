@@ -1,4 +1,4 @@
-import type { Page, Request } from "@oab/browser-adapter";
+import type { Page, Request } from "@pibrowser/browser-adapter";
 
 export type BrowserIssueCode =
   | "NAVIGATION_FAILED"

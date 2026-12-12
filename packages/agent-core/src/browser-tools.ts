@@ -3,7 +3,7 @@
 // (`page.goto` -> page_goto, `locator.fill` -> page_fill, ...). Everything goes through the
 // BrowserAdapter; this module never imports Playwright.
 
-import { extractPageContext, type BrowserAdapter, type FrameLocator, type Locator, type Page } from "@oab/browser-adapter";
+import { extractPageContext, type BrowserAdapter, type FrameLocator, type Locator, type Page } from "@pibrowser/browser-adapter";
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
 
 export interface BrowserToolsHost {

@@ -14,8 +14,8 @@ import type {
   ModelCatalogModel,
   ModelCatalogProvider,
   ModelProviderSettings,
-} from "@oab/agent-core";
-import type { ProductMenuItem, ProductMenuRequest } from "@oab/plugin-sdk";
+} from "@pibrowser/agent-core";
+import type { ProductMenuItem, ProductMenuRequest } from "@pibrowser/plugin-sdk";
 
 export type {
   AgentEvent,
@@ -32,16 +32,16 @@ export type {
 };
 
 export const INTERNAL_PAGES = {
-  settings: { url: "oab://settings", title: "设置" },
-  downloads: { url: "oab://downloads", title: "下载记录" },
+  settings: { url: "pibrowser://settings", title: "设置" },
+  downloads: { url: "pibrowser://downloads", title: "下载记录" },
 } as const;
 
 export type InternalPage = keyof typeof INTERNAL_PAGES;
 
 /** Chromium adds a trailing slash when the internal scheme commits. */
 export function internalPageForUrl(url: string): InternalPage | undefined {
-  if (/^oab:\/\/settings\/?$/i.test(url)) return "settings";
-  if (/^(?:oab|chrome):\/\/downloads\/?$/i.test(url)) return "downloads";
+  if (/^piBrowser:\/\/settings\/?$/i.test(url)) return "settings";
+  if (/^(?:pibrowser|chrome):\/\/downloads\/?$/i.test(url)) return "downloads";
   return undefined;
 }
 
@@ -414,7 +414,7 @@ export interface TaskMeta {
   /** The prompt as the user laid it out: the text with each attached image standing as `@name` where
    * it was pasted. The replay puts the image chips back between the words. */
   markup?: string;
-  /** The draft's structured form: reference chips as `<oab-reference data-*>` elements, so the
+  /** The draft's structured form: reference chips as `<pibrowser-reference data-*>` elements, so the
    * replay can restore them. Absent on tasks recorded before references existed. */
   htmlContent?: string;
 }

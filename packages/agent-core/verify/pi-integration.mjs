@@ -111,8 +111,8 @@ async function main() {
   if (!apiKey) throw new Error("DEEPSEEK_API_KEY is not set");
 
   // Empty throwaway directories so nothing is read from or written to ~/.pi or the real cwd.
-  const agentDir = mkdtempSync(join(tmpdir(), "oab-pi-agent-"));
-  const cwd = mkdtempSync(join(tmpdir(), "oab-pi-cwd-"));
+  const agentDir = mkdtempSync(join(tmpdir(), "pibrowser-pi-agent-"));
+  const cwd = mkdtempSync(join(tmpdir(), "pibrowser-pi-cwd-"));
 
   const modelRuntime = await ModelRuntime.create({
     credentials: memoryCredentials([['deepseek', { type: "api_key", key: apiKey }]]),

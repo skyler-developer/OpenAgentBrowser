@@ -46,7 +46,7 @@ export function draggedAddress(data: DataTransfer): string | null {
 }
 
 /** The clipboard type a tab strip drag carries: the dragged tab's id. */
-export const TAB_DRAG_TYPE = "application/x-oab-tab";
+export const TAB_DRAG_TYPE = "application/x-pibrowser-tab";
 
 /** A tab drag becomes a move to another window only once the pointer has clearly left where it began. */
 export const TAB_TEAR_OFF_DISTANCE = 24;

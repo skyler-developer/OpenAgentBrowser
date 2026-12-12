@@ -1,5 +1,5 @@
 {
-  "name": "@oab/browser-adapter",
+  "name": "@pibrowser/browser-adapter",
   "private": true,
   "version": "0.0.0",
   "type": "module",

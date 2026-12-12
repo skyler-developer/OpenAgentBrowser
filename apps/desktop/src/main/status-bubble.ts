@@ -54,7 +54,7 @@ export class StatusBubble {
     const view = new WebContentsView({ webPreferences: {
       preload: this.options.preload,
       sandbox: true,
-      additionalArguments: ["--oab-status-bubble"],
+      additionalArguments: ["--pibrowser-status-bubble"],
     } });
     // Only the bubble itself is painted; the rest of the view lets the page show through.
     view.setBackgroundColor("#00000000");

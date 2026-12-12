@@ -118,7 +118,7 @@ async function run(msg, rpc, port) {
 
 async function verifyRepl(debuggingPort, page, tabs, files) {
   const { BrowserRepl } = await import("../../agent-core/dist/browser-repl.js");
-  const taskDir = mkdtempSync(join(tmpdir(), "oab-repl-"));
+  const taskDir = mkdtempSync(join(tmpdir(), "pibrowser-repl-"));
   const opts = { debuggingPort, taskDir, tabs: () => ({ tabs, activeTabId: "tab-1" }), idleMs: 200, deadlineMs: 8000 };
   const task = new BrowserRepl(opts);
   const { createBrowserJsTool } = await import("../../agent-core/dist/browser-js-tool.js");
@@ -251,7 +251,7 @@ async function verifyIsolatedRoutes(agent, ordinary, { allowed, blocked }, rpc) 
   assert.equal(signIn, "loaded");
   assert.equal((await navigate(agent, allowed, "/fixture-account")).status(), 200);
   assert.equal(await agent.locator("body").innerText(), "fixture account");
-  assert.ok(!(await agent.evaluate(() => document.cookie)).includes("oab_fixture_session"));
+  assert.ok(!(await agent.evaluate(() => document.cookie)).includes("pibrowser_fixture_session"));
   record("Agent view shares ordinary browsing's HttpOnly session cookie without exporting it", true, "401 before sign-in; 200 after");
 
   const requestViaPage = (url) => agent.evaluate((url) => fetch(url).then((response) => `HTTP ${response.status}`, () => "blocked"), url);
@@ -294,7 +294,7 @@ async function verifyIsolatedRoutes(agent, ordinary, { allowed, blocked }, rpc) 
 
 async function verifyReplIsolation(debuggingPort, agentTab, { allowed, blocked }, rpc) {
   const { BrowserRepl } = await import("../../agent-core/dist/browser-repl.js");
-  const taskDir = mkdtempSync(join(tmpdir(), "oab-repl-route-"));
+  const taskDir = mkdtempSync(join(tmpdir(), "pibrowser-repl-route-"));
   const repl = new BrowserRepl({ debuggingPort, taskDir, tabs: () => ({ tabs: [agentTab], activeTabId: agentTab.id }), deadlineMs: 8000 });
   try {
     const receipt = await repl.run({ effect: "read", code: `

@@ -1,6 +1,6 @@
-// Shared evaluation-harness helpers: OAB session lookup and metrics, wire (mitm) tool-call
+// Shared evaluation-harness helpers: PI 浏览器 session lookup and metrics, wire (mitm) tool-call
 // normalization, contamination detection, failure evidence snapshots, resume, repeated-run
-// aggregation with noise-band verdicts, and environment probes. Import from run-oab.mjs / run-tabbit.mjs. All evidence paths stay under
+// aggregation with noise-band verdicts, and environment probes. Import from run-pibrowser.mjs / run-tabbit.mjs. All evidence paths stay under
 // evaluation/evidence/ (local only, never committed; wire bodies are never copied out).
 
 import { execSync, spawn } from "node:child_process";
@@ -49,11 +49,13 @@ export function readRunFile(path) {
 // The repo checkout path is listed explicitly because local-mode bash/file tools can read it
 // even though the session cwd is the delivery root.
 export const CONTAMINATION_MARKERS = [
-  "personal/OpenAgentBrowser", // the repo checkout (source, docs, harness)
+  "personal/pibrowser", // the repo checkout (source, docs, harness) once the directory is renamed
+  "personal/OpenAgentBrowser", // the checkout's path in sessions recorded before the rename
   "evaluation/cases",
   "evaluation/harness",
   "evaluation/evidence",
-  "run-oab.mjs",
+  "run-pibrowser.mjs",
+  "run-oab.mjs", // the PI 浏览器 driver's name before the rename
   "run-tabbit.mjs",
   "mitm-capture",
 ];
@@ -62,11 +64,11 @@ const SESSIONS_DIR = join(process.env.HOME, "Library", "Application Support", "P
 const WIRE_FILE = join(import.meta.dirname, "..", "evidence", "wire", "mitm.jsonl");
 
 /**
- * Find the OAB session jsonl for one case: newest file whose first user message contains the
+ * Find the PI 浏览器 session jsonl for one case: newest file whose first user message contains the
  * case prompt prefix and whose mtime is at or after sinceMs.
  * @returns {{path: string, mtimeMs: number}|null}
  */
-export function findOabSession(prompt, sinceMs, sessionsDir = SESSIONS_DIR) {
+export function findPiBrowserSession(prompt, sinceMs, sessionsDir = SESSIONS_DIR) {
   if (!existsSync(sessionsDir)) return null;
   const want = prompt.slice(0, 40);
   const candidates = [];
@@ -88,11 +90,11 @@ export function findOabSession(prompt, sinceMs, sessionsDir = SESSIONS_DIR) {
 }
 
 /**
- * Parse one OAB session jsonl into comparison metrics: real toolCall count (assistant message
+ * Parse one PI 浏览器 session jsonl into comparison metrics: real toolCall count (assistant message
  * content items), model turns, and contamination flags (markers found in tool arguments or
  * tool results — agent-side reads of the repo or the evaluation tree).
  */
-export function oabSessionMetrics(path) {
+export function piBrowserSessionMetrics(path) {
   const metrics = { toolCalls: 0, modelTurns: 0, contaminated: false, contaminationHits: [], toolNames: {} };
   if (!path || !existsSync(path)) return metrics;
   for (const line of readFileSync(path, "utf8").split("\n")) {
@@ -322,7 +324,7 @@ function flip(from, to) {
 }
 
 /**
- * Probe an OAB dev instance until the shell UI page (localhost:5173) is reachable via CDP.
+ * Probe a PI 浏览器 dev instance until the shell UI page (localhost:5173) is reachable via CDP.
  * @returns {Promise<boolean>} true when the shell UI page appeared within the deadline
  */
 export async function probeShellUi(port, deadlineMs = 90_000, stepMs = 3000) {
@@ -340,11 +342,11 @@ export async function probeShellUi(port, deadlineMs = 90_000, stepMs = 3000) {
 }
 
 /**
- * Launch `pnpm dev` for OAB when no healthy instance answers, then wait for the shell UI page.
+ * Launch `pnpm dev` for PI 浏览器 when no healthy instance answers, then wait for the shell UI page.
  * Restarts once if the app comes up but the shell UI never appears (observed flake: 0 pages in
  * /json/list). Kills only the process tree it spawned. Resolves to the CDP port.
  */
-export async function launchOabDev(root, { logFile = "/tmp/oab-dev-eval.log", portFile } = {}) {
+export async function launchPiBrowserDev(root, { logFile = "/tmp/pibrowser-dev-eval.log", portFile } = {}) {
   const readPort = () => {
     try {
       return readFileSync(portFile, "utf8").trim();
@@ -400,7 +402,7 @@ export async function launchOabDev(root, { logFile = "/tmp/oab-dev-eval.log", po
     }
     await new Promise((r) => setTimeout(r, 3000));
   }
-  throw new Error("launch failed: OAB dev shell UI did not come up in two attempts");
+  throw new Error("launch failed: PI 浏览器 dev shell UI did not come up in two attempts");
 }
 
 /**

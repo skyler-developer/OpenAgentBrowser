@@ -12,7 +12,7 @@ const CLI = join(import.meta.dirname, "ledger.mjs");
 
 // A ledger looks for baseline run files in the runs folder next to itself.
 function evidenceDir() {
-  const dir = mkdtempSync(join(tmpdir(), "oab-eval-ledger-"));
+  const dir = mkdtempSync(join(tmpdir(), "pibrowser-eval-ledger-"));
   mkdirSync(join(dir, "runs"));
   return { ledger: join(dir, "ledger.tsv"), dir };
 }

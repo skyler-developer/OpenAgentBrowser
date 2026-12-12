@@ -1,4 +1,4 @@
-@import "@oab/plugin-sdk/theme.css";
+@import "@pibrowser/plugin-sdk/theme.css";
 
 /* Bundled horizontal tabs: the host sizes the slot, the plugin presents its contents. */
 .tabstrip {

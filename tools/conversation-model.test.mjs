@@ -11,10 +11,10 @@ import { register } from "node:module";
 // agent-core/desktop sources use .js specifiers for their .ts files; plain Node needs the hook.
 register("./ts-resolve.mjs", import.meta.url);
 
-// conversations.ts subscribes to window.oab.agent.onEvent at module scope; stub the surface so the
+// conversations.ts subscribes to window.piBrowser.agent.onEvent at module scope; stub the surface so the
 // test feeds the events itself and the store never depends on a preload being present.
 const listeners = [];
-globalThis.window = { oab: { agent: { onEvent: (listener) => { listeners.push(listener); return () => {}; } } } };
+globalThis.window = { piBrowser: { agent: { onEvent: (listener) => { listeners.push(listener); return () => {}; } } } };
 
 const { ConversationStore } = await import("../apps/desktop/src/renderer/src/conversations.ts");
 const { browserPhaseLabel, replayEntries } = await import("../apps/desktop/src/renderer/src/agent-entries.ts");

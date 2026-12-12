@@ -10,7 +10,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 const require = createRequire(import.meta.url);
-const pw = await import(createRequire(require.resolve("@oab/browser-adapter")).resolve("playwright"));
+const pw = await import(createRequire(require.resolve("@pibrowser/browser-adapter")).resolve("playwright"));
 const chromium = pw.chromium ?? pw.default.chromium;
 
 const portFile = join(homedir(), "Library", "Application Support", "PI 浏览器", "debug-port");
@@ -28,15 +28,15 @@ await ui.waitForTimeout(2000);
 // overflows the log: only an overflowing log has edges to overscroll.
 const candidates = await ui.evaluate(async () => {
   const scored = [];
-  for (const conversation of await window.oab.history.list()) {
-    const detail = await window.oab.history.get(conversation.id);
+  for (const conversation of await window.piBrowser.history.list()) {
+    const detail = await window.piBrowser.history.get(conversation.id);
     if (!detail?.sessionFile) continue;
     const text = detail.turns.flatMap((turn) => turn.events).reduce((sum, event) => sum + (event.kind === "message" ? event.text.length : 0), 0);
     scored.push({ id: conversation.id, text });
   }
   return scored.sort((a, b) => b.text - a.text).slice(0, 8);
 });
-const list = await ui.evaluate(() => window.oab.history.list());
+const list = await ui.evaluate(() => window.piBrowser.history.list());
 for (const candidate of candidates) {
   await ui.getByRole("button", { name: "历史会话", exact: true }).click();
   await ui.waitForSelector(".history-item", { timeout: 5000 });
@@ -97,7 +97,7 @@ await ui.mouse.wheel(0, -400);
 await ui.waitForTimeout(300);
 const inward = await read();
 
-await ui.screenshot({ path: "/tmp/oab-scroll-native.png" });
+await ui.screenshot({ path: "/tmp/pibrowser-scroll-native.png" });
 console.log(JSON.stringify({ passive, top, bottomBefore, bottom, inward }, null, 2));
 
 const ok =

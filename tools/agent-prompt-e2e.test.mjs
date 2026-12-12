@@ -1,4 +1,4 @@
-// End-to-end prompt tests against local fake HTTP servers, through the real OAB session factory
+// End-to-end prompt tests against local fake HTTP servers, through the real PI 浏览器 session factory
 // (createBrowserAgentSession) and the real pi agent loop (session.prompt): openai-completions and
 // anthropic-messages wire paths, auth headers (Bearer / x-api-key / Anthropic-Bearer / keyless
 // local endpoint), streamed plain replies, and one tool-call round trip per protocol. No real
@@ -201,8 +201,8 @@ async function newSession({ api, authStyle, apiKey, script, providerId, vision =
   const baseUrl = await listen(server);
   // The OpenAI SDK appends /chat/completions to the base; Anthropic's appends /v1/messages.
   const providerBaseUrl = api === "openai-completions" ? `${baseUrl}/v1` : baseUrl;
-  const agentDir = mkdtempSync(join(tmpdir(), "oab-e2e-agent-"));
-  const cwd = mkdtempSync(join(tmpdir(), "oab-e2e-cwd-"));
+  const agentDir = mkdtempSync(join(tmpdir(), "pibrowser-e2e-agent-"));
+  const cwd = mkdtempSync(join(tmpdir(), "pibrowser-e2e-cwd-"));
   const session = await createBrowserAgentSession({
     cwd,
     agentDir,

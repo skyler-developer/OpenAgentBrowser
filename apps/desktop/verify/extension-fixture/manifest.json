@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "name": "OAB MV3 Verification",
+  "name": "PI 浏览器 MV3 Verification",
   "version": "1.0.0",
   "description": "Deterministic verification of the PI browser Chrome extension host.",
   "permissions": ["storage", "tabs"],
@@ -21,7 +21,7 @@
     }
   ],
   "action": {
-    "default_title": "OAB MV3 Verification",
+    "default_title": "PI 浏览器 MV3 Verification",
     "default_popup": "popup.html"
   },
   "options_page": "options.html"

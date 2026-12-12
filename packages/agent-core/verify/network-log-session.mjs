@@ -8,9 +8,9 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
-import { CHAT_PROMPT, CHAT_TOOL_NAMES, LOCAL_PROMPT, COMPUTER_TOOL_NAMES, createBrowserAgentSession, withNetworkLog } from "@oab/agent-core";
+import { CHAT_PROMPT, CHAT_TOOL_NAMES, LOCAL_PROMPT, COMPUTER_TOOL_NAMES, createBrowserAgentSession, withNetworkLog } from "@pibrowser/agent-core";
 
-const NETWORK_DIR = "/tmp/oab-network-w-1";
+const NETWORK_DIR = "/tmp/pibrowser-network-w-1";
 const results = [];
 function record(name, ok, detail = "") {
   results.push({ name, ok, detail });
@@ -18,8 +18,8 @@ function record(name, ok, detail = "") {
 }
 
 async function main() {
-  const agentDir = mkdtempSync(join(tmpdir(), "oab-netlog-agent-"));
-  const cwd = mkdtempSync(join(tmpdir(), "oab-netlog-cwd-"));
+  const agentDir = mkdtempSync(join(tmpdir(), "pibrowser-netlog-agent-"));
+  const cwd = mkdtempSync(join(tmpdir(), "pibrowser-netlog-cwd-"));
   const provider = { id: "deepseek", name: "DeepSeek", model: "" };
   const modelRuntime = await ModelRuntime.create({
     credentials: { read: async () => ({ type: "api_key", key: "dummy" }), list: async () => [], modify: async () => undefined, delete: async () => {} },

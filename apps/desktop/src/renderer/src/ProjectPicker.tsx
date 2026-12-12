@@ -39,11 +39,11 @@ export function ProjectPicker({ project, disabled, onSelected, onPendingChange, 
       setStatus("ready");
       conversations.setDefaultProject(selectedProject(next));
     };
-    const off = window.oab.projects.onChanged((next) => {
+    const off = window.piBrowser.projects.onChanged((next) => {
       changed = true;
       if (!cancelled) applyDefault(next);
     });
-    void window.oab.projects.list().then((next) => {
+    void window.piBrowser.projects.list().then((next) => {
       if (!cancelled && !changed && mounted.current) applyDefault(next);
     }, () => {
       if (cancelled || changed || !mounted.current) return;
@@ -102,14 +102,14 @@ export function ProjectPicker({ project, disabled, onSelected, onPendingChange, 
   const choose = (value: string) => {
     const nextId = value === NO_PROJECT ? null : value;
     if (nextId === (project?.id ?? null)) return;
-    run(() => window.oab.projects.select(nextId), "项目切换失败，目录可能已被移除。请重试或选择其他项目。");
+    run(() => window.piBrowser.projects.select(nextId), "项目切换失败，目录可能已被移除。请重试或选择其他项目。");
   };
 
   const retry = () => {
     const seq = ++operation.current;
     setStatus("loading");
     onError("");
-    void window.oab.projects.list().then((next) => {
+    void window.piBrowser.projects.list().then((next) => {
       if (!mounted.current || seq !== operation.current) return;
       setView(next);
       setStatus("ready");
@@ -138,7 +138,7 @@ export function ProjectPicker({ project, disabled, onSelected, onPendingChange, 
       loadingText="正在读取项目…"
       note={project ? "此目录固定到当前对话，交付物也写入这里" : "选择项目会用于之后的新对话"}
       footerLabel="打开文件夹…"
-      onFooterSelect={() => run(() => window.oab.projects.pick(), "无法打开项目文件夹，请重试。当前对话未变更。")}
+      onFooterSelect={() => run(() => window.piBrowser.projects.pick(), "无法打开项目文件夹，请重试。当前对话未变更。")}
     />
   );
 }

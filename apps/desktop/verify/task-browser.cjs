@@ -8,7 +8,7 @@ const { setTimeout: delay } = require("node:timers/promises");
 const { app, BrowserWindow, webContents } = require("electron");
 const { removeProfile } = require("./cleanup-profile.cjs");
 
-const profile = mkdtempSync(join(tmpdir(), "oab-task-browser-"));
+const profile = mkdtempSync(join(tmpdir(), "pibrowser-task-browser-"));
 const workspaceDir = join(profile, "workspace");
 mkdirSync(workspaceDir);
 writeFileSync(join(profile, "settings.json"), JSON.stringify({ workspaceDir }));
@@ -298,28 +298,28 @@ async function main() {
   denied = `http://localhost:${server.address().port}`;
   const window = await waitFor("shell window", () => BrowserWindow.getAllWindows()[0]);
   const js = (fn, ...args) => window.webContents.executeJavaScript(`(${fn})(...${JSON.stringify(args)})`);
-  await waitFor("shell preload", () => js(() => Boolean(window.oab?.settings)));
-  await js((baseUrl) => window.oab.settings.save({ blockedSites: ["localhost"], selectedModel: { providerId: "custom-task-test", modelId: "test" }, customProviders: [{ id: "custom-task-test", name: "Fixture", api: "openai-completions", baseUrl, models: [{ id: "test" }] }] }), `${base}/v1`);
-  const original = await js((url) => window.oab.tabs.create(url), `${base}/sign-in`);
-  const other = await js((url) => window.oab.tabs.create(url), `${denied}/ordinary`);
+  await waitFor("shell preload", () => js(() => Boolean(window.piBrowser?.settings)));
+  await js((baseUrl) => window.piBrowser.settings.save({ blockedSites: ["localhost"], selectedModel: { providerId: "custom-task-test", modelId: "test" }, customProviders: [{ id: "custom-task-test", name: "Fixture", api: "openai-completions", baseUrl, models: [{ id: "test" }] }] }), `${base}/v1`);
+  const original = await js((url) => window.piBrowser.tabs.create(url), `${base}/sign-in`);
+  const other = await js((url) => window.piBrowser.tabs.create(url), `${denied}/ordinary`);
   const origContents = await waitFor("signed-in ordinary page", () => webContents.getAllWebContents().find((contents) => contents.getURL() === `${base}/sign-in` && !contents.isLoading()));
   await origContents.loadURL(`${base}/original`);
   await waitFor("ordinary blocked-domain page", () => webContents.getAllWebContents().find((contents) => contents.getURL() === `${denied}/ordinary`));
   originalId = original.id;
   otherId = other.id;
-  await js((id) => window.oab.tabs.activate(id), original.id);
-  const run = (text, mode) => js((text, mode) => window.oab.agent.prompt(text, { mode }), text, mode);
+  await js((id) => window.piBrowser.tabs.activate(id), original.id);
+  const run = (text, mode) => js((text, mode) => window.piBrowser.agent.prompt(text, { mode }), text, mode);
   const readTask = (id) => JSON.parse(readFileSync(join(profile, "tasks", id, "task.json"), "utf8"));
   const outcome = (id) => waitFor(`terminal task ${id}`, () => readTask(id).outcome);
   const readLog = (id, file) => readFileSync(join(profile, "tasks", id, file), "utf8").trim().split("\n").map(JSON.parse);
-  const list = () => js(() => window.oab.tabs.list());
+  const list = () => js(() => window.piBrowser.tabs.list());
   const originalTabs = (await list()).map(({ id }) => id);
   const read = await run("read-mode", "local");
   assert.equal(await outcome(read), "done");
   assert.match(JSON.stringify(requests.find(({ intent, result }) => intent === "read-mode" && result)?.result), /Original-only content/);
   const claimChecks = async () => {
-    const claimTarget = await js((url) => window.oab.tabs.create(url), `${base}/claim-target`);
-  await js((id) => window.oab.tabs.activate(id), original.id);
+    const claimTarget = await js((url) => window.piBrowser.tabs.create(url), `${base}/claim-target`);
+  await js((id) => window.piBrowser.tabs.activate(id), original.id);
     claimTargetId = claimTarget.id;
     const claim = await run("claim-mode", "local");
     await waitFor("model reached the revoke step", () => requests.filter(({ intent }) => intent === "claim-mode").length >= 8, 40000).catch((error) => {
@@ -343,7 +343,7 @@ async function main() {
   const claimListing = claimListings().at(-1).tabs.find((tab) => tab.url === `${base}/claim-target`);
   assert.deepEqual({ role: claimListing.role, offered: claimListing.claimable }, { role: "user-original", offered: undefined }, "a claimed tab is listed with the user's role and is not offered again");
   assert.ok((await list()).some(({ active, id }) => active && id === claimTarget.id), "claiming a tab brings it to the front");
-  await js((url) => window.oab.tabs.navigate(url), `${base}/user-moved-claim`);
+  await js((url) => window.piBrowser.tabs.navigate(url), `${base}/user-moved-claim`);
   claimNavigated = true;
   await waitFor("claim-mode finished", () => readTask(claim).outcome === "done", 40_000);
   if (await outcome(claim) !== "done") {
@@ -361,7 +361,7 @@ async function main() {
   assert.deepEqual((await list()).map(({ id }) => id), originalTabs);
   await origContents.executeJavaScript("document.querySelector('#draft').value='user typed'; sessionStorage.setItem('draft', 'original session');");
   const source = await run("source-mode", "local");
-  await js((id) => window.oab.tabs.activate(id), other.id);
+  await js((id) => window.piBrowser.tabs.activate(id), other.id);
   switched = true;
   assert.equal(await outcome(source), "done-warnings");
   const sourceResult = readLog(source, "browser-receipts.jsonl").find(({ result }) => result)?.result;
@@ -374,7 +374,7 @@ async function main() {
   assert.equal(await outcome(blocked), "done-warnings");
   assert.match(readLog(blocked, "browser-receipts.jsonl").find(({ result }) => result)?.result?.message, /localhost.*blocklist/);
   assert.deepEqual((await list()).map(({ id }) => id), originalTabs);
-  await js((id) => window.oab.tabs.activate(id), original.id);
+  await js((id) => window.piBrowser.tabs.activate(id), original.id);
   const task = await run("local-mode", "local");
   try { assert.equal(await outcome(task), "done-warnings"); } catch (error) {
     for (const name of ["task.jsonl", "browser-receipts.jsonl"]) {
@@ -394,7 +394,7 @@ async function main() {
   assert.ok(requests.filter(({ intent }) => intent === "local-mode").every(({ tools }) => tools.includes("browser_js") && !tools.some((name) => name.startsWith("page_"))));
   assert.equal(await origContents.executeJavaScript("document.querySelector('#count').textContent"), "1");
   assert.ok(hits.includes("/ordinary") && !hits.includes("/deny-target") && !hits.includes("/task-sw.js"));
-  const tabs = await js(() => window.oab.tabs.list());
+  const tabs = await js(() => window.piBrowser.tabs.list());
   assert.equal(tabs.find(({ active }) => active).id, original.id);
   assert.ok(!tabs.some(({ url, id }) => url === `${base}/original` && id !== original.id), "the original URL is not cloned");
   assert.ok(tabs.some(({ url }) => url === `${base}/work`));
@@ -406,7 +406,7 @@ async function main() {
   assert.deepEqual((await list()).map(({ id }) => id), tabs.map(({ id }) => id));
   const takeover = await run("source-takeover", "local");
   await waitFor("model received attach result", () => requests.filter(({ intent }) => intent === "source-takeover").length >= 2);
-  await js((url) => window.oab.tabs.navigate(url), `${base}/user-navigates`);
+  await js((url) => window.piBrowser.tabs.navigate(url), `${base}/user-navigates`);
   await waitFor("user navigation commits", () => origContents.getURL() === `${base}/user-navigates`);
   navigated = true;
   assert.equal(await outcome(takeover), "done");
@@ -513,7 +513,7 @@ async function main() {
     { url: `${base}/kept`, role: "result", original: false },
   ]);
   assert.ok(readLog(inventory, "browser-receipts.jsonl").length > 0 && readLog(inventory, "browser-receipts.jsonl").every(({ id }) => id === "inventory-open"), "list_tabs writes no receipt");
-  const continueConversation = (text, previous) => js((text, conversation) => window.oab.agent.prompt(text, { mode: "local", conversation }), text, readTask(previous).sessionFile);
+  const continueConversation = (text, previous) => js((text, conversation) => window.piBrowser.agent.prompt(text, { mode: "local", conversation }), text, readTask(previous).sessionFile);
   const beforeReuse = (await list()).length;
   const reuse = await continueConversation("reuse-mode", inventory);
   assert.equal(await outcome(reuse), "done");
@@ -548,7 +548,7 @@ async function main() {
   assert.deepEqual({ width: pinnedValue.width, viewport: pinnedValue.viewport }, { width: 1440, viewport: { width: 1440, height: 1100 } }, "the viewport stays pinned while the task runs");
   const pinnedContents = await waitFor("retained pinned page", () => webContents.getAllWebContents().find((contents) => contents.getURL() === `${base}/pinned`));
   const pinnedTab = (await list()).find((tab) => tab.url === `${base}/pinned`);
-  await js((id) => window.oab.tabs.activate(id), pinnedTab.id);
+  await js((id) => window.piBrowser.tabs.activate(id), pinnedTab.id);
   const pageWidth = () => pinnedContents.executeJavaScript("innerWidth");
   const [beforeWidth, beforeSize] = [await pageWidth(), window.getContentSize()];
   window.setContentSize(beforeSize[0] + 120, beforeSize[1]);
@@ -556,7 +556,7 @@ async function main() {
   assert.notEqual(await pageWidth(), 1440, "the pinned viewport does not outlive the task");
   window.setContentSize(beforeSize[0], beforeSize[1]);
   await waitFor("released page restores", async () => (await pageWidth()) === beforeWidth);
-  await js((id) => window.oab.tabs.activate(id), original.id);
+  await js((id) => window.piBrowser.tabs.activate(id), original.id);
 
   const pageEvents = await run("page-events", "local");
   assert.equal(await outcome(pageEvents), "done-warnings");
@@ -579,7 +579,7 @@ async function main() {
 
   const stopped = await run("stop-mode", "local");
   await waitFor("busy REPL", () => hits.includes("/stop-ready"));
-  await js((id) => window.oab.agent.cancel(id), stopped);
+  await js((id) => window.piBrowser.agent.cancel(id), stopped);
   assert.equal(await outcome(stopped), "cancelled");
   const stoppedReceipt = readLog(stopped, "browser-receipts.jsonl").find(({ result }) => result?.status === "uncertain")?.result;
   assert.ok(stoppedReceipt);

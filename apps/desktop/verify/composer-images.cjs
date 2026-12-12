@@ -8,7 +8,7 @@
 // come up: the built shell is required synchronously at start-up, exactly like a normal launch, which
 // lets its `remote-debugging-port` switch land before the app is ready.
 //
-// Run: pnpm build && pnpm --filter @oab/desktop verify:images
+// Run: pnpm build && pnpm --filter @pibrowser/desktop verify:images
 const assert = require("node:assert/strict");
 const http = require("node:http");
 const { mkdtempSync, readFileSync, writeFileSync } = require("node:fs");
@@ -50,8 +50,8 @@ function startModelServer() {
 }
 
 // The profile and the settings the shell reads at start-up must exist before it is required.
-const profile = mkdtempSync(join(tmpdir(), "oab-composer-images-"));
-const shots = join(tmpdir(), "oab-composer-images-shots");
+const profile = mkdtempSync(join(tmpdir(), "pibrowser-composer-images-"));
+const shots = join(tmpdir(), "pibrowser-composer-images-shots");
 mkdirSync(shots, { recursive: true });
 mkdirSync(join(profile, "workspace"));
 writeFileSync(join(profile, "settings.json"), JSON.stringify({ workspaceDir: join(profile, "workspace") }));
@@ -86,7 +86,7 @@ async function main() {
     // The model endpoint is only known once the fake server listens, so it is configured after the
     // shell started; the next prompt uses whatever is selected then (ADR 0015).
     await until("model view ready", () => js(() => Boolean(document.querySelector("#agent-model-switcher"))));
-    await js((settings) => window.oab.settings.save(settings), {
+    await js((settings) => window.piBrowser.settings.save(settings), {
       selectedModel: { providerId: "custom-e2e", modelId: "e2e-vision" },
       customProviders: [{
         id: "custom-e2e",
@@ -165,9 +165,9 @@ async function main() {
     };
 
     // A fresh blank tab guarantees the full-page panel is mounted and idle.
-    await js(() => window.oab.tabs.create());
+    await js(() => window.piBrowser.tabs.create());
     await until("new-tab composer ready", () => js((field) => Boolean(document.querySelector(`.agent-panel.new-tab.empty ${field}`)), field));
-    await until("the agent process answers the catalog", () => js(async () => (await window.oab.settings.modelCatalog()).providers.length > 0), 30_000);
+    await until("the agent process answers the catalog", () => js(async () => (await window.piBrowser.settings.modelCatalog()).providers.length > 0), 30_000);
     await selectModel("e2e-vision");
     // The platform pointer may rest anywhere over the window, and Chromium re-evaluates hover under
     // it after layout changes. The hover checks below use synthetic events, so the renderer's last
@@ -306,11 +306,11 @@ async function main() {
     assert.equal(await js(() => document.querySelectorAll(".entry.user")[1].querySelector(".entry-user-text") !== null), false, "an image-only message has no text piece");
 
     // History: the stored conversation replays with both images, read back from the task directory.
-    const list = await js(() => window.oab.history.list());
+    const list = await js(() => window.piBrowser.history.list());
     // A conversation's title is its oldest retained turn, so the stored conversation carries the typed prompt.
     const conversation = list.find((item) => item.title === "这张图是什么颜色？" && item.turnCount === 2);
     assert.ok(conversation, "the conversation is stored with both turns");
-    const detail = await js((id) => window.oab.history.get(id), conversation.id);
+    const detail = await js((id) => window.piBrowser.history.get(id), conversation.id);
     assert.equal(detail.turns.length, 2, "both turns are stored");
     assert.deepEqual(detail.turns.map((turn) => turn.images?.length ?? 0), [1, 1], "each turn reads its image back as a data URL");
     assert.match(detail.turns[0].images[0], /^data:image\/png;base64,/);
@@ -338,8 +338,8 @@ async function main() {
     const replay = await capture("08-history-replay.png");
 
     // Narrow sidebar (280px): a normal page shows the side panel; three cards stack without overflow.
-    await js(() => window.oab.tabs.navigate("data:text/html,<title>page</title><h1>page</h1>"));
-    await js(() => window.oab.shell.setPanelWidth(280));
+    await js(() => window.piBrowser.tabs.navigate("data:text/html,<title>page</title><h1>page</h1>"));
+    await js(() => window.piBrowser.shell.setPanelWidth(280));
     await until("the side panel composer replaces the full-page one", () => js((field) => Boolean(document.querySelector(`.agent-panel:not(.new-tab) ${field}`)), field));
     await until("the panel is 280px wide", () => js(() => Math.abs(document.querySelector(".agent-panel").getBoundingClientRect().width - 280) <= 1));
     assert.equal(await paste(3), true, "image paste works in the sidebar composer too");
@@ -356,7 +356,7 @@ async function main() {
     }), "three cards fit the 280px composer without overflow");
     const sidebar = await capture("09-sidebar-280px.png");
     for (const width of [360, 560]) {
-      await js((width) => window.oab.shell.setPanelWidth(width), width);
+      await js((width) => window.piBrowser.shell.setPanelWidth(width), width);
       await until(`the panel is ${width}px wide`, () => js((width) => Math.abs(document.querySelector(".agent-panel").getBoundingClientRect().width - width) <= 1, width));
       assert(await js(() => {
         const composer = document.querySelector(".agent-panel:not(.new-tab) .agent-input");

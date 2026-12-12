@@ -16,7 +16,7 @@ export function PermissionPrompt({ railWidth, top }: { railWidth: number; top: n
   const responding = useRef<number | null>(null);
   const currentRequest = useRef<PermissionRequest | null>(null);
 
-  useEffect(() => window.oab.permissions.onRequest((next) => {
+  useEffect(() => window.piBrowser.permissions.onRequest((next) => {
     // Capture before mounting/focusing, so StrictMode replay cannot overwrite the trigger.
     if (!currentRequest.current) {
       previousFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -51,7 +51,7 @@ export function PermissionPrompt({ railWidth, top }: { railWidth: number; top: n
     setPending(active.id);
     setError("");
     try {
-      await window.oab.permissions.respond(active.id, decision);
+      await window.piBrowser.permissions.respond(active.id, decision);
       if (currentRequest.current?.id !== active.id) return;
       restoreFocus.current = Boolean(prompt.current?.contains(document.activeElement));
       currentRequest.current = null;

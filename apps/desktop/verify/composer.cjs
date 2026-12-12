@@ -9,11 +9,11 @@
 /** Selector of the composer's editable root in either panel variant. */
 const COMPOSER = "[role='textbox'][aria-label='输入任务']";
 
-/** Page side: defines `window.__oabComposerSet` and `window.__oabComposerText`. */
+/** Page side: defines `window.__piBrowserComposerSet` and `window.__piBrowserComposerText`. */
 function composerInstall() {
   // The editor learns about a DOM selection change on the next selectionchange turn, so each step
   // that moves the selection waits a moment before the next one acts on it.
-  window.__oabComposerSet = async (selector, text) => {
+  window.__piBrowserComposerSet = async (selector, text) => {
     const field = document.querySelector(selector);
     const settle = () => new Promise((resolve) => setTimeout(resolve, 40));
     field.focus();
@@ -26,7 +26,7 @@ function composerInstall() {
   };
   // The typed text: text nodes and line breaks, with a pasted-image chip rendered as `@name`. A
   // `<br>` that only terminates a paragraph (so the caret has a line to sit on) is not a line break.
-  window.__oabComposerText = (selector) => {
+  window.__piBrowserComposerText = (selector) => {
     const root = document.querySelector(selector);
     if (!root) return null;
     return [...root.querySelectorAll("p")].map((paragraph) => {
@@ -47,9 +47,9 @@ function composerInstall() {
 
 /** Sets the composer's text the way typing does: the DOM selection covers the content and
  * `insertText` replaces it; an empty text deletes the content instead. */
-const composerSet = (selector, text) => window.__oabComposerSet(selector, text);
+const composerSet = (selector, text) => window.__piBrowserComposerSet(selector, text);
 
 /** The typed text of the composer under `selector`, or null when there is none. */
-const composerText = (selector) => window.__oabComposerText(selector);
+const composerText = (selector) => window.__piBrowserComposerText(selector);
 
 module.exports = { COMPOSER, composerInstall, composerSet, composerText };

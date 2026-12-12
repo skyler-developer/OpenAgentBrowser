@@ -290,7 +290,7 @@ export const AgentPanel = forwardRef<
     let cancelled = false;
     let stateReceived = false;
     let modeReceived = false;
-    const offState = window.oab.agent.onState((next) => {
+    const offState = window.piBrowser.agent.onState((next) => {
       stateReceived = true;
       setState(next);
       if (next !== "running") {
@@ -300,16 +300,16 @@ export const AgentPanel = forwardRef<
         setStatus("");
       }
     });
-    const offMode = window.oab.agent.onMode((next) => {
+    const offMode = window.piBrowser.agent.onMode((next) => {
       modeReceived = true;
       setModeState(next);
       setModeReady(true);
     });
-    void window.oab.agent.state().then(
+    void window.piBrowser.agent.state().then(
       (next) => { if (!cancelled && !stateReceived) setState(next); },
       () => { if (!cancelled) setActionError("无法读取 Agent 状态，请重试读取。"); },
     );
-    void window.oab.agent.mode().then(
+    void window.piBrowser.agent.mode().then(
       (next) => {
         if (!cancelled && !modeReceived) {
           setModeState(next);
@@ -320,7 +320,7 @@ export const AgentPanel = forwardRef<
     );
     // Entries are recorded by the conversation store for every conversation; the panel only reacts
     // to the conversation on screen (ADR 0020).
-    const offEvent = window.oab.agent.onEvent((taskId, event) => {
+    const offEvent = window.piBrowser.agent.onEvent((taskId, event) => {
       if (event.kind === "handoff" && conversations.owns(taskId)) setStatus("需要接管");
       // The queued message just fired ("queued") or was dropped with a cancelled task
       // ("queued-dropped"): either way the "已排队" note is over, and the next task starts
@@ -332,7 +332,7 @@ export const AgentPanel = forwardRef<
     });
     // Selection on the active tab's page mirrors into the composer's one live quote chip (F1): a
     // new selection replaces it, a cleared selection removes it, nothing is ever sent by itself.
-    const offSelection = window.oab.tabs.onSelection((tabId, text, url) => {
+    const offSelection = window.piBrowser.tabs.onSelection((tabId, text, url) => {
       if (inertRef.current || tabId !== activeTabIdRef.current) return;
       composerRef.current?.updateLiveQuote(hostOf(url) || url, text || null, url, tabId);
     });
@@ -456,7 +456,7 @@ export const AgentPanel = forwardRef<
     if (!suggests || !tabId) return;
     let current = true;
     const timer = window.setTimeout(() => {
-      void window.oab.shell.newTabSearchSuggest(tabId, draft).then((rows) => {
+      void window.piBrowser.shell.newTabSearchSuggest(tabId, draft).then((rows) => {
         if (current) setCompletions({ tabId, draft, rows });
       }).catch(() => {
         if (current) setCompletions({ tabId, draft, rows: [] });
@@ -480,7 +480,7 @@ export const AgentPanel = forwardRef<
   const sessionTitle = active.title;
   useEffect(() => {
     if (variant !== "newTab") return;
-    void window.oab.shell.setTabTitle(sessionTitle || null).catch(() => {});
+    void window.piBrowser.shell.setTabTitle(sessionTitle || null).catch(() => {});
   }, [variant, sessionTitle]);
 
   const switchMode = async (next: AgentMode) => {
@@ -488,7 +488,7 @@ export const AgentPanel = forwardRef<
     actionLock.current = true;
     setActionPending("mode");
     setActionError("");
-    try { await window.oab.agent.setMode(next); }
+    try { await window.piBrowser.agent.setMode(next); }
     catch { if (mounted.current) setActionError("切换模式失败，请重试。当前模式未变更。"); }
     finally {
       actionLock.current = false;
@@ -520,7 +520,7 @@ export const AgentPanel = forwardRef<
     stopLock.current = true;
     setStopPending(true);
     setActionError("");
-    try { await window.oab.agent.cancel(taskId); }
+    try { await window.piBrowser.agent.cancel(taskId); }
     catch {
       stopLock.current = false;
       if (mounted.current) {
@@ -598,7 +598,7 @@ export const AgentPanel = forwardRef<
     setAtBottom(true);
     // The history drawer covers the panel; it must not hide the running task or its Stop button.
     onPromptSent();
-    void window.oab.agent.prompt(text, {
+    void window.piBrowser.agent.prompt(text, {
       ...(sessionFile ? { conversation: sessionFile, ...(continued ? { continued: true } : {}) } : {}),
       projectId: project?.id ?? null,
       mode: promptMode,
@@ -644,7 +644,7 @@ export const AgentPanel = forwardRef<
     actionLock.current = true;
     setActionPending("open");
     setActionError("");
-    void window.oab.tabs.navigate(url).then(() => {
+    void window.piBrowser.tabs.navigate(url).then(() => {
       if (mounted.current && inputRef.current.trim() === draft) setDraftText("");
     }).catch(() => {
       if (mounted.current) setActionError("无法打开该网址，输入已保留，请重试。");
@@ -661,7 +661,7 @@ export const AgentPanel = forwardRef<
     actionLock.current = true;
     setActionPending("search");
     setActionError("");
-    void window.oab.tabs.navigate(url.href).then(() => {
+    void window.piBrowser.tabs.navigate(url.href).then(() => {
       if (mounted.current && inputRef.current.trim() === draft) setDraftText("");
     }).catch(() => {
       if (mounted.current) setActionError("无法打开搜索结果，输入已保留，请重试。");
@@ -709,7 +709,7 @@ export const AgentPanel = forwardRef<
   /** Offers the open tabs to reference; the toolbar's `@` and the `@` key both land here. */
   const openTabPicker = () => {
     if (busy) return;
-    void window.oab.tabs.list()
+    void window.piBrowser.tabs.list()
       .then((tabs) => setTabPicker(tabs.filter((tab) => /^https?:/.test(tab.url))))
       .catch(() => setTabPicker([]));
   };
@@ -861,7 +861,7 @@ export const AgentPanel = forwardRef<
     if (turnIndex < 1) return;
     forkLock.current = true;
     setActionError("");
-    void window.oab.history.fork(sessionFile, turnIndex).then(
+    void window.piBrowser.history.fork(sessionFile, turnIndex).then(
       (forked) => {
         forkLock.current = false;
         if (!mounted.current) return;
@@ -917,7 +917,7 @@ export const AgentPanel = forwardRef<
     if (turnIndex < 1) return;
     forkLock.current = true;
     setActionError("");
-    void window.oab.history.fork(sessionFile, turnIndex - 1).then(
+    void window.piBrowser.history.fork(sessionFile, turnIndex - 1).then(
       (forked) => {
         forkLock.current = false;
         if (!mounted.current) return;
@@ -929,7 +929,7 @@ export const AgentPanel = forwardRef<
         const conversationId = conversations.loadFromHistory(forked);
         switchDraft(conversationId, "正在重新回答…");
         const snapshot = conversations.get(conversationId)!;
-        void window.oab.agent.prompt(text, {
+        void window.piBrowser.agent.prompt(text, {
           conversation: forked.sessionFile || undefined,
           continued: true,
           projectId: snapshot.project?.id ?? null,
@@ -1067,7 +1067,7 @@ export const AgentPanel = forwardRef<
       case "file":
         return (
           <div key={entry.key} className="entry file">
-            <button className="file-card" title={entry.path} aria-label={`在 Finder 中显示 ${entry.text}`} onClick={() => entry.path && void window.oab.agent.reveal(entry.path).catch(() => {
+            <button className="file-card" title={entry.path} aria-label={`在 Finder 中显示 ${entry.text}`} onClick={() => entry.path && void window.piBrowser.agent.reveal(entry.path).catch(() => {
               if (mounted.current) setActionError(`无法在 Finder 中显示 ${entry.text}，请检查文件是否仍存在。`);
             })}>
               <span className="file-badge">{fileBadge(entry.text)}</span>

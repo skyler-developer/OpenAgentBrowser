@@ -2,7 +2,7 @@
 // 2026-12-07-references-inline-context). The shell names tabs; the worker reads them through the
 // browser adapter, so a reference is page content the model receives with the user's message.
 
-import { extractPageContext, type BrowserAdapter } from "@oab/browser-adapter";
+import { extractPageContext, type BrowserAdapter } from "@pibrowser/browser-adapter";
 import type { AgentReference } from "./protocol.js";
 import { isBlockedHost } from "./site-blocklist.js";
 

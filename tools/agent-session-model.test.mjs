@@ -30,8 +30,8 @@ function openaiCustom(id) {
 }
 
 async function newSessionDir() {
-  const agentDir = mkdtempSync(join(tmpdir(), "oab-agent-dir-"));
-  const cwd = mkdtempSync(join(tmpdir(), "oab-agent-cwd-"));
+  const agentDir = mkdtempSync(join(tmpdir(), "pibrowser-agent-dir-"));
+  const cwd = mkdtempSync(join(tmpdir(), "pibrowser-agent-cwd-"));
   return { agentDir, cwd };
 }
 

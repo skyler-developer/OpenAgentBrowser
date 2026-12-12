@@ -1,7 +1,7 @@
 import { createElement, useEffect, useRef, useState } from "react";
 import type { ChromeExtensionsView } from "../../shared/ipc";
 
-const MAIN_PARTITION = "persist:oab-main";
+const MAIN_PARTITION = "persist:pibrowser-main";
 
 /** The upstream web component owns native action popups, badges and per-tab icons. */
 export function ChromeExtensionActions({ tabId }: { tabId: number }) {
@@ -25,8 +25,8 @@ export function ChromeExtensionSettings() {
     const update = (next: ChromeExtensionsView) => {
       if (active) setView((current) => latestView(current, next));
     };
-    const off = window.oab.chromeExtensions.onChanged(update);
-    void window.oab.chromeExtensions.view().then(update).catch((reason) => {
+    const off = window.piBrowser.chromeExtensions.onChanged(update);
+    void window.piBrowser.chromeExtensions.view().then(update).catch((reason) => {
       if (active) setError(messageOf(reason));
     });
     return () => { active = false; off(); };
@@ -63,10 +63,10 @@ export function ChromeExtensionSettings() {
       </div>
       <div className="settings-plugin-actions chrome-extension-install-actions">
         <button className="settings-button primary" type="button" disabled={Boolean(busy)} onClick={() => void apply("打开应用商店", async () => {
-          await window.oab.chromeExtensions.openStore();
+          await window.piBrowser.chromeExtensions.openStore();
           return null;
         })}>{busy === "打开应用商店" ? "正在打开…" : "打开 Chrome 应用商店"}</button>
-        <button className="settings-button" type="button" disabled={Boolean(busy)} onClick={() => void apply("安装扩展", window.oab.chromeExtensions.installUnpacked)}>
+        <button className="settings-button" type="button" disabled={Boolean(busy)} onClick={() => void apply("安装扩展", window.piBrowser.chromeExtensions.installUnpacked)}>
           {busy === "安装扩展" ? "正在安装…" : "加载本地扩展…"}
         </button>
       </div>
@@ -104,16 +104,16 @@ export function ChromeExtensionSettings() {
                 {extension.error ? <p className="chrome-extension-error" role="alert">扩展错误：{extension.error}</p> : null}
                 <div className="chrome-extension-entry-actions">
                   <button className="settings-button" type="button" disabled={Boolean(busy) || !extension.enabled || !extension.hasOptions}
-                    onClick={() => void apply("打开扩展选项", async () => { await window.oab.chromeExtensions.openOptions(extension.id); return null; })}>选项</button>
+                    onClick={() => void apply("打开扩展选项", async () => { await window.piBrowser.chromeExtensions.openOptions(extension.id); return null; })}>选项</button>
                   <button className="settings-button danger" type="button" disabled={Boolean(busy)}
-                    onClick={() => void apply("移除扩展", () => window.oab.chromeExtensions.uninstall(extension.id))}>
+                    onClick={() => void apply("移除扩展", () => window.piBrowser.chromeExtensions.uninstall(extension.id))}>
                     {busy === "移除扩展" ? "正在移除…" : "移除"}
                   </button>
                 </div>
               </div>
               <input className="settings-switch" type="checkbox" role="switch" checked={extension.enabled} disabled={Boolean(busy)}
                 aria-label={`${extension.enabled ? "停用" : "启用"} ${extension.name}`}
-                onChange={(event) => void apply(extension.enabled ? "停用扩展" : "启用扩展", () => window.oab.chromeExtensions.setEnabled(extension.id, event.target.checked))} />
+                onChange={(event) => void apply(extension.enabled ? "停用扩展" : "启用扩展", () => window.piBrowser.chromeExtensions.setEnabled(extension.id, event.target.checked))} />
             </article>
           ))}
         </div>

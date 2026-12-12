@@ -15,7 +15,7 @@ export function useModelCatalog(): { status: "loading" | "ready" | "error"; prov
   useEffect(() => {
     if (catalogCache) return;
     let active = true;
-    void window.oab.settings.modelCatalog().then((result) => {
+    void window.piBrowser.settings.modelCatalog().then((result) => {
       catalogCache = result.providers;
       if (active) {
         setProviders(result.providers);

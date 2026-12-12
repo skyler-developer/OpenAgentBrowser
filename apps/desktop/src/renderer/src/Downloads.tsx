@@ -9,7 +9,7 @@ function useDownloadState() {
   const loadRows = useCallback(() => {
     const tracker = request.current;
     const current = ++tracker.version;
-    return window.oab.downloads.list().then((next) => {
+    return window.piBrowser.downloads.list().then((next) => {
       if (current === tracker.version) { setRows(next); setError(false); }
     }).catch(() => {
       if (current === tracker.version) setError(true);
@@ -19,7 +19,7 @@ function useDownloadState() {
   }, []);
   useEffect(() => {
     const tracker = request.current;
-    const off = window.oab.downloads.onChanged((next) => {
+    const off = window.piBrowser.downloads.onChanged((next) => {
       // A newer push must not be overwritten by an older list response.
       tracker.version++;
       setRows(next);
@@ -89,7 +89,7 @@ export function DownloadsPage({ tabId, visible }: { tabId: string; visible: bool
   useEffect(() => {
     if (visible && !document.querySelector(".permission-pop")) search.current?.focus({ preventScroll: true });
   }, [visible]);
-  useEffect(() => window.oab.downloads.onReload((id) => { if (id === tabId) void loadRows(); }), [tabId, loadRows]);
+  useEffect(() => window.piBrowser.downloads.onReload((id) => { if (id === tabId) void loadRows(); }), [tabId, loadRows]);
 
   const run = async (key: number | string, label: string, action: () => Promise<void>, options?: { onSuccess?: () => void; silentSuccess?: boolean }) => {
     const lock = inFlight.current;
@@ -130,13 +130,13 @@ export function DownloadsPage({ tabId, visible }: { tabId: string; visible: bool
         {canClear ? <button type="button" className="downloads-clear" aria-disabled={pending.has("clear")} title="清除已结束的下载记录，不会删除文件"
           onClick={(event) => {
             const trigger = event.currentTarget;
-            void run("clear", "清除下载记录", window.oab.downloads.clearFinished, { onSuccess: () => restoreSearch(trigger) });
+            void run("clear", "清除下载记录", window.piBrowser.downloads.clearFinished, { onSuccess: () => restoreSearch(trigger) });
           }}>全部清除</button> : null}
       </header>
       <div className="downloads-scroll" ref={list}>
         <div className="downloads-list">
           <div className="downloads-folder"><button type="button" className="downloads-link" aria-disabled={pending.has("folder")}
-            onClick={() => void run("folder", "打开下载文件夹", window.oab.downloads.openFolder, { silentSuccess: true })}><DownloadIcon name="folder" /><span>打开下载文件夹</span></button></div>
+            onClick={() => void run("folder", "打开下载文件夹", window.piBrowser.downloads.openFolder, { silentSuccess: true })}><DownloadIcon name="folder" /><span>打开下载文件夹</span></button></div>
           {notice ? <p className={`downloads-notice${notice.error ? " error" : ""}`} role={notice.error ? "alert" : "status"}>{notice.text}</p> : null}
           {loading ? <div className="surface-state" role="status"><p className="surface-state-title">正在加载下载记录…</p></div> : null}
           {error ? <div className="surface-state" role="alert"><p className="surface-state-title">下载记录加载失败</p><p>已有下载不受影响。</p><button type="button" className="surface-state-action" onClick={() => void loadRows()}>重新加载</button></div> : null}
@@ -149,7 +149,7 @@ export function DownloadsPage({ tabId, visible }: { tabId: string; visible: bool
               <h2>{group.label}</h2>
               <ul>
                 {group.rows.map((row) => <DownloadRow key={row.id} row={row} busy={pending.has(row.id)} act={(action, label, trigger) => {
-                  void run(row.id, `${label}「${row.filename}」`, () => window.oab.downloads.action(row.id, action),
+                  void run(row.id, `${label}「${row.filename}」`, () => window.piBrowser.downloads.action(row.id, action),
                     {
                       silentSuccess: action === "show" || action === "open",
                       onSuccess: action === "remove" && trigger ? () => restoreSearch(trigger) : undefined,

@@ -1,24 +1,24 @@
-// OAB 侧测试驱动：读取 cases.json，通过 CDP 驱动 PI 浏览器 dev 实例执行测试并计时、校验。
-// 用法: node run-oab.mjs [--port 64190] [--only c1,c2 | --pinned] [--repeat 3] [--timeout 420] [--launch] [--out FILE] [--resume FILE] [--force]
+// PI 浏览器侧测试驱动：读取 cases.json，通过 CDP 驱动 PI 浏览器 dev 实例执行测试并计时、校验。
+// 用法: node run-pibrowser.mjs [--port 64190] [--only c1,c2 | --pinned] [--repeat 3] [--timeout 420] [--launch] [--out FILE] [--resume FILE] [--force]
 //   --pinned   只跑固定回归组（cases.json 的 _meta.pinned）
 //   --repeat   每个用例重复跑 N 轮，每轮每个用例各写一行记录并带 rep 序号（基线用 3 轮，供 ledger.mjs 判噪声带）
 //   --launch   无健康实例时自动 pnpm dev 并探针等待壳 UI 就绪（含 0 页面闪退重试）
 //   --out      固定跑次文件名（配合 --resume 续跑断点）
 //   --resume   载入上次跑次文件，已记录用例跳过（--force 强制重跑）
 //   超时失败自动重跑一次并标 stability，避免把首跑环境抖动计入能力对比。
-// 前提: OAB dev 已运行（pnpm dev 或 --launch），local 模式可用，.env 有 DEEPSEEK_API_KEY。
+// 前提: PI 浏览器 dev 已运行（pnpm dev 或 --launch），local 模式可用，.env 有 DEEPSEEK_API_KEY。
 import { execSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import { join, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { failureSnapshot, findOabSession, launchOabDev, loadResume, oabSessionMetrics, resumeKey, selectCases } from "./lib.mjs";
+import { failureSnapshot, findPiBrowserSession, launchPiBrowserDev, loadResume, piBrowserSessionMetrics, resumeKey, selectCases } from "./lib.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const EVAL = join(HERE, "..");
 const ROOT = join(EVAL, "..");
 const PAGES_DIR = join(ROOT, "apps/desktop/verify/pages");
-const OUT = join(process.env.HOME, "Downloads", "OpenAgentBrowser");
+const OUT = join(process.env.HOME, "Downloads", "PI 浏览器");
 
 const pw = await import(pathToFileURL(join(ROOT, "node_modules/.pnpm/playwright@1.65.1/node_modules/playwright/index.js")).href);
 const chromium = pw.chromium ?? pw.default.chromium;
@@ -34,11 +34,11 @@ const timeoutMs = (Number(flag("timeout") ?? 420) || 420) * 1000;
 const outFlag = flag("out");
 const resumeFlag = flag("resume");
 const force = args.includes("--force");
-const jsonOut = outFlag ?? resumeFlag ?? join(EVAL, "evidence", "runs", `oab-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, "")}.jsonl`);
+const jsonOut = outFlag ?? resumeFlag ?? join(EVAL, "evidence", "runs", `pibrowser-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, "")}.jsonl`);
 const runName = jsonOut.replace(/\.jsonl$/, "").split("/").pop(); // snapshot dir name, independent of the out file location
 mkdirSync(join(EVAL, "evidence", "runs"), { recursive: true });
 if (outFlag && resumeFlag && outFlag !== resumeFlag) throw new Error("--out 与 --resume 指向不同文件，续跑要求写入同一文件");
-if (args.includes("--launch")) port = await launchOabDev(ROOT, { portFile });
+if (args.includes("--launch")) port = await launchPiBrowserDev(ROOT, { portFile });
 
 // ---- verify pages http server ----
 const httpServer = createServer((req, res) => {
@@ -54,7 +54,7 @@ const httpServer = createServer((req, res) => {
 await new Promise((r) => httpServer.listen(0, "127.0.0.1", r));
 const HTTP = `http://127.0.0.1:${httpServer.address().port}`;
 
-// OAB local 模式仅允许借入 http(s) 源页，故所有 setup 页都从本机 http server 提供
+// PI 浏览器 local 模式仅允许借入 http(s) 源页，故所有 setup 页都从本机 http server 提供
 const SETUP_URL = {
   frames: `${HTTP}/frames.html`,
   vlist: `${HTTP}/virtual-list.html`,
@@ -335,10 +335,10 @@ async function runOnce(c) {
       join(OUT, "data/inventory.xlsx"),
       join(OUT, "report/automation-libs.md"),
       join(OUT, "data/qty-high.xlsx"),
-      join(process.env.HOME, "Documents/personal/OpenAgentBrowser/report/browser-engines.docx"),
-      join(process.env.HOME, "Documents/personal/OpenAgentBrowser/data/inventory.xlsx"),
-      join(process.env.HOME, "Documents/personal/OpenAgentBrowser/report/automation-libs.md"),
-      join(process.env.HOME, "Documents/personal/OpenAgentBrowser/data/qty-high.xlsx"),
+      join(ROOT, "report/browser-engines.docx"),
+      join(ROOT, "data/inventory.xlsx"),
+      join(ROOT, "report/automation-libs.md"),
+      join(ROOT, "data/qty-high.xlsx"),
     ])
       if (existsSync(p)) { rmSync(p); console.log("cleared stale:", p); }
   }
@@ -362,9 +362,9 @@ async function runOnce(c) {
 // Agent-side evidence for this case: real toolCall count (session jsonl) instead of the ~2x UI
 // transcript rows, plus contamination flags for reads of the repo / evaluation tree.
 function attachSessionMetrics(c, record, startMs) {
-  const session = findOabSession(c.prompt, startMs);
+  const session = findPiBrowserSession(c.prompt, startMs);
   if (!session) return { ...record, sessionFile: null, toolCalls: null, contaminated: null, contaminationHits: [] };
-  const metrics = oabSessionMetrics(session.path);
+  const metrics = piBrowserSessionMetrics(session.path);
   return {
     ...record,
     sessionFile: session.path,
@@ -444,6 +444,6 @@ console.log(`\n结果已写入 ${jsonOut}`);
 const pass = summary.filter((s) => s.ok).length;
 const avg = (summary.reduce((a, s) => a + s.seconds, 0) / summary.length).toFixed(1);
 const contaminated = summary.filter((s) => s.contaminated).map((s) => s.id);
-console.log(`OAB: ${pass}/${summary.length} passed, avg ${avg}s` + (contaminated.length ? `, contaminated (excluded from capability comparison): ${contaminated.join(",")}` : ""));
+console.log(`PI 浏览器: ${pass}/${summary.length} passed, avg ${avg}s` + (contaminated.length ? `, contaminated (excluded from capability comparison): ${contaminated.join(",")}` : ""));
 httpServer.close();
 process.exit(pass === summary.length ? 0 : 1);

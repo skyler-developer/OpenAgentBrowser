@@ -210,7 +210,7 @@ export class ConversationStore {
     this.current = "draft";
     this.snapshots.set(this.current, fresh());
     // The renderer bundle also boots in surfaces without the preload (the site information popup).
-    const agent = (window as unknown as { oab?: { agent?: { onEvent(listener: (taskId: string | null, event: AgentEvent) => void): () => void } } }).oab?.agent;
+    const agent = (window as unknown as { piBrowser?: { agent?: { onEvent(listener: (taskId: string | null, event: AgentEvent) => void): () => void } } }).piBrowser?.agent;
     agent?.onEvent((taskId, event) => this.apply(taskId, event));
   }
 

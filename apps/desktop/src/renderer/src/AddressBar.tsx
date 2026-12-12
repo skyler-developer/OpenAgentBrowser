@@ -85,12 +85,12 @@ export function AddressBar({ active, showFullUrls, bookmarked, onToggleBookmark 
       setSuggestions([...history, ...engine].slice(0, 8));
     };
     // Keep both sources even when the network response wins the race.
-    void window.oab.omnibox.suggest(draft).then((rows) => {
+    void window.piBrowser.omnibox.suggest(draft).then((rows) => {
       history = rows;
       publish();
     }).catch(() => undefined);
     const timer = window.setTimeout(() => {
-      void window.oab.omnibox.searchSuggest(draft).then((rows) => {
+      void window.piBrowser.omnibox.searchSuggest(draft).then((rows) => {
         engine = rows;
         publish();
       }).catch(() => undefined);
@@ -104,7 +104,7 @@ export function AddressBar({ active, showFullUrls, bookmarked, onToggleBookmark 
   }, [inline, draft]);
 
   useEffect(() => {
-    return window.oab.shell.onFocusAddressBar(() => {
+    return window.piBrowser.shell.onFocusAddressBar(() => {
       if (input.current === document.activeElement) input.current?.select();
       else input.current?.focus();
     });
@@ -129,14 +129,14 @@ export function AddressBar({ active, showFullUrls, bookmarked, onToggleBookmark 
     const target = row.kind === "history" ? row.url ?? row.text : row.text;
     setDraft(null);
     input.current?.blur();
-    if (target.trim()) void window.oab.tabs.navigate(target, disposition);
+    if (target.trim()) void window.piBrowser.tabs.navigate(target, disposition);
   };
 
   const removeRow = async (row: OmniboxSuggestion) => {
     if (row.kind !== "history" || row.id === undefined) return;
     const seq = ++requestSeq.current;
     try {
-      await window.oab.omnibox.removeHistory(row.id);
+      await window.piBrowser.omnibox.removeHistory(row.id);
       if (!mounted.current || seq !== requestSeq.current) return;
       setSuggestions((current) => current.filter((existing) => existing.kind !== "history" || existing.id !== row.id));
       setSelected(-1);
@@ -154,7 +154,7 @@ export function AddressBar({ active, showFullUrls, bookmarked, onToggleBookmark 
         setDraft(null);
         setSuggestions([]);
         input.current?.blur();
-        if (target) void window.oab.tabs.navigate(target, dispositionForKey(event));
+        if (target) void window.piBrowser.tabs.navigate(target, dispositionForKey(event));
       }
       return;
     }
@@ -163,7 +163,7 @@ export function AddressBar({ active, showFullUrls, bookmarked, onToggleBookmark 
       event.preventDefault();
       setDraft(null);
       input.current?.blur();
-      void window.oab.shell.pasteAndGo();
+      void window.piBrowser.shell.pasteAndGo();
       return;
     }
     if (event.metaKey || event.ctrlKey || event.altKey) return;
@@ -202,7 +202,7 @@ export function AddressBar({ active, showFullUrls, bookmarked, onToggleBookmark 
     }
   };
 
-  useEffect(() => window.oab.shell.onSiteInfoChanged(({ open, focus }) => {
+  useEffect(() => window.piBrowser.shell.onSiteInfoChanged(({ open, focus }) => {
     setSiteOpen(open);
     if (focus === "trigger") (siteTrigger.current ?? input.current)?.focus({ preventScroll: true });
     if (focus === "address") input.current?.focus({ preventScroll: true });
@@ -210,13 +210,13 @@ export function AddressBar({ active, showFullUrls, bookmarked, onToggleBookmark 
 
   useEffect(() => {
     if (!siteOpen) return;
-    const close = () => { void window.oab.shell.dismissSiteInfo().catch(() => undefined); };
+    const close = () => { void window.piBrowser.shell.dismissSiteInfo().catch(() => undefined); };
     const dismiss = (event: Event) => {
       if (event.target instanceof Node && !siteTrigger.current?.contains(event.target)) close();
     };
     document.addEventListener("pointerdown", dismiss, true);
     document.addEventListener("focusin", dismiss);
-    const offLayout = window.oab.shell.onLayoutChanged(close);
+    const offLayout = window.piBrowser.shell.onLayoutChanged(close);
     return () => {
       document.removeEventListener("pointerdown", dismiss, true);
       document.removeEventListener("focusin", dismiss);
@@ -275,7 +275,7 @@ export function AddressBar({ active, showFullUrls, bookmarked, onToggleBookmark 
     if (!open) {
       if (popupShown.current) {
         popupShown.current = false;
-        void window.oab.shell.setOmniboxPopup(null).catch(() => undefined);
+        void window.piBrowser.shell.setOmniboxPopup(null).catch(() => undefined);
       }
       return;
     }
@@ -283,7 +283,7 @@ export function AddressBar({ active, showFullUrls, bookmarked, onToggleBookmark 
     if (!box) return;
     popupShown.current = true;
     const highlighted = selected < suggestions.length ? selected : -1;
-    void window.oab.shell.setOmniboxPopup({
+    void window.piBrowser.shell.setOmniboxPopup({
       version: rows.version,
       rows: suggestions.map(({ kind, text }) => ({ kind, text })),
       selected: highlighted,
@@ -298,14 +298,14 @@ export function AddressBar({ active, showFullUrls, bookmarked, onToggleBookmark 
     // A report about rows the shell has since replaced must not land on the row now at that index.
     const current = (version: number, index: number) =>
       latest.current.rowsVersion === version ? latest.current.suggestions[index] : undefined;
-    const hover = window.oab.shell.onOmniboxPopupHover((version, index) => {
+    const hover = window.piBrowser.shell.onOmniboxPopupHover((version, index) => {
       if (latest.current.rowsVersion === version) { ++requestSeq.current; setSelected(index); }
     });
-    const remove = window.oab.shell.onOmniboxPopupRemove((version, index) => {
+    const remove = window.piBrowser.shell.onOmniboxPopupRemove((version, index) => {
       const row = current(version, index);
       if (row) void latest.current.removeRow(row);
     });
-    const chooseRow = window.oab.shell.onOmniboxPopupChoose((version, index, disposition) => {
+    const chooseRow = window.piBrowser.shell.onOmniboxPopupChoose((version, index, disposition) => {
       const row = current(version, index);
       if (row) latest.current.choose(row, disposition);
     });
@@ -317,10 +317,10 @@ export function AddressBar({ active, showFullUrls, bookmarked, onToggleBookmark 
     if (!open) return;
     const close = () => setDraft(null);
     const left = () => {
-      void window.oab.shell.resolveOmniboxBlur().then((where) => { if (where === "other") close(); }).catch(close);
+      void window.piBrowser.shell.resolveOmniboxBlur().then((where) => { if (where === "other") close(); }).catch(close);
     };
     window.addEventListener("blur", left);
-    const off = window.oab.shell.onOmniboxPopupDismiss(close);
+    const off = window.piBrowser.shell.onOmniboxPopupDismiss(close);
     return () => { window.removeEventListener("blur", left); off(); };
   }, [open, setDraft]);
   // The tab strip and the toolbar's empty space are window-drag regions that get no click events; while
@@ -332,24 +332,24 @@ export function AddressBar({ active, showFullUrls, bookmarked, onToggleBookmark 
 
   return (
     <div className="address">
-      <button className="nav arrow" aria-label="Back" title="后退（⌘[）" disabled={!active?.canGoBack} onClick={() => void window.oab.tabs.back()}>
+      <button className="nav arrow" aria-label="Back" title="后退（⌘[）" disabled={!active?.canGoBack} onClick={() => void window.piBrowser.tabs.back()}>
         <Chevron dir="back" />
       </button>
-      <button className="nav arrow" aria-label="Forward" title="前进（⌘]）" disabled={!active?.canGoForward} onClick={() => void window.oab.tabs.forward()}>
+      <button className="nav arrow" aria-label="Forward" title="前进（⌘]）" disabled={!active?.canGoForward} onClick={() => void window.piBrowser.tabs.forward()}>
         <Chevron dir="forward" />
       </button>
       <button
         className="nav"
         aria-label="Reload"
         title="重新加载（右键或长按：普通/硬刷新/清缓存硬刷新）"
-        onClick={() => void window.oab.tabs.reload()}
+        onClick={() => void window.piBrowser.tabs.reload()}
         onContextMenu={(event) => {
           event.preventDefault();
-          void window.oab.shell.popupReloadMenu();
+          void window.piBrowser.shell.popupReloadMenu();
         }}
         onMouseDown={(event) => {
           if (event.button !== 0) return;
-          longPress.current = window.setTimeout(() => void window.oab.shell.popupReloadMenu(), 550);
+          longPress.current = window.setTimeout(() => void window.piBrowser.shell.popupReloadMenu(), 550);
         }}
         onMouseUp={() => {
           if (longPress.current !== null) window.clearTimeout(longPress.current);
@@ -370,7 +370,7 @@ export function AddressBar({ active, showFullUrls, bookmarked, onToggleBookmark 
               const bounds = input.current?.getBoundingClientRect();
               if (!active || !bounds) return;
               setZoomContext(null);
-              void window.oab.shell.toggleSiteInfo(active.id, url, bounds.left, bounds.bottom + 4).catch(() => undefined);
+              void window.piBrowser.shell.toggleSiteInfo(active.id, url, bounds.left, bounds.bottom + 4).catch(() => undefined);
             }}
             aria-label="Site information"
             aria-haspopup="dialog"
@@ -420,7 +420,7 @@ export function AddressBar({ active, showFullUrls, bookmarked, onToggleBookmark 
             // A press in the suggestions view moves native keyboard focus to it without a related
             // target; the main process tells that apart from a page click and returns focus to the shell.
             if (event.relatedTarget === null && edit?.context === context) {
-              void window.oab.shell.resolveOmniboxBlur().then((where) => {
+              void window.piBrowser.shell.resolveOmniboxBlur().then((where) => {
                 if (where === "other") setDraft(null);
               }).catch(() => setDraft(null));
               return;
@@ -429,7 +429,7 @@ export function AddressBar({ active, showFullUrls, bookmarked, onToggleBookmark 
           }}
           onContextMenu={(event) => {
             event.preventDefault();
-            void window.oab.shell.popupOmniboxMenu();
+            void window.piBrowser.shell.popupOmniboxMenu();
           }}
           placeholder="搜索或输入网址"
           spellCheck={false}
@@ -453,9 +453,9 @@ export function AddressBar({ active, showFullUrls, bookmarked, onToggleBookmark 
       ) : null}
       {zoomOpen ? (
         <div className="zoom-panel" role="dialog" aria-modal="false" aria-label="页面缩放" id={`${ids}-zoom`} ref={zoomPanel}>
-          <button onClick={() => void window.oab.tabs.zoomOut()} aria-label="Zoom out"><Icon name="minus" /></button>
-          <button onClick={() => void window.oab.tabs.zoomReset()} aria-label={`重置缩放（当前 ${zoom}%）`}>{zoom}%</button>
-          <button onClick={() => void window.oab.tabs.zoomIn()} aria-label="Zoom in"><Icon name="plus" /></button>
+          <button onClick={() => void window.piBrowser.tabs.zoomOut()} aria-label="Zoom out"><Icon name="minus" /></button>
+          <button onClick={() => void window.piBrowser.tabs.zoomReset()} aria-label={`重置缩放（当前 ${zoom}%）`}>{zoom}%</button>
+          <button onClick={() => void window.piBrowser.tabs.zoomIn()} aria-label="Zoom in"><Icon name="plus" /></button>
         </div>
       ) : null}
     </div>
@@ -497,7 +497,7 @@ export function SiteInfoPanel({ host, secure, onClose }: { host: string; secure:
  * and focus stay in the shell's address bar. */
 export function OmniboxSuggestions() {
   const [state, setState] = useState<OmniboxPopupState | null>(null);
-  const popup = window.oabOmniboxPopup;
+  const popup = window.piBrowserOmniboxPopup;
   if (!popup) throw new Error("missing omnibox popup bridge");
   useEffect(() => {
     const off = popup.onState(setState);

@@ -2,7 +2,7 @@
 // The agent process identifies tabs by CDP target id, so each tab records its target id at creation.
 
 import { dialog, WebContentsView, type Rectangle, type View, type WebContents } from "electron";
-import type { TabInfo } from "@oab/agent-core";
+import type { TabInfo } from "@pibrowser/agent-core";
 import { internalPageForUrl, INTERNAL_PAGES, type InternalPage, type FindResult, type NavigationError, type SearchEngine, type TabSummary, type TaskPageRole } from "../shared/ipc";
 import { externalProtocolOf, resolveInput } from "./address";
 import { describeNavigationError } from "./error-page";
@@ -95,7 +95,7 @@ export interface TabManagerOptions {
   /** Chrome extension API tracking is restricted to the persistent main session by the shell. */
   onExtensionTabCreated?: (contents: WebContents) => void;
   onExtensionTabActivated?: (contents: WebContents) => void;
-  /** chrome_url_overrides.newtab; null keeps OAB's built-in Agent new-tab surface. */
+  /** chrome_url_overrides.newtab; null keeps PI 浏览器's built-in Agent new-tab surface. */
   newTabOverride?: () => string | null;
   /** Hands a `mailto:`, `tel:` or app link to the system; `ask` is set when a page asked, not the user. */
   openExternal: (url: string, ask: boolean) => void;

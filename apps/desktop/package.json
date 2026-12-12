@@ -1,5 +1,5 @@
 {
-  "name": "@oab/desktop",
+  "name": "@pibrowser/desktop",
   "private": true,
   "version": "0.0.0",
   "type": "module",
@@ -26,11 +26,11 @@
   },
   "dependencies": {
     "@lexical/react": "0.53.0",
-    "@oab/agent-core": "workspace:*",
-    "@oab/plugin-sdk": "workspace:^",
-    "@oab/plugin-tab-groups": "workspace:^",
-    "@oab/plugin-top-tabs": "workspace:^",
-    "@oab/plugin-vertical-tabs": "workspace:^",
+    "@pibrowser/agent-core": "workspace:*",
+    "@pibrowser/plugin-sdk": "workspace:^",
+    "@pibrowser/plugin-tab-groups": "workspace:^",
+    "@pibrowser/plugin-top-tabs": "workspace:^",
+    "@pibrowser/plugin-vertical-tabs": "workspace:^",
     "electron-chrome-extensions": "4.10.0",
     "electron-chrome-web-store": "0.13.0",
     "lexical": "0.53.0",

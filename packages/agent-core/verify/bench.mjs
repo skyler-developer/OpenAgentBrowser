@@ -2,7 +2,7 @@
 // tasks to the agent panel, and checks page state and produced files directly.
 //
 // Prerequisites: `pnpm build && pnpm dev` in another terminal, `.env` with DEEPSEEK_API_KEY, and
-// `pnpm --filter @oab/desktop vendor` once (terminal test page assets).
+// `pnpm --filter @pibrowser/desktop vendor` once (terminal test page assets).
 //
 //   node packages/agent-core/verify/bench.mjs <debugPort> [--repeat N] [--only a,b,c] [--json file]
 //
@@ -20,7 +20,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 // Playwright belongs to the browser-adapter package; resolve it from there so this script stays out of the package boundary.
 const require = createRequire(import.meta.url);
-const pw = await import(createRequire(require.resolve("@oab/browser-adapter")).resolve("playwright"));
+const pw = await import(createRequire(require.resolve("@pibrowser/browser-adapter")).resolve("playwright"));
 const chromium = pw.chromium ?? pw.default.chromium;
 
 const args = process.argv.slice(2);
@@ -35,7 +35,7 @@ if (!port) throw new Error("usage: bench.mjs <debugPort> [--repeat N] [--only a,
 
 const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 const BASE = pathToFileURL(join(ROOT, "apps/desktop/verify/pages/")).href;
-const OUT = join(homedir(), "Downloads", "OpenAgentBrowser");
+const OUT = join(homedir(), "Downloads", "PI 浏览器");
 const PKG = join(ROOT, "packages/agent-core");
 
 // Serves the verify pages over http so a file:// page can embed one as a genuinely cross-origin iframe.
@@ -51,7 +51,7 @@ const httpServer = createServer((req, res) => {
 });
 await new Promise((resolve) => httpServer.listen(0, "127.0.0.1", resolve));
 const HTTP = `http://127.0.0.1:${httpServer.address().port}`;
-const crossPage = join(mkdtempSync(join(tmpdir(), "oab-cross-")), "cross-frame.html");
+const crossPage = join(mkdtempSync(join(tmpdir(), "pibrowser-cross-")), "cross-frame.html");
 writeFileSync(
   crossPage,
   `<!doctype html><html><head><meta charset="utf-8"><title>CROSS-FRAME</title></head><body>

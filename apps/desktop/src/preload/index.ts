@@ -199,10 +199,10 @@ const chromeExtensions: ChromeExtensionsApi = {
   onChanged: (listener) => on(IPC.CHROME_EXTENSIONS_CHANGED, listener),
 };
 
-if (process.argv.includes("--oab-site-info")) {
+if (process.argv.includes("--pibrowser-site-info")) {
   // The floating view cannot access the shell's browser, settings, or Agent APIs.
-  contextBridge.exposeInMainWorld("oabSiteInfo", { close: (focusAddress = false) => ipcRenderer.send(IPC.SITE_INFO_CLOSE, focusAddress) });
-} else if (process.argv.includes("--oab-omnibox-popup")) {
+  contextBridge.exposeInMainWorld("piBrowserSiteInfo", { close: (focusAddress = false) => ipcRenderer.send(IPC.SITE_INFO_CLOSE, focusAddress) });
+} else if (process.argv.includes("--pibrowser-omnibox-popup")) {
   // Same restriction for the omnibox suggestions view: it only receives rows and reports pointer intent.
   const omniboxPopup: OmniboxPopupApi = {
     onState: (listener) => on(IPC.OMNIBOX_POPUP_STATE, listener),
@@ -211,8 +211,8 @@ if (process.argv.includes("--oab-site-info")) {
     choose: (version, index, disposition) => ipcRenderer.send(IPC.OMNIBOX_POPUP_CHOOSE, version, index, disposition),
     remove: (version, index) => ipcRenderer.send(IPC.OMNIBOX_POPUP_REMOVE, version, index),
   };
-  contextBridge.exposeInMainWorld("oabOmniboxPopup", omniboxPopup);
-} else if (process.argv.includes("--oab-status-bubble")) {
+  contextBridge.exposeInMainWorld("piBrowserOmniboxPopup", omniboxPopup);
+} else if (process.argv.includes("--pibrowser-status-bubble")) {
   // The status bubble view only receives the link under the pointer and reports its own size.
   const statusBubble: StatusBubbleApi = {
     ready: () => ipcRenderer.send(IPC.STATUS_BUBBLE_READY),
@@ -223,8 +223,8 @@ if (process.argv.includes("--oab-site-info")) {
     hidden: () => ipcRenderer.send(IPC.STATUS_BUBBLE_HIDDEN),
     pointer: (x, y) => ipcRenderer.send(IPC.STATUS_BUBBLE_POINTER, x, y),
   };
-  contextBridge.exposeInMainWorld("oabStatusBubble", statusBubble);
+  contextBridge.exposeInMainWorld("piBrowserStatusBubble", statusBubble);
 } else {
-  if (process.argv.includes("--oab-extension-actions")) injectBrowserAction();
-  contextBridge.exposeInMainWorld("oab", { tabs, omnibox, agent, history, browserHistory, bookmarks, downloads, permissions, auth, settings, projects, shell, plugins, chromeExtensions });
+  if (process.argv.includes("--pibrowser-extension-actions")) injectBrowserAction();
+  contextBridge.exposeInMainWorld("piBrowser", { tabs, omnibox, agent, history, browserHistory, bookmarks, downloads, permissions, auth, settings, projects, shell, plugins, chromeExtensions });
 }

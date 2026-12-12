@@ -52,7 +52,7 @@ function elideUrl(url: string, maxWidth: number, measure: (text: string) => numb
 }
 
 export function StatusBubble() {
-  const bubble = window.oabStatusBubble;
+  const bubble = window.piBrowserStatusBubble;
   if (!bubble) throw new Error("missing status bubble bridge");
   const ruler = useRef<HTMLSpanElement>(null);
   const context = useRef<CanvasRenderingContext2D | null>(null);

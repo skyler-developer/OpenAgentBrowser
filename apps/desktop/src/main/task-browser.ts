@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { WebContents } from "electron";
-import type { BrowserEvidence, BrowserTargetSnapshot, TaskBrowserScope } from "@oab/agent-core";
+import type { BrowserEvidence, BrowserTargetSnapshot, TaskBrowserScope } from "@pibrowser/agent-core";
 import { internalPageForUrl } from "../shared/ipc";
 import type { TabManager } from "./tabs";
 
@@ -19,7 +19,7 @@ interface Connection {
   source?: Target;
   releaseSource?(): void;
 }
-const CONTEXT = "oab-task";
+const CONTEXT = "pibrowser-task";
 const MAX_PAGES = 16;
 const SOURCE_READ_WORLD = 1001;
 
@@ -274,18 +274,18 @@ export class TaskBrowser {
         this.tabs.detach(target.tabId);
         return { success: true };
       }
-      case "OAB.claimableTabs":
+      case "PI_BROWSER.claimableTabs":
         if (active.scope !== "task") throw new Error("Tabs are claimed in the task scope");
         await (active.initializing ??= this.initialize(active));
         return { tabs: this.claimableTabs(), claimedUrls: [...this.claimed.keys()].map((target) => target.contents.getURL()) };
-      case "OAB.claim":
+      case "PI_BROWSER.claim":
         if (active.scope !== "task") throw new Error("Tabs are claimed in the task scope");
         await (active.initializing ??= this.initialize(active));
         return this.claim(params.tabId, active);
       case "Target.activateTarget": this.target(active, params.targetId); return {};
-      case "OAB.results":
+      case "PI_BROWSER.results":
         return { results: this.visibleTargets(active).filter((item) => this.tabs.tab(item.tabId)?.taskRole === "result" && !item.contents.isDestroyed()).map((item) => item.contents.getURL()) };
-      case "OAB.settleToOriginal": {
+      case "PI_BROWSER.settleToOriginal": {
         // Closing a page loses whatever state it holds, so the model asks for this per page; the host
         // only checks that the page and the original tab are still on the same address.
         if (active.scope !== "task") throw new Error("settleToOriginal applies to a task page; reload page directly in source scope");

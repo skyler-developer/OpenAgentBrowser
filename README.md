@@ -1,8 +1,8 @@
-# OpenAgentBrowser
+# PI 浏览器（pibrowser）
 
 开源的 AI 原生主浏览器（对标 Tabbit）：你描述目标，它带着你的登录态完成跨网页与本地文件的任务，并交付可下载的结果。
 
-> 命名：对外产品名是 **PI 浏览器**（安装包、Dock、应用菜单与对外文案）；`OpenAgentBrowser` 是内部代号，仓库名、`@oab/*` 包名与文档标题沿用不改。
+> 命名：对外产品名是 **PI 浏览器**；仓库与代码标识统一用词干 `pibrowser`（包作用域 `@pibrowser/*`、JS 标识符 `piBrowser`、内部协议 `pibrowser://`、应用 ID `com.pibrowser.*`）。旧代号 OpenAgentBrowser / `oab` 已退役。
 
 - 独立浏览器：Electron，不是 Chrome 的附属控制器
 - 模型自由：纯 BYOK，直连各厂商接口，不经过任何项目服务器

@@ -1,4 +1,4 @@
-import type { Page } from "@oab/browser-adapter";
+import type { Page } from "@pibrowser/browser-adapter";
 
 // Tab inventory is metadata only: a stalled title() (page teardown, busy renderer) must degrade to an
 // empty title. It runs on the REPL queue, which serializes every later browser call, so one hung page

@@ -7,13 +7,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-const { aggregateRun, compareRuns, compareStatistics, failureSnapshot, findOabSession, loadResume, oabSessionMetrics, resumeKey, selectCases, wireWindowMetrics } = await import("./lib.mjs");
+const { aggregateRun, compareRuns, compareStatistics, failureSnapshot, findPiBrowserSession, loadResume, piBrowserSessionMetrics, resumeKey, selectCases, wireWindowMetrics } = await import("./lib.mjs");
 
 function tempDir() {
-  return mkdtempSync(join(tmpdir(), "oab-eval-lib-"));
+  return mkdtempSync(join(tmpdir(), "pibrowser-eval-lib-"));
 }
 
-test("oabSessionMetrics counts toolCall items, model turns, and flags contamination", () => {
+test("piBrowserSessionMetrics counts toolCall items, model turns, and flags contamination", () => {
   const dir = tempDir();
   const session = join(dir, "s.jsonl");
   writeFileSync(session, [
@@ -22,24 +22,27 @@ test("oabSessionMetrics counts toolCall items, model turns, and flags contaminat
     JSON.stringify({ type: "message", message: { role: "assistant", content: [{ type: "thinking" }, { type: "toolCall", name: "bash", arguments: { command: "cat /x" } }] } }),
     JSON.stringify({ type: "message", message: { role: "assistant", content: [{ type: "text", text: "done" }] } }),
     JSON.stringify({ type: "message", message: { role: "toolResult", content: "found in personal/OpenAgentBrowser/docs" } }),
+    JSON.stringify({ type: "message", message: { role: "toolResult", content: "found in personal/pibrowser/docs" } }),
     "not json at all",
   ].join("\n") + "\n");
-  const metrics = oabSessionMetrics(session);
+  const metrics = piBrowserSessionMetrics(session);
   assert.equal(metrics.toolCalls, 1);
   assert.equal(metrics.modelTurns, 2);
   assert.equal(metrics.toolNames.bash, 1);
   assert.equal(metrics.contaminated, true);
+  // Both checkout paths count: sessions recorded before and after the product identifier changed.
   assert.ok(metrics.contaminationHits.includes("personal/OpenAgentBrowser"));
+  assert.ok(metrics.contaminationHits.includes("personal/pibrowser"));
   rmSync(dir, { recursive: true, force: true });
 });
 
-test("oabSessionMetrics tolerates a missing file", () => {
-  const metrics = oabSessionMetrics(join(tempDir(), "missing.jsonl"));
+test("piBrowserSessionMetrics tolerates a missing file", () => {
+  const metrics = piBrowserSessionMetrics(join(tempDir(), "missing.jsonl"));
   assert.equal(metrics.toolCalls, 0);
   assert.equal(metrics.contaminated, false);
 });
 
-test("findOabSession matches the newest prompt-matching file after sinceMs", () => {
+test("findPiBrowserSession matches the newest prompt-matching file after sinceMs", () => {
   const dir = tempDir();
   const old = join(dir, "old.jsonl");
   const fresh = join(dir, "fresh.jsonl");
@@ -48,9 +51,9 @@ test("findOabSession matches the newest prompt-matching file after sinceMs", () 
   const now = Date.now();
   utimesSync(old, new Date(now - 60_000), new Date(now - 60_000));
   utimesSync(fresh, new Date(now), new Date(now));
-  assert.equal(findOabSession(prompt, now - 5000, dir).path, fresh);
-  assert.equal(findOabSession(prompt, now + 60_000, dir), null); // nothing new enough
-  assert.equal(findOabSession("completely different prompt", now - 120_000, dir), null); // no text match
+  assert.equal(findPiBrowserSession(prompt, now - 5000, dir).path, fresh);
+  assert.equal(findPiBrowserSession(prompt, now + 60_000, dir), null); // nothing new enough
+  assert.equal(findPiBrowserSession("completely different prompt", now - 120_000, dir), null); // no text match
   rmSync(dir, { recursive: true, force: true });
 });
 

@@ -5,7 +5,7 @@
 
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { register } from "node:module";
 import { test } from "node:test";
@@ -23,7 +23,7 @@ const fakeEncryption = {
 };
 
 function newStore() {
-  const dir = mkdtempSync(join(tmpdir(), "oab-settings-"));
+  const dir = mkdtempSync(join(tmpdir(), "pibrowser-settings-"));
   return { store: new SettingsStore(dir, fakeEncryption), dir };
 }
 
@@ -46,6 +46,16 @@ test("old single-provider settings migrate: built-in selection keeps its model",
   assert.deepEqual(settings.selectedModel, { providerId: "deepseek", modelId: "deepseek-chat" });
   assert.deepEqual(settings.provider, { id: "deepseek", name: "DeepSeek", model: "deepseek-chat" });
   assert.deepEqual(settings.blockedSites, ["x.com"]);
+});
+
+test("a deliverables directory left at the pre-rename default follows the renamed default; a chosen one stays", async () => {
+  const { store, dir } = newStore();
+  const { DEFAULT_SETTINGS } = await import("../apps/desktop/src/main/settings.ts");
+  assert.equal(DEFAULT_SETTINGS.workspaceDir, join(homedir(), "Downloads", "PI 浏览器"));
+  write(dir, "settings.json", { workspaceDir: join(homedir(), "Downloads", "OpenAgentBrowser") });
+  assert.equal(store.load().workspaceDir, DEFAULT_SETTINGS.workspaceDir);
+  write(dir, "settings.json", { workspaceDir: "/Users/me/Documents/deliverables" });
+  assert.equal(store.load().workspaceDir, "/Users/me/Documents/deliverables");
 });
 
 test("the old custom endpoint becomes one custom provider with its model", async () => {

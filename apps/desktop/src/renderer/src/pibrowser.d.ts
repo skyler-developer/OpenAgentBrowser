@@ -4,10 +4,10 @@ import type { PluginsApi } from "../../shared/plugins";
 
 declare global {
   interface Window {
-    oabSiteInfo?: { close(focusAddress?: boolean): void };
-    oabOmniboxPopup?: OmniboxPopupApi;
-    oabStatusBubble?: StatusBubbleApi;
-    oab: {
+    piBrowserSiteInfo?: { close(focusAddress?: boolean): void };
+    piBrowserOmniboxPopup?: OmniboxPopupApi;
+    piBrowserStatusBubble?: StatusBubbleApi;
+    piBrowser: {
       tabs: TabsApi;
       omnibox: OmniboxApi;
       agent: AgentApi;

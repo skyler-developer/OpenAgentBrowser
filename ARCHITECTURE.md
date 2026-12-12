@@ -2,7 +2,7 @@
 
 This file is the source map for the current implementation: code ownership, runtime boundaries, and build and verification commands. Product scope, design rationale, and historical ADRs live in the maintainers' local knowledge base and are not required to use this map. Update it when a directory, command, or implementation boundary changes.
 
-Naming: the product ships as **PI 浏览器** (`productName` in `apps/desktop/package.json`). `OpenAgentBrowser` is the internal code name and stays in the repo name, the `@oab/*` package ids and the docs; code identifiers do not follow the product name.
+Naming: the product ships as **PI 浏览器** (`productName` in `apps/desktop/package.json`); the repository and every code identifier use the stem `pibrowser` (ADR 0023): package scope `@pibrowser/*`, JS identifiers `piBrowser` (for example `window.piBrowser`), `PI_BROWSER_` for environment variables and constants, the internal `pibrowser://` scheme and the `com.pibrowser.*` application id. The earlier code names `OpenAgentBrowser` and `oab` are retired; they remain only where old user data is migrated and where recorded evaluation evidence is recognized.
 
 ## Layout
 
@@ -27,6 +27,7 @@ apps/desktop/            Electron shell
     conversation-claims.ts  one conversation, one window: which window's agent process holds each session file
     task-browser.ts      local-mode target ownership and page-scoped CDP over the agent MessagePort
     settings.ts          settings.json / secrets.json (safeStorage) and the dev .env loader
+    partition-migration.ts moves a pre-rename profile directory to the current partition name on launch
     keychain.ts          OS-keychain adapter SettingsStore uses to encrypt provider keys
     discovery-request.ts hardened model-discovery requests (keeps a stored key from being redirected to another endpoint)
     status-bubble.ts     link status bubble: Chrome-style docked view at the page area's bottom-left
@@ -36,10 +37,10 @@ apps/desktop/            Electron shell
     redact.ts            redaction helpers the network log stores through: secret-looking keys and URL userinfo never reach a log file
     project-store.ts     canonical local projects, recent order and default selection (projects.json, newest 24)
     network-log.ts       per-tab API log (ADR 0008): CDP Network session per page view -> index.jsonl + <seq>.json / .jsonl
-  src/preload/           Sandboxed preload exposing window.oab.{tabs,omnibox,agent,history,browserHistory,
+  src/preload/           Sandboxed preload exposing window.piBrowser.{tabs,omnibox,agent,history,browserHistory,
                          bookmarks,downloads,permissions,auth,settings,projects,shell,plugins,chromeExtensions};
-                         three standalone globals (window.oabSiteInfo, window.oabOmniboxPopup,
-                         window.oabStatusBubble) feed the site-info panel, omnibox suggestions and the
+                         three standalone globals (window.piBrowserSiteInfo, window.piBrowserOmniboxPopup,
+                         window.piBrowserStatusBubble) feed the site-info panel, omnibox suggestions and the
                          status bubble; extension-compat.ts aligns browser.* with the enhanced chrome.* APIs
   src/renderer/src/      React shell and UI composition
     main.tsx, App.tsx     app assembly, window snapshot, slot geometry and capability injection
@@ -76,7 +77,7 @@ packages/agent-core/     Agent core on the pi SDK. No Electron, no Playwright.
   src/interrupted-reply.ts re-injects a stopped turn's partial text so "继续" resumes it (idempotent)
   src/tab-title.ts       bounded tab-title fetch for task inventories (5 s cap, degrades to URL)
   src/deliverables.ts    create_docx / create_xlsx tools, written under the session's working directory —
-                         the selected project, else the deliverables directory (~/Downloads/OpenAgentBrowser)
+                         the selected project, else the deliverables directory (~/Downloads/PI 浏览器)
   src/prompt.ts          Personas per mode: CHAT_PROMPT (read and browse), LOCAL_PROMPT (act)
   src/protocol.ts        MessagePort message shapes between shell and agent (types only)
   src/model-catalog.ts   Offline pi provider/chat-model catalog and single-key eligibility rules
@@ -114,19 +115,19 @@ top-level patches/       pnpm patches: electron-chrome-extensions, electron-chro
 
 The main process is the only place that touches `WebContents`. The agent process never imports Electron; it identifies tabs by the CDP target id the main process sends it.
 
-OAB product plugins are not pi extensions. Installed third-party plugins run in a fresh QuickJS/WASM VM per request in a dedicated Worker. `plugin-host.ts` exchanges bounded JSON with the Worker; guests do not access the shell, Agent or `WebContents`. The shell renders validated menu and toolbar contributions; installed plugins cannot mount React views. Bundled views are composed separately in the trusted product renderer.
+PI 浏览器 product plugins are not pi extensions. Installed third-party plugins run in a fresh QuickJS/WASM VM per request in a dedicated Worker. `plugin-host.ts` exchanges bounded JSON with the Worker; guests do not access the shell, Agent or `WebContents`. The shell renders validated menu and toolbar contributions; installed plugins cannot mount React views. Bundled views are composed separately in the trusted product renderer.
 
-Chrome extensions are a separate runtime owned by `chrome-extensions.ts`, `electron-chrome-extensions` and `electron-chrome-web-store`. Only the persistent `oab-main` partition loads them. Store and unpacked installs show native permission confirmation from the staged bundle's manifest. Installs, enable/disable and uninstall serialize their local registry writes; startup restores only the recorded version. Automatic store updates are disabled until they can preserve approval and rollback semantics. The pinned Web Store dependency patch restricts IPC to the official top-level origin, validates version paths before use and prevents a second upstream install. Extension actions render in the shell toolbar and use native popup windows. Extension pages are excluded from Agent tab registration and blocked by the Agent browser tools. Compatibility is limited to tested extension paths, not the full Chrome API. The checked-in verification entry points are listed under [Commands](#commands).
+Chrome extensions are a separate runtime owned by `chrome-extensions.ts`, `electron-chrome-extensions` and `electron-chrome-web-store`. Only the persistent `pibrowser-main` partition loads them. Store and unpacked installs show native permission confirmation from the staged bundle's manifest. Installs, enable/disable and uninstall serialize their local registry writes; startup restores only the recorded version. Automatic store updates are disabled until they can preserve approval and rollback semantics. The pinned Web Store dependency patch restricts IPC to the official top-level origin, validates version paths before use and prevents a second upstream install. Extension actions render in the shell toolbar and use native popup windows. Extension pages are excluded from Agent tab registration and blocked by the Agent browser tools. Compatibility is limited to tested extension paths, not the full Chrome API. The checked-in verification entry points are listed under [Commands](#commands).
 
 ## 插件优先与宿主边界
 
 **宿主提供浏览器基础能力、原子 API 与扩展点；其余 UI、交互和功能优先由插件实现。** 宿主保留真实标签与导航、窗口与原生网页视图、登录态、权限与凭据、Agent 核心循环以及插件生命周期。UI 随应用默认交付，不代表必须写进宿主；宿主可新增可复用、按需授权的能力或区域，但不应新增某个插件专用的状态、命令目标、样式或渲染分支。当前边界由 [Boundaries](#boundaries-enforced-by-eslint-asserted-by-pnpm-test) 中的依赖规则与插件验证覆盖。
 
-- `main.tsx` 装配 `product-plugins/index.ts` 的内置清单；清单通过包名引入插件与样式，`App.tsx` 提供窗口几何和 `ProductUiSlot`。`@oab/plugin-sdk` 定义区域、标签快照和原子 API；`product-plugin-host/tabs.ts` 将私有 `TabSummary` 映射成公开快照，并注入新建、激活、关闭、移动和打开原生菜单等操作。插件不引用桌面 IPC，也不直接调用 `window.oab`。
+- `main.tsx` 装配 `product-plugins/index.ts` 的内置清单；清单通过包名引入插件与样式，`App.tsx` 提供窗口几何和 `ProductUiSlot`。`@pibrowser/plugin-sdk` 定义区域、标签快照和原子 API；`product-plugin-host/tabs.ts` 将私有 `TabSummary` 映射成公开快照，并注入新建、激活、关闭、移动和打开原生菜单等操作。插件不引用桌面 IPC，也不直接调用 `window.piBrowser`。
 - 标签上下文菜单由宿主提供 Chrome 标签动作。产品插件可通过 `openContextMenu(id, items?)` 追加通用有界展示项，并只收到自己所贡献项的选择 ID；宿主动作仍由宿主执行。独立坐标菜单 `openMenu` 也只接收有界展示数据并返回所选 ID。主进程校验菜单项数量、层级、ID/标签长度和坐标，不理解分组等插件业务，也不暴露任意 Electron 菜单动作。
-- `@oab/plugin-top-tabs` 和 `@oab/plugin-vertical-tabs` 分别提供默认横栏和竖栏。`@oab/plugin-tab-groups` 是可选内置包，启用后替换两个区域，拥有自己的分组状态、UI 和样式；标签右键负责建组/加入/移出，点击原位组头编辑名称与颜色，组头右键折叠/展开或解散，并支持拖入/拖出和连续成员排序，横竖切换保留组状态。停用后恢复默认标签栏，不改真实标签或激活状态。分组和开关仅保留在当前窗口，不跨重启保存。
-- **依赖方向**：`desktop` 依赖独立插件包和 SDK，插件依赖公开 SDK 与 React，不反向引用桌面源码。各插件通过 `styles.css` 入口交付样式，使用 SDK 的默认主题与 `--oab-tab-*` 覆盖变量，不依赖宿主的 `app.css`。
-- `pnpm pack` 可分别交付 SDK 和插件的 JS、类型声明及 CSS；仓外消费需要可解析的 SDK、React 和支持包内 CSS 导入的构建工具。OAB 目前只在构建时注册这些可信包，已安装的 OAB 不能通过「安装本地插件」导入它们。编译期集成与第三方命令插件是不同的交付路径。
+- `@pibrowser/plugin-top-tabs` 和 `@pibrowser/plugin-vertical-tabs` 分别提供默认横栏和竖栏。`@pibrowser/plugin-tab-groups` 是可选内置包，启用后替换两个区域，拥有自己的分组状态、UI 和样式；标签右键负责建组/加入/移出，点击原位组头编辑名称与颜色，组头右键折叠/展开或解散，并支持拖入/拖出和连续成员排序，横竖切换保留组状态。停用后恢复默认标签栏，不改真实标签或激活状态。分组和开关仅保留在当前窗口，不跨重启保存。
+- **依赖方向**：`desktop` 依赖独立插件包和 SDK，插件依赖公开 SDK 与 React，不反向引用桌面源码。各插件通过 `styles.css` 入口交付样式，使用 SDK 的默认主题与 `--pibrowser-tab-*` 覆盖变量，不依赖宿主的 `app.css`。
+- `pnpm pack` 可分别交付 SDK 和插件的 JS、类型声明及 CSS；仓外消费需要可解析的 SDK、React 和支持包内 CSS 导入的构建工具。PI 浏览器目前只在构建时注册这些可信包，已安装的 PI 浏览器不能通过「安装本地插件」导入它们。编译期集成与第三方命令插件是不同的交付路径。
 - **已安装的第三方命令插件（开发者预览）**：宿主读取本地 `plugin.json` 与一个自包含 JavaScript 入口，复制到用户配置目录，不执行安装脚本；安装后默认停用，启用即授权清单能力，版本与启用状态持久化，命令状态按窗口保存但不跨重启，临时窗口不加载第三方贡献，不兼容的旧清单不会运行但仍可卸载。`contributes.commands` 声明命令，宿主按 `pluginId` 与命令 ID 路由；经验证的 `ui.menus` 与 `ui.toolbar` 由宿主绘制，不提供第三方 React 挂载。声明 `tabs.read` 后只能读到当前窗口的 `{id, active, pinned}`，不含标题、URL 或网页内容。
 - 第三方插件执行在专用 Worker 的新建 QuickJS/WASM VM 中进行：输入是命令 ID、已验证目标、许可的标签快照和插件自己的窗口状态，`command: null` 是启用探针，输出仅保存为不透明 JSON；每个运行时只允许一个进行中的请求，内存、耗时和数据大小受限，无 Node、DOM、网络、文件、Electron、Agent、凭据或任意 IPC。停用、卸载或运行失败时撤回贡献并终止 Worker。`pnpm verify:plugins` 验收内置分组的横竖替换与停用回退，以及第三方命令、菜单、权限与隔离；`apps/desktop/verify/plugins/tab-inspector` 是第三方命令测试夹具，不是分组插件。
 - 新功能优先验证「只改插件能否改变展示或规则」「撤下插件能否恢复默认且不损伤核心状态」。现有 UI 按需迁移；第三方自写 UI 不在当前能力范围内。
@@ -149,8 +150,8 @@ band) and `--panel-top` (sidebar top: vertical layout keeps it beside the bookma
 
 Two shell popups hang into the page area, where no DOM element can be shown above a page view, so each
 one is its own `WebContentsView` stacked above the tab views by the main process and loaded from the
-same renderer bundle: the site-info popup and the omnibox suggestions dropdown (`--oab-site-info` and
-`--oab-omnibox-popup` in `additionalArguments` select the view). The shell keeps keyboard focus and
+same renderer bundle: the site-info popup and the omnibox suggestions dropdown (`--pibrowser-site-info` and
+`--pibrowser-omnibox-popup` in `additionalArguments` select the view). The shell keeps keyboard focus and
 owns the dropdown's state (`shell.setOmniboxPopup` sends the rows, the selection and the omnibox
 rectangle; the main process keeps the view between uses, re-attaches it on top when it is shown and
 drops pointer reports that name a superseded row set). A press in the dropdown moves native focus to
@@ -161,7 +162,7 @@ dropdown also closes when a page is pressed or takes focus (`TabManagerOptions.o
 clicks while it is open (`body.omnibox-editing`) so a click on empty chrome closes it.
 
 The link under the pointer is drawn as Chrome's status bubble, in a third view of the same kind
-(`--oab-status-bubble`, `apps/desktop/src/main/status-bubble.ts`; renderer `StatusBubble.tsx`). The main
+(`--pibrowser-status-bubble`, `apps/desktop/src/main/status-bubble.ts`; renderer `StatusBubble.tsx`). The main
 process creates the view with the window, keeps it attached and hidden, and docks it at the bottom-left
 corner of the page area whenever it has text, re-attaching it above tab views created meanwhile. The view's
 renderer runs Chrome's timing (80 ms show delay and a 120 ms fade-in, 250 ms linger and a 200 ms fade-out,
@@ -240,10 +241,10 @@ The [parity matrix](docs/reference/ui-parity-matrix.md) keeps specs, acceptance 
 
 | From | May not import | Because |
 |---|---|---|
-| `packages/agent-core` | `electron`, `playwright`, `@oab/desktop` | Agent core must stay embeddable; browser access goes through `@oab/browser-adapter` |
-| `packages/browser-adapter` | `electron` (type imports allowed), `@oab/agent-core`, `@oab/desktop` | Lowest layer; it runs inside Electron's utility process through globals, not the module |
-| `apps/desktop` | `playwright`, `@oab/agent-core` (type imports allowed) | Playwright lives in the agent process; the shell only locates the worker and talks over a MessagePort |
-| `packages/plugin-*` | `electron`, `@oab/desktop`, imports into `apps/desktop` (including type imports) | Plugins and SDK must be consumable without private desktop source |
+| `packages/agent-core` | `electron`, `playwright`, `@pibrowser/desktop` | Agent core must stay embeddable; browser access goes through `@pibrowser/browser-adapter` |
+| `packages/browser-adapter` | `electron` (type imports allowed), `@pibrowser/agent-core`, `@pibrowser/desktop` | Lowest layer; it runs inside Electron's utility process through globals, not the module |
+| `apps/desktop` | `playwright`, `@pibrowser/agent-core` (type imports allowed) | Playwright lives in the agent process; the shell only locates the worker and talks over a MessagePort |
+| `packages/plugin-*` | `electron`, `@pibrowser/desktop`, imports into `apps/desktop` (including type imports) | Plugins and SDK must be consumable without private desktop source |
 
 `tools/boundary-rules.test.mjs` lints deliberate violations and asserts each rule fires exactly once, so a rule cannot be silently weakened.
 
@@ -266,12 +267,12 @@ Run from the repository root with Node 24 (`.nvmrc`) and the pnpm version pinned
 | `pnpm verify:cdp` | Phase 2 check: Playwright over CDP from a utility process (opens a window briefly) |
 | `pnpm verify:task-browser` | Real shell, utility, pi and scoped REPL with loopback fixtures: HTTP/API/navigation issues, auth handoff, content review, async receipts, deadline/Stop recovery, roles, tab inventory, claiming other tabs, reuse of kept result pages, settling a duplicate onto the original tab, idempotency and chat parity |
 | `pnpm verify:agent` | Historical Phase 4 real-model fixture for the mirror/codemode path (needs `DEEPSEEK_API_KEY` in `.env`); not an acceptance check for the current local REPL |
-| `pnpm verify:extensions` | Real Electron check of the bundled/local MV3 extension lifecycle: install, disable/enable restore across process boundaries, one disposable profile; `OAB_VERIFY_EXTENSION_DIR` opts into an unpacked third-party smoke, `OAB_VERIFY_EXTENSION_DNR=1` adds modifyHeaders |
+| `pnpm verify:extensions` | Real Electron check of the bundled/local MV3 extension lifecycle: install, disable/enable restore across process boundaries, one disposable profile; `PI_BROWSER_VERIFY_EXTENSION_DIR` opts into an unpacked third-party smoke, `PI_BROWSER_VERIFY_EXTENSION_DNR=1` adds modifyHeaders |
 | `pnpm verify:extensions:store` | Opt-in network check against the real Chrome Web Store (store markup, versions and remote rules can change; kept separate from the deterministic suite) |
 | `pnpm verify:ui` | Built shell in Electron with a disposable profile and local pages: tab visuals, shell surfaces and the panel (stubs the model catalog and never starts the agent) |
 | `pnpm test:evaluation` | `node --test` over the evaluation harness (`evaluation/harness/*.test.mjs`) |
-| `pnpm verify:bench [--repeat N] [--only a,b] [--json file]` | Historical capability suite against a running shell. Some fixtures assume the older mirror/codemode tools or changes to the original tab. They need adaptation before comparing real-model local REPL performance. Requires `DEEPSEEK_API_KEY` in `.env` and a prior `pnpm --filter @oab/desktop vendor`; the `<debugPort>` argument is optional (the port is auto-read from the debug-port file). |
-| `pnpm --filter @oab/desktop verify:images` | After `pnpm build`: pasted images in the composer through the real agent process to a local fake model — attachment cards (thumbnail + file name, `Remove`, hover preview, focusable removal), image-only send, the wire request, the user bubble, history replay, the text-only-model guard and the 280/360/560px sidebars (opens a window briefly; `shell-ui.cjs` stubs the catalog and never starts the agent, so real-agent checks go here) |
+| `pnpm verify:bench [--repeat N] [--only a,b] [--json file]` | Historical capability suite against a running shell. Some fixtures assume the older mirror/codemode tools or changes to the original tab. They need adaptation before comparing real-model local REPL performance. Requires `DEEPSEEK_API_KEY` in `.env` and a prior `pnpm --filter @pibrowser/desktop vendor`; the `<debugPort>` argument is optional (the port is auto-read from the debug-port file). |
+| `pnpm --filter @pibrowser/desktop verify:images` | After `pnpm build`: pasted images in the composer through the real agent process to a local fake model — attachment cards (thumbnail + file name, `Remove`, hover preview, focusable removal), image-only send, the wire request, the user bubble, history replay, the text-only-model guard and the 280/360/560px sidebars (opens a window briefly; `shell-ui.cjs` stubs the catalog and never starts the agent, so real-agent checks go here) |
 | `node packages/agent-core/verify/cross-gate.mjs <debugPort>` | Historical hard-gate fixture for a cross-origin iframe, not evidence of a browser-side hard gate in local REPL mode |
 
 ## Browser tools
@@ -305,7 +306,7 @@ Every receipt carries navigation/network/page `issues`, page `outcome` and `reco
 
 - The first prompt fixes the conversation's mode; later prompts, including queued prompts, use that mode. The composer switch changes the default for new conversations, not the mode of an existing one.
 - Each conversation has its own pi session; the system prompt and tool set are fixed at session creation.
-- The local session's `cwd` is its selected project directory, or the deliverables directory (`~/Downloads/OpenAgentBrowser`) when no project is associated. Project paths are canonicalized by main and fixed per session file (ADR 0016).
+- The local session's `cwd` is its selected project directory, or the deliverables directory (`~/Downloads/PI 浏览器`) when no project is associated. Project paths are canonicalized by main and fixed per session file (ADR 0016).
 - The chat session likewise uses its selected project as read-only cwd; without one it uses the internal `agentDir/chat-cwd`.
 - In local mode, the destructive `bash` gate is unchanged. Login, CAPTCHA, password, payment and order submission handoff is a model contract, not a hard browser check (ADR 0018).
 - Chat's tool-level blocklist is unchanged. Local browser requests are checked by main via `session.webRequest` per owned `WebContents` on each request, including HTTP redirects. The task transport cannot attach to ordinary tabs or create unrestricted contexts. Task popups and browser-wide CDP are not supported; page requests use the renderer, existing Service Workers are bypassed and new workers are restricted in HTTP documents. A script may pin a task page's viewport while the task runs (`page.setViewportSize`); the pin is cleared when the task releases the page, so a retained tab follows the window and the sidebar again. This is a boundary for the provided browser tool, not a sandbox for the separate local shell or a system network policy.
@@ -328,7 +329,7 @@ Each prompt ends with an outcome summary in the panel, alongside elapsed time an
 
 ## Shell <-> agent protocol
 
-`packages/agent-core/src/protocol.ts`. The main process forks `@oab/agent-core/worker` (resolved by path, never imported), hands it a `MessagePort`, and then:
+`packages/agent-core/src/protocol.ts`. The main process forks `@pibrowser/agent-core/worker` (resolved by path, never imported), hands it a `MessagePort`, and then:
 
 - shell -> agent: `init` (debugging port, agent settings — selected provider/model/key, `workspaceDir`, `blockedSites` —, agent directory, the window's network log directory), `settings` (on every change; releases idle conversations and retires stale running ones after completion), `tabs`, `prompt` (mode, optional conversation file, main-validated `projectPath`, optional `taskDir` and `sourcePage` for local runs, `images` as base64 of the pasted originals, page `references` and structured `htmlContent`, optional `continued` marker for history continuations, optional `provider`/`apiKey` override for regenerate-with-another-model), `reset`, `release` (dispose one idle conversation before the shell deletes its session file), `cancel`, `fork` (copy a saved session file whole or up to a user turn, request-ID based), request-ID-based `modelCatalog.list` / `modelCatalog.discover`, and `task.browser.response` / `task.browser.targets` / `task.browser.sourceResult` answering the transport requests below
 - agent -> shell: `ready`, `tabs.request`, `task.browser.command` / `task.browser.readSource` / `task.browser.close` / `task.browser.finish` (the local-mode transport the REPL thread drives through the shell's `TaskBrowser`), `fork.result` (turn counts so the shell can refuse a misaligned fork) / `fork.failure`, catalog/discovery responses, and `event` carrying one `AgentEvent` tagged with the owning prompt id (`null` only outside any prompt): `model` (the prompt's provider/model snapshot), `tool` (raw name, arguments and a scrubbed result summary), assistant `message`, transient `text_delta` streaming, `usage`, `handoff`, `blocked`, `file`, `session`, `done`, `cancelled`, `error`, plus shell-synthetic `queued` / `queued-dropped` (never sent by the worker). The model event is task metadata, not a chat message; `browser-receipt` events carry the receipt snapshots described under Browser tools.
@@ -354,7 +355,7 @@ A prompt can reference pages the way Tabbit's composer does: `@` opens a picker 
 
 Page content is two layers (`packages/browser-adapter/src/page-context.ts`): a generic DOM → markdown pass (root `article` → `main` → `body`; headings, paragraphs, lists, links, code blocks, tables, quotes; `nav`/`aside`/`footer`/forms skipped; `DEFAULT_MAX_CHARS` 20 000 with a truncation marker) preceded, on sites with a registered recipe, by that recipe's section. A `SiteRecipe` matches by URL and runs in the page through Playwright; the first built-in one is `bilibili` for `/video/` pages: it reads the state the player already loaded (`window.__INITIAL_STATE__.videoData`, `window.__playinfo__.data.subtitle.subtitles`), asks the site's own player API only when that state carries no subtitle URLs, fetches each subtitle document inside the page and renders `# 📹 视频字幕` with the title, uploader, video id and one timestamped block per language (`RECIPE_MAX_LINES` 2 000). Add a recipe by appending to `SITE_RECIPES`.
 
-The draft is also sent in its structured form (`htmlContent`, `segmentsHtml` in `Composer.tsx`): text and line breaks as they stand, each reference chip as an `<oab-reference data-type data-tab-id data-url data-title>` element. `TaskStore.begin` keeps it on `TaskMeta.htmlContent` as the source for restoring reference chips in a later replay implementation; the current replay still uses the text form.
+The draft is also sent in its structured form (`htmlContent`, `segmentsHtml` in `Composer.tsx`): text and line breaks as they stand, each reference chip as an `<pibrowser-reference data-type data-tab-id data-url data-title>` element. `TaskStore.begin` keeps it on `TaskMeta.htmlContent` as the source for restoring reference chips in a later replay implementation; the current replay still uses the text form.
 
 ## User data and settings
 
@@ -365,7 +366,7 @@ Everything lives under Electron's `userData` (`~/Library/Application Support/PI 
 | `settings.json` | selected provider/model, model memory per provider, custom providers, default mode, workspace dir (deliverables fallback), blocked sites, history drawer width (`historyColumnWidth`), quit warning, search engine, full-URL display, bookmarks bar, tab layout, theme, panel width | — |
 | `projects.json` | stable project ids, canonical paths, names, recent order and default for new conversations (max 24; retained task history re-registers an evicted project on resume) | 选择「不关联项目」只清默认，不删除最近记录 |
 | `secrets.json` | API keys by provider id, encrypted with Electron `safeStorage` (OS keychain); saved keys never return to the renderer | 保存新 Key / 清除 Key / 删除自定义供应商 |
-| `Partitions/oab-main` | the persistent browser profile (logins, storage, cache); temporary windows use in-memory `oab-temp-*` partitions | 设置 → 清除浏览数据 |
+| `Partitions/pibrowser-main` | the persistent browser profile (logins, storage, cache); temporary windows use in-memory `pibrowser-temp-*` partitions | 设置 → 清除浏览数据 |
 | `tasks/<id>/task.json` + `task.jsonl` | one record per task: the prompt, mode, outcome, model/project snapshots, conversation file, and every agent event as a JSON line; newest 500 kept. Pasted prompt images are stored beside them as `attachment-<n>.<ext>` | — |
 | `agent/sessions/<mode>/*.jsonl` | pi conversation files, one per conversation | 「新对话」 switches to an empty conversation; files stay |
 | `history.json` | browser history (title, URL, visited time; newest 500, 30 s de-duplication) | 历史页「清空」 |
@@ -374,10 +375,11 @@ Everything lives under Electron's `userData` (`~/Library/Application Support/PI 
 | `zoom.json` | per-site zoom levels | 重置缩放 |
 | `network/<window>/<tabId>/` | per-tab network log (below) | tab close; wiped on every launch |
 
-- Settings opens as an ordinary tab at `oab://settings`; opening it again activates that tab instead of creating a duplicate. Its native view loads only a CSP-locked, script-free stub so Chromium has a history entry, while the renderer draws `SettingsPage` (left section nav) over the hidden native views. Page-initiated navigation, redirects and `window.open` to this URL are intercepted, and the agent-facing tab list excludes it. `ModelSettings` searches pi's offline single-key provider/catalog DTO and manages a separate key per provider; `CustomProviderDialog` manages multiple OpenAI Completions / Anthropic Messages endpoints and manual or discovered model lists. The composer's `ModelSwitcher` lists only configured models and changes the default for later prompts, never a running prompt.
+- Settings opens as an ordinary tab at `pibrowser://settings`; opening it again activates that tab instead of creating a duplicate. Its native view loads only a CSP-locked, script-free stub so Chromium has a history entry, while the renderer draws `SettingsPage` (left section nav) over the hidden native views. Page-initiated navigation, redirects and `window.open` to this URL are intercepted, and the agent-facing tab list excludes it. `ModelSettings` searches pi's offline single-key provider/catalog DTO and manages a separate key per provider; `CustomProviderDialog` manages multiple OpenAI Completions / Anthropic Messages endpoints and manual or discovered model lists. The composer's `ModelSwitcher` lists only configured models and changes the default for later prompts, never a running prompt.
 - Selecting a row in the history drawer opens the conversation and restores the stored mode and project. The next prompt resumes that session file. Task turns and individual answers retain their actual provider/model metadata. Drawer rows carry per-conversation actions — star (persisted on `task.json`; a starred conversation inherits the star when turns are pruned), fork into a new conversation, and delete — and the drawer's title search covers persisted conversations by title substring.
 - If `safeStorage` is unavailable the key is not stored and the page says so; `DEEPSEEK_API_KEY` from the environment (or the repo's `.env` in development) is the DeepSeek-only fallback. Custom keyless local endpoints use pi's placeholder-credential convention; built-in providers still require their key.
 - The app takes Electron's single-instance lock: a second launch on the same profile quits immediately (two instances would fight over the profile's databases).
+- The persistent partition is named after the product identifier (ADR 0023). A profile created under the earlier name `Partitions/oab-main` is moved to `Partitions/pibrowser-main` on the first launch, after the single-instance lock and before any session opens it, so logins, site storage and installed extensions carry over. A deliverables directory still set to the earlier default `~/Downloads/OpenAgentBrowser` follows the new default; any other directory is the user's choice and stays. Files already written to the earlier directory are not moved.
 - New tabs open the in-shell Agent surface (`about:blank`, page view hidden): an empty conversation
   uses one centered full-page composer, and submitting turns the same surface into a full-page
   conversation with the composer at the bottom. The ordinary sidebar and its second composer are
@@ -393,7 +395,7 @@ Everything lives under Electron's `userData` (`~/Library/Application Support/PI 
   conversation's title (the first prompt, capped at 60 characters) through `shell.setTabTitle`, and any
   main-frame navigation clears it back to the page's own title. Clicking a history conversation
   loads it into the current tab in place.
-- Deliverables go to the conversation's project directory when one is selected; otherwise they use the configured directory (default `~/Downloads/OpenAgentBrowser/`), which remains the no-project local-mode working directory.
+- Deliverables go to the conversation's project directory when one is selected; otherwise they use the configured directory (default `~/Downloads/PI 浏览器/`), which remains the no-project local-mode working directory.
 
 ## Network log (ADR 0008)
 
@@ -412,7 +414,7 @@ Every page view gets a CDP `Network` session through `webContents.debugger` (`ne
 
 ## Build outputs and resolution
 
-- Packages compile with `tsc -b` (project references) to `dist/`; `@oab/*` packages resolve to each other's `dist` through workspace links.
+- Packages compile with `tsc -b` (project references) to `dist/`; `@pibrowser/*` packages resolve to each other's `dist` through workspace links.
 - The shell is bundled by electron-vite into `apps/desktop/out/` (`main` is ESM, `preload` is CJS because it runs sandboxed).
 - The agent worker is forked by the main process by file path, not imported, so the shell never pulls agent code into its own bundle.
 - pnpm 12 blocks dependency build scripts by default; the only reviewed decision so far is in `pnpm-workspace.yaml` (`allowBuilds`).

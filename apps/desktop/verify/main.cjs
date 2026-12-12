@@ -29,7 +29,7 @@ const VERIFY_REPL = process.argv.includes("--repl");
 const VERIFY_ROUTES = process.argv.includes("--routes");
 const VERIFY_ISOLATED_ROUTES = process.argv.includes("--isolated-routes");
 if (VERIFY_ROUTES && VERIFY_ISOLATED_ROUTES) throw new Error("Run the shared and isolated route probes separately.");
-const profile = VERIFY_ISOLATED_ROUTES ? mkdtempSync(path.join(tmpdir(), "oab-isolated-routes-")) : undefined;
+const profile = VERIFY_ISOLATED_ROUTES ? mkdtempSync(path.join(tmpdir(), "pibrowser-isolated-routes-")) : undefined;
 if (profile) app.setPath("userData", profile);
 
 function exit(code) {
@@ -80,10 +80,10 @@ async function main() {
           res.writeHead(307, { location: `${routeFixture.blocked}/chain-target` }).end();
           break;
         case "/fixture-login":
-          res.writeHead(200, { ...headers, "set-cookie": "oab_fixture_session=present; HttpOnly; SameSite=Lax; Path=/" }).end("signed in");
+          res.writeHead(200, { ...headers, "set-cookie": "pibrowser_fixture_session=present; HttpOnly; SameSite=Lax; Path=/" }).end("signed in");
           break;
         case "/fixture-account": {
-          const signedIn = req.headers.cookie?.split(/;\s*/).includes("oab_fixture_session=present");
+          const signedIn = req.headers.cookie?.split(/;\s*/).includes("pibrowser_fixture_session=present");
           res.writeHead(signedIn ? 200 : 401, headers).end(signedIn ? "fixture account" : "signed out");
           break;
         }
@@ -103,7 +103,7 @@ async function main() {
   app.commandLine.appendSwitch("remote-debugging-address", "127.0.0.1");
   await app.whenReady();
 
-  const win = new BrowserWindow({ width: 900, height: 600, title: "OAB CDP spike" });
+  const win = new BrowserWindow({ width: 900, height: 600, title: "PI 浏览器 CDP spike" });
   const tabs = new Map();
   const agentContents = new Set();
   const blockedRequests = [];
@@ -124,7 +124,7 @@ async function main() {
   async function createTab(file, agentOnly = false) {
     const id = `tab-${++seq}`;
     // Both kinds of pages use the same browser partition (and its cookie jar) in the isolated test.
-    const view = new WebContentsView({ webPreferences: VERIFY_ISOLATED_ROUTES ? { partition: "persist:oab-isolated-routes" } : {} });
+    const view = new WebContentsView({ webPreferences: VERIFY_ISOLATED_ROUTES ? { partition: "persist:pibrowser-isolated-routes" } : {} });
     if (agentOnly) {
       const contentsId = view.webContents.id;
       agentContents.add(contentsId);

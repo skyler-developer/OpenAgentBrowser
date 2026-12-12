@@ -16,7 +16,7 @@ const { forkSessionFile, SessionManager } = await import("../packages/agent-core
 
 /** A session file with `turns` user/assistant round trips, each reply one message. */
 function seedSession(dir, turns) {
-  const cwd = mkdtempSync(join(tmpdir(), "oab-fork-cwd-"));
+  const cwd = mkdtempSync(join(tmpdir(), "pibrowser-fork-cwd-"));
   const manager = SessionManager.create(cwd, dir);
   for (const [user, reply] of turns) {
     manager.appendMessage({ role: "user", content: [{ type: "text", text: user }] });
@@ -28,7 +28,7 @@ function seedSession(dir, turns) {
 const readLines = (file) => readFileSync(file, "utf8").split("\n").filter(Boolean).length;
 
 test("a whole-file fork copies every entry and reopens as a session", () => {
-  const dir = mkdtempSync(join(tmpdir(), "oab-fork-"));
+  const dir = mkdtempSync(join(tmpdir(), "pibrowser-fork-"));
   try {
     const { file, cwd } = seedSession(dir, [["一", "答一"], ["二", "答二"]]);
     const before = readLines(file);
@@ -49,7 +49,7 @@ test("a whole-file fork copies every entry and reopens as a session", () => {
 });
 
 test("a turn-indexed fork keeps only the prefix that ends that turn", () => {
-  const dir = mkdtempSync(join(tmpdir(), "oab-fork-"));
+  const dir = mkdtempSync(join(tmpdir(), "pibrowser-fork-"));
   try {
     const { file, cwd } = seedSession(dir, [["一", "答一"], ["二", "答二"], ["三", "答三"]]);
     const forked = forkSessionFile({ sourceFile: file, sessionDir: dir, cwd, turnIndex: 2 });
@@ -68,7 +68,7 @@ test("a turn-indexed fork keeps only the prefix that ends that turn", () => {
 });
 
 test("forking from the last turn keeps the whole active branch", () => {
-  const dir = mkdtempSync(join(tmpdir(), "oab-fork-"));
+  const dir = mkdtempSync(join(tmpdir(), "pibrowser-fork-"));
   try {
     const { file, cwd } = seedSession(dir, [["一", "答一"]]);
     const forked = forkSessionFile({ sourceFile: file, sessionDir: dir, cwd, turnIndex: 1 });
@@ -81,7 +81,7 @@ test("forking from the last turn keeps the whole active branch", () => {
 });
 
 test("an out-of-range turn index and a missing source fail with actionable messages", () => {
-  const dir = mkdtempSync(join(tmpdir(), "oab-fork-"));
+  const dir = mkdtempSync(join(tmpdir(), "pibrowser-fork-"));
   try {
     const { file, cwd } = seedSession(dir, [["一", "答一"]]);
     assert.throws(() => forkSessionFile({ sourceFile: file, sessionDir: dir, cwd, turnIndex: 5 }), /只有 1 轮/);

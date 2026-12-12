@@ -10,14 +10,14 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { BrowserAdapter } from "@oab/browser-adapter";
+import { BrowserAdapter } from "@pibrowser/browser-adapter";
 import { createTerminalActionGate } from "../dist/index.js";
 
 const [port] = process.argv.slice(2);
 if (!port) throw new Error("usage: cross-gate.mjs <debugPort>");
 const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 const require = createRequire(import.meta.url);
-const pw = await import(createRequire(require.resolve("@oab/browser-adapter")).resolve("playwright"));
+const pw = await import(createRequire(require.resolve("@pibrowser/browser-adapter")).resolve("playwright"));
 const chromium = pw.chromium ?? pw.default.chromium;
 
 const pageHtml = readFileSync(join(ROOT, "apps/desktop/verify/pages/login-form.html"));
@@ -27,7 +27,7 @@ const server = createServer((_req, res) => {
 });
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 const http = `http://127.0.0.1:${server.address().port}`;
-const wrapper = join(mkdtempSync(join(tmpdir(), "oab-cross-gate-")), "cross-frame.html");
+const wrapper = join(mkdtempSync(join(tmpdir(), "pibrowser-cross-gate-")), "cross-frame.html");
 writeFileSync(wrapper, `<iframe id="remote" src="${http}/login-form.html" sandbox="allow-scripts allow-same-origin" width="600" height="400"></iframe>`);
 
 // Open the wrapper as a tab of the shell through its UI, then hand its CDP target to the adapter.

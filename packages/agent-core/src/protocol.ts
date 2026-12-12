@@ -1,7 +1,7 @@
 // Messages between the shell (apps/desktop) and the agent utility process, over one MessagePort.
 // Shapes only; the shell imports this file as types, never as code.
 
-import type { TabInfo } from "@oab/browser-adapter";
+import type { TabInfo } from "@pibrowser/browser-adapter";
 import type { BrowserEvidence, BrowserTargetSnapshot } from "./browser-evidence.js";
 
 /** chat: read-only (read pages, follow links, answer). local: everything, except terminal actions (ADR 0005/0006). */

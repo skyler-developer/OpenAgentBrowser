@@ -19,7 +19,7 @@ async function until(label, predicate) {
 }
 
 async function main() {
-  const profile = await mkdtemp(join(tmpdir(), "oab-plugins-"));
+  const profile = await mkdtemp(join(tmpdir(), "pibrowser-plugins-"));
   app.on("before-quit", (event) => event.preventDefault());
   const originalDialog = dialog.showOpenDialog;
   const originalPopup = Menu.prototype.popup;
@@ -43,7 +43,7 @@ async function main() {
     await until("browser shell", () => BrowserWindow.getAllWindows().length === 1);
     const window = BrowserWindow.getAllWindows()[0];
     const js = (fn, ...args) => window.webContents.executeJavaScript(`(${fn})(...${JSON.stringify(args)})`);
-    const view = () => js(() => window.oab.plugins.view());
+    const view = () => js(() => window.piBrowser.plugins.view());
     const click = (selector, text) => js((selector, text) => {
       const button = [...document.querySelectorAll(selector)].find((item) => !text || item.textContent.trim() === text);
       button?.click();
@@ -71,8 +71,8 @@ async function main() {
     };
     const closeSettings = async () => {
       await js(async () => {
-        const active = (await window.oab.tabs.list()).find((tab) => tab.active);
-        if (active?.url === "oab://settings") await window.oab.tabs.close(active.id);
+        const active = (await window.piBrowser.tabs.list()).find((tab) => tab.active);
+        if (active?.url === "pibrowser://settings") await window.piBrowser.tabs.close(active.id);
       });
       await until("plugin settings tab closes", async () => !await exists(".settings"));
     };
@@ -80,16 +80,16 @@ async function main() {
     assert.equal((await view()).installed[0]?.status, "failed");
     assert.equal((await view()).toolbar.length, 0);
     assert.equal(JSON.parse(await readFile(catalog, "utf8"))[0].enabled, false);
-    assert((await js(() => window.oab.plugins.uninstall("example.old"))).ok, "obsolete plugin remains removable");
+    assert((await js(() => window.piBrowser.plugins.uninstall("example.old"))).ok, "obsolete plugin remains removable");
     const ids = await js(async () => {
-      const [first] = await window.oab.tabs.list();
-      const second = await window.oab.tabs.create();
-      const third = await window.oab.tabs.create();
-      await window.oab.tabs.activate(first.id);
+      const [first] = await window.piBrowser.tabs.list();
+      const second = await window.piBrowser.tabs.create();
+      const third = await window.piBrowser.tabs.create();
+      await window.piBrowser.tabs.activate(first.id);
       return [first.id, second.id, third.id];
     });
-    const readTabs = () => js(() => window.oab.tabs.list());
-    const grouped = '[data-product-plugin="oab.tab-groups"]';
+    const readTabs = () => js(() => window.piBrowser.tabs.list());
+    const grouped = '[data-product-plugin="pibrowser.tab-groups"]';
     const groupHeading = `${grouped} .grouped-heading`;
     const tabLink = (id) => `${grouped} .grouped-tab[data-tab-id="${id}"] .grouped-tab-link`;
     const groupCount = (count) => js((selector, count) => document.querySelectorAll(selector).length === count, `${grouped} .grouped-tab`, count);
@@ -176,7 +176,7 @@ async function main() {
     await until("context menu removes exactly the requested tab", async () => await groupCount(3) &&
       (await readTabs()).map(({ id }) => id).join(",") === [ids[1], ids[0], ids[2]].join(",") &&
       await js((grouped) => document.querySelectorAll(`${grouped} .grouped-members .grouped-tab`).length === 1, grouped));
-    await js((id) => window.oab.tabs.togglePin(id), ids[1]);
+    await js((id) => window.piBrowser.tabs.togglePin(id), ids[1]);
     await until("pinning the last member removes the empty group", async () => !await exists(groupHeading) && await groupCount(3));
     await openTabMenu(ids[2]);
     await chooseNativeMenu("Add to a New Group");
@@ -194,11 +194,11 @@ async function main() {
     await openSettings();
     assert(await click(toggle));
     await closeSettings();
-    await until("disable restores the plain vertical plugin", () => exists('[data-product-plugin="oab.vertical-tabs"] .rail-tab.active'));
+    await until("disable restores the plain vertical plugin", () => exists('[data-product-plugin="pibrowser.vertical-tabs"] .rail-tab.active'));
     assert.deepEqual((await readTabs()).map(({ id, active, pinned }) => ({ id, active, pinned })), before.map(({ id, active, pinned }) => ({ id, active, pinned })));
-    const invalidMenuError = await js(() => window.oab.shell.popupProductMenu({ x: 0, y: 0, items: [{ id: "bad", label: "x".repeat(201) }] }).then(() => "", (error) => error.message));
+    const invalidMenuError = await js(() => window.piBrowser.shell.popupProductMenu({ x: 0, y: 0, items: [{ id: "bad", label: "x".repeat(201) }] }).then(() => "", (error) => error.message));
     assert.match(invalidMenuError, /Invalid product menu item/);
-    const invalidContributionError = await js((id) => window.oab.shell.popupTabMenu(id, [{ id: "bad", label: "x".repeat(201) }]).then(() => "", (error) => error.message), ids[0]);
+    const invalidContributionError = await js((id) => window.piBrowser.shell.popupTabMenu(id, [{ id: "bad", label: "x".repeat(201) }]).then(() => "", (error) => error.message), ids[0]);
     assert.match(invalidContributionError, /Invalid product menu item/);
     console.log("PASS: reference-style tab context grouping, live name/color editing, contiguous join/remove/drag, inline collapse, vertical continuity, bounded menus and lossless fallback");
 
@@ -214,20 +214,20 @@ async function main() {
     await js(() => document.querySelector(".rail-tab.active").dispatchEvent(new MouseEvent("contextmenu", { button: 2, bubbles: true, cancelable: true })));
     await until("native context menu", () => Boolean(popup));
     assert(popup.items.some(({ label }) => label === "检查此标签"));
-    await js(() => window.oab.shell.newTemporaryWindow());
+    await js(() => window.piBrowser.shell.newTemporaryWindow());
     await until("temporary window", () => BrowserWindow.getAllWindows().length === 2);
     const temp = BrowserWindow.getAllWindows().find((candidate) => candidate.id !== window.id);
-    assert.deepEqual(await temp.webContents.executeJavaScript("window.oab.plugins.view()"), { installed: [], toolbar: [], managementAvailable: false });
+    assert.deepEqual(await temp.webContents.executeJavaScript("window.piBrowser.plugins.view()"), { installed: [], toolbar: [], managementAvailable: false });
     temp.close();
     window.focus();
-    const run = (tabId = ids[0]) => js((pluginId, tabId) => window.oab.plugins.run({ pluginId, command: "inspect" }, { tabId }), manifest.id, tabId);
+    const run = (tabId = ids[0]) => js((pluginId, tabId) => window.piBrowser.plugins.run({ pluginId, command: "inspect" }, { tabId }), manifest.id, tabId);
     assert.equal((await run("tab-999")).ok, false);
     // The app menu command shares the same bounded runtime and may still be in flight.
     await until("granted tab snapshot is usable", async () => (await run()).ok);
     assert((await run(ids[1])).ok, "pinned tabs are visible through the same atomic API");
-    assert((await js((id) => window.oab.plugins.setEnabled(id, false), manifest.id)).ok);
+    assert((await js((id) => window.piBrowser.plugins.setEnabled(id, false), manifest.id)).ok);
     await until("disable removes commands and toolbar", async () => !await exists(".plugin-toolbar") && appItems("插件").length === 0);
-    const uninstall = () => js((id) => window.oab.plugins.uninstall(id), manifest.id);
+    const uninstall = () => js((id) => window.piBrowser.plugins.uninstall(id), manifest.id);
     assert((await uninstall()).ok);
     assert.deepEqual(JSON.parse(await readFile(catalog, "utf8")), []);
 
@@ -236,7 +236,7 @@ async function main() {
     selected = fixture;
     const manifestPath = join(fixture, "plugin.json");
     const entryPath = join(fixture, "main.js");
-    const install = () => js(() => window.oab.plugins.install());
+    const install = () => js(() => window.piBrowser.plugins.install());
     for (const bad of [{ apiVersion: 2 }, { unexpected: true }, { entry: "../main.js" }, { capabilities: ["tabs.layout"] }]) {
       await writeFile(manifestPath, JSON.stringify({ ...manifest, ...bad }));
       assert.equal((await install()).ok, false);
@@ -246,12 +246,12 @@ async function main() {
     assert.equal((await install()).ok, false, "symlinked entry rejected");
     await rm(entryPath);
     await writeFile(entryPath, `({command}) => {
-      if ([typeof process, typeof require, typeof fetch, typeof window, typeof oab].some(value => value !== "undefined")) throw new Error("unexpected guest global");
+      if ([typeof process, typeof require, typeof fetch, typeof window, typeof piBrowser].some(value => value !== "undefined")) throw new Error("unexpected guest global");
       if (command) while (true) {}
       return { state: null };
     }`);
     assert((await install()).ok);
-    assert((await js((id) => window.oab.plugins.setEnabled(id, true), manifest.id)).ok);
+    assert((await js((id) => window.piBrowser.plugins.setEnabled(id, true), manifest.id)).ok);
     assert.equal((await run()).ok, false);
     await until("runtime failure withdraws contributions", async () => {
       const snapshot = await view();

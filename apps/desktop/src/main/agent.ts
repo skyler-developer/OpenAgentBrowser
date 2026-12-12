@@ -5,7 +5,7 @@
 
 import { MessageChannelMain, utilityProcess, type MessagePortMain, type UtilityProcess, type WebContents } from "electron";
 import { createRequire } from "node:module";
-import { type AgentEvent, type AgentFork, type AgentMode, type AgentSettings, type AgentToHost, type DiscoverModelsRequest, type DiscoverModelsResult, type ModelCatalogProvider, type ModelProviderSettings, type TaskCompletion } from "@oab/agent-core";
+import { type AgentEvent, type AgentFork, type AgentMode, type AgentSettings, type AgentToHost, type DiscoverModelsRequest, type DiscoverModelsResult, type ModelCatalogProvider, type ModelProviderSettings, type TaskCompletion } from "@pibrowser/agent-core";
 import type { AgentState, ProjectRef, PromptImage, PromptReference, TaskOutcome } from "../shared/ipc";
 import type { TabManager } from "./tabs";
 import type { TaskStore } from "./task-store";
@@ -13,7 +13,7 @@ import { blockedTaskHost, TaskBrowser, type SourceTab } from "./task-browser";
 import type { ConversationClaims } from "./conversation-claims";
 
 const require = createRequire(import.meta.url);
-const WORKER_PATH = require.resolve("@oab/agent-core/worker");
+const WORKER_PATH = require.resolve("@pibrowser/agent-core/worker");
 /** Grace period after a cancel before the process is killed outright. */
 const CANCEL_GRACE_MS = 2_000;
 /** Upper bound for one offline catalog build; without it a stuck worker leaves the settings page
@@ -104,7 +104,7 @@ export class AgentProcess {
     this.starting = (async () => {
       const settings = await this.options.settings();
       const { port1, port2 } = new MessageChannelMain();
-      const child = utilityProcess.fork(WORKER_PATH, [], { stdio: "pipe", serviceName: "oab-agent" });
+      const child = utilityProcess.fork(WORKER_PATH, [], { stdio: "pipe", serviceName: "pibrowser-agent" });
       child.stdout?.on("data", (d: Buffer) => process.stdout.write(`[agent] ${d}`));
       child.stderr?.on("data", (d: Buffer) => process.stderr.write(`[agent] ${d}`));
       child.on("exit", () => this.handleExit());

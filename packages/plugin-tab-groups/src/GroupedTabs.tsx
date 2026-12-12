@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties, type DragEvent, type KeyboardEvent } from "react";
-import type { ProductMenuItem, ProductTabs, ProductUiRegions } from "@oab/plugin-sdk";
+import type { ProductMenuItem, ProductTabs, ProductUiRegions } from "@pibrowser/plugin-sdk";
 
 type Props = ProductUiRegions["window.topTabs" | "window.verticalTabs"];
 type Tab = ProductTabs["items"][number];
@@ -378,7 +378,7 @@ export function GroupedTabs(props: Props) {
     }
   }
 
-  return <section className="grouped-tabs" data-oab-tab-view data-orientation={orientation} data-compact={slim || undefined} aria-label="标签页分组">
+  return <section className="grouped-tabs" data-pibrowser-tab-view data-orientation={orientation} data-compact={slim || undefined} aria-label="标签页分组">
     <div
       className="grouped-list"
       ref={list}

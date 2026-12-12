@@ -1,4 +1,4 @@
-// Chrome extensions belong to the persistent browser profile. OAB product plugins are a separate
+// Chrome extensions belong to the persistent browser profile. PI 浏览器 product plugins are a separate
 // trust and execution model; no product-plugin API is reused here.
 
 import { dialog, ipcMain, session, webContents, type BrowserWindow, type ContextMenuParams, type MenuItem, type WebContents } from "electron";
@@ -107,8 +107,8 @@ export class ChromeExtensionHost {
         },
       });
       const compatibilityPreload = join(import.meta.dirname, "../preload/extension-compat.js");
-      this.browserSession.registerPreloadScript({ id: "oab-crx-browser-alias", type: "frame", filePath: compatibilityPreload });
-      this.browserSession.registerPreloadScript({ id: "oab-crx-browser-alias-worker", type: "service-worker", filePath: compatibilityPreload });
+      this.browserSession.registerPreloadScript({ id: "pibrowser-crx-browser-alias", type: "frame", filePath: compatibilityPreload });
+      this.browserSession.registerPreloadScript({ id: "pibrowser-crx-browser-alias-worker", type: "service-worker", filePath: compatibilityPreload });
       // The shell renderer lives in the default session but requests icons for the main partition.
       ElectronChromeExtensions.handleCRXProtocol(session.defaultSession);
 

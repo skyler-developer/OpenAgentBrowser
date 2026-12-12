@@ -8,7 +8,7 @@
 import { existsSync, mkdirSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import { SessionManager, createCodemodeExtension, type AgentSession } from "@earendil-works/pi-coding-agent";
-import { BrowserAdapter } from "@oab/browser-adapter";
+import { BrowserAdapter } from "@pibrowser/browser-adapter";
 import {
   CHAT_PROMPT,
   CHAT_TOOL_NAMES,

@@ -10,7 +10,7 @@ import { test } from "node:test";
 
 register("./ts-resolve.mjs", import.meta.url);
 const listeners = [];
-globalThis.window = { oab: { agent: { onEvent: (listener) => { listeners.push(listener); return () => {}; } } } };
+globalThis.window = { piBrowser: { agent: { onEvent: (listener) => { listeners.push(listener); return () => {}; } } } };
 
 const { assertConversationProject, conversationCwd } = await import("../packages/agent-core/src/working-directory.ts");
 const { ConversationStore } = await import("../apps/desktop/src/renderer/src/conversations.ts");
@@ -100,7 +100,7 @@ test("history restores the newest project snapshot; legacy history has none", ()
 });
 
 test("task history persists project metadata and exposes it on conversation summaries", () => {
-  const tasks = new TaskStore(mkdtempSync(join(tmpdir(), "oab-project-tasks-")));
+  const tasks = new TaskStore(mkdtempSync(join(tmpdir(), "pibrowser-project-tasks-")));
   const task = tasks.begin({ text: "生成项目报告", mode: "local", projectId: A.id, projectName: A.name, projectPath: A.path });
   tasks.attachSession(task.id, "project-session.jsonl");
   tasks.finish(task.id, "done", { sessionFile: "project-session.jsonl" });

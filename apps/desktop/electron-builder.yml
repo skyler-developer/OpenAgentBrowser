@@ -1,4 +1,4 @@
-# 桌面端打包配置（macOS + Windows）。产品名与 package.json 的 productName 一致；内部标识仍用 @oab/*。
+# 桌面端打包配置（macOS + Windows）。产品名与 package.json 的 productName 一致；内部标识用 @pibrowser/*。
 appId: com.pibrowser.desktop
 productName: PI 浏览器
 directories:

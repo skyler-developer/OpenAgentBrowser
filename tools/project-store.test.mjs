@@ -10,7 +10,7 @@ import { test } from "node:test";
 const { ProjectStore, MAX_PROJECTS, isRevealPathAllowed } = await import("../apps/desktop/src/main/project-store.ts");
 
 function directories() {
-  const root = mkdtempSync(join(tmpdir(), "oab-projects-test-"));
+  const root = mkdtempSync(join(tmpdir(), "pibrowser-projects-test-"));
   const userData = join(root, "user-data");
   const a = join(root, "alpha");
   const b = join(root, "beta");

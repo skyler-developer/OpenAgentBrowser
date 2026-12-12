@@ -1,5 +1,5 @@
 {
-  "name": "@oab/plugin-sdk",
+  "name": "@pibrowser/plugin-sdk",
   "version": "0.1.0",
   "type": "module",
   "files": ["dist", "theme.css"],

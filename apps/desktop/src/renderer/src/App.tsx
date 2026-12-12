@@ -21,7 +21,7 @@ import { SettingsPage } from "./SettingsPage";
 import type { RunPlugin } from "../../shared/plugins";
 import { usePluginView } from "./installed-plugin-ui/PluginUi";
 import { createProductUiRegistry, ProductUiSlot } from "./product-plugin-host/ProductUi";
-import type { ProductUiPlugin } from "@oab/plugin-sdk";
+import type { ProductUiPlugin } from "@pibrowser/plugin-sdk";
 import { bindProductTabs } from "./product-plugin-host/tabs";
 
 /** Page-area overlays hide the native page views while they are open. */
@@ -87,7 +87,7 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
   const runPlugin: RunPlugin = async (action, target) => {
     setPluginError("");
     try {
-      const result = await window.oab.plugins.run(action, target);
+      const result = await window.piBrowser.plugins.run(action, target);
       if (!result.ok) setPluginError(result.error);
       return result.ok;
     } catch {
@@ -95,7 +95,7 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
       return false;
     }
   };
-  useEffect(() => window.oab.plugins.onError(setPluginError), []);
+  useEffect(() => window.piBrowser.plugins.onError(setPluginError), []);
   const panel = useRef<AgentPanelHandle>(null);
   const settingsTrigger = useRef<HTMLButtonElement>(null);
   const chatTrigger = useRef<HTMLButtonElement>(null);
@@ -146,14 +146,14 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
   const openSettings = useCallback((showPlugins = false) => {
     closeOverlay(false);
     setFindOpen(false);
-    void window.oab.settings.open().then((tabId) => {
+    void window.piBrowser.settings.open().then((tabId) => {
       if (showPlugins) setPluginsRequest((request) => ({ tabId, sequence: (request?.sequence ?? 0) + 1 }));
     }).catch(() => setPluginError("无法打开设置，请重试"));
   }, [closeOverlay]);
   const openDownloads = useCallback(() => {
     closeOverlay(false);
     setFindOpen(false);
-    void window.oab.downloads.openTab().catch(() => setPluginError("无法打开下载记录，请重试"));
+    void window.piBrowser.downloads.openTab().catch(() => setPluginError("无法打开下载记录，请重试"));
   }, [closeOverlay]);
   const active = tabs.find((t) => t.active);
   const settingsActive = active?.internalPage === "settings";
@@ -192,8 +192,8 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
       downloadsTabId: next.find((tab) => tab.active && tab.internalPage === "downloads")?.id ??
         next.find((tab) => tab.id === current.downloadsTabId && tab.internalPage === "downloads")?.id,
     }));
-    const off = window.oab.tabs.onChanged((next) => { useInitial = false; setTabs(next); });
-    void window.oab.tabs.list().then((initial) => { if (useInitial) setTabs(initial); }).catch(() => undefined);
+    const off = window.piBrowser.tabs.onChanged((next) => { useInitial = false; setTabs(next); });
+    void window.piBrowser.tabs.list().then((initial) => { if (useInitial) setTabs(initial); }).catch(() => undefined);
     return () => { useInitial = false; off(); };
   }, []);
 
@@ -217,7 +217,7 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
     let request = 0;
     const refresh = () => {
       const id = ++request;
-      void window.oab.settings.get().then((view) => {
+      void window.piBrowser.settings.get().then((view) => {
         if (id === request) setModelView({
           selectedModel: view.selectedModel,
           modelByProvider: view.modelByProvider,
@@ -226,7 +226,7 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
         });
       }).catch(() => undefined);
     };
-    const off = window.oab.settings.onChanged(refresh);
+    const off = window.piBrowser.settings.onChanged(refresh);
     refresh();
     return () => { ++request; off(); };
   }, []);
@@ -234,13 +234,13 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
   // Saves a selection picked in the panel's model switcher; the switcher keeps its previous
   // selection on screen when this rejects (a failed save leaves nothing changed).
   const saveModelSelection = useCallback(async (patch: ModelSelectionUpdate) => {
-    await window.oab.settings.save(patch);
+    await window.piBrowser.settings.save(patch);
     setModelView((current) => current ? { ...current, ...patch } : current);
   }, []);
 
   useEffect(() => {
-    void window.oab.bookmarks.list().then(setBookmarks);
-    return window.oab.bookmarks.onChanged(setBookmarks);
+    void window.piBrowser.bookmarks.list().then(setBookmarks);
+    return window.piBrowser.bookmarks.onChanged(setBookmarks);
   }, []);
 
   useEffect(() => {
@@ -263,8 +263,8 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
       panelVisibleRef.current = state.panelVisible;
       setPanelVisible(state.panelVisible);
     };
-    const off = window.oab.shell.onLayoutChanged((state) => { useInitial = false; sync(state); });
-    void window.oab.shell.layout().then((state) => { if (useInitial) sync(state); });
+    const off = window.piBrowser.shell.onLayoutChanged((state) => { useInitial = false; sync(state); });
+    void window.piBrowser.shell.layout().then((state) => { if (useInitial) sync(state); });
     return () => { useInitial = false; off(); };
   }, [closeOverlay]);
 
@@ -300,7 +300,7 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
   useEffect(() => {
     // Switching shell pages must not send an intermediate show/hide.
     visibilityRequest.current++;
-    pageVisibility.current = window.oab.shell.setPageHidden(pageHidden);
+    pageVisibility.current = window.piBrowser.shell.setPageHidden(pageHidden);
   }, [pageHidden]);
 
   useEffect(() => {
@@ -349,10 +349,10 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
 
   // Menu-driven actions (⌘D / ⌘F / ⌘Y / ⌘⇧J and the Bookmarks bar toggle).
   useEffect(() => {
-    const offSettings = window.oab.shell.onOpenSettings(() => openSettings());
-    const offHistory = window.oab.shell.onOpenHistory(() => openOverlay("browserHistory"));
-    const offDownloads = window.oab.shell.onOpenDownloads(openDownloads);
-    const offFind = window.oab.shell.onOpenFind(() => {
+    const offSettings = window.piBrowser.shell.onOpenSettings(() => openSettings());
+    const offHistory = window.piBrowser.shell.onOpenHistory(() => openOverlay("browserHistory"));
+    const offDownloads = window.piBrowser.shell.onOpenDownloads(openDownloads);
+    const offFind = window.piBrowser.shell.onOpenFind(() => {
       const existing = document.querySelector<HTMLInputElement>(".findbar input");
       if (existing) { existing.focus(); existing.select(); return; }
       if (overlayRef.current !== "none") return;
@@ -375,12 +375,12 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
   const toggleBookmark = () => {
     if (!active || !/^https?:/.test(active.url)) return;
     const existing = bookmarks.find((bookmark) => bookmark.url === active.url);
-    if (existing) void window.oab.bookmarks.remove(existing.id);
-    else void window.oab.bookmarks.add(active.title || active.url, active.url, active.favicon);
+    if (existing) void window.piBrowser.bookmarks.remove(existing.id);
+    else void window.piBrowser.bookmarks.add(active.title || active.url, active.url, active.favicon);
   };
 
   useEffect(() => {
-    return window.oab.shell.onToggleBookmark(toggleBookmark);
+    return window.piBrowser.shell.onToggleBookmark(toggleBookmark);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- toggleBookmark closes over the latest tabs/bookmarks state
   }, [tabs, bookmarks]);
 
@@ -392,14 +392,14 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
       if (event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && event.key === "\\") {
         // Cmd-\ also arrives through the View menu; this is the fallback when the shell has focus.
         event.preventDefault();
-        void window.oab.shell.togglePanel(!window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+        void window.piBrowser.shell.togglePanel(!window.matchMedia("(prefers-reduced-motion: reduce)").matches);
         return;
       }
       if (event.ctrlKey && !event.metaKey && !event.altKey && event.key === "Tab") {
         event.preventDefault();
         const index = tabs.findIndex((tab) => tab.active);
         const next = (index + (event.shiftKey ? -1 : 1) + tabs.length) % tabs.length;
-        if (tabs[next]) void window.oab.tabs.activate(tabs[next].id);
+        if (tabs[next]) void window.piBrowser.tabs.activate(tabs[next].id);
         return;
       }
       if (event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && /^[1-9]$/.test(event.key)) {
@@ -407,7 +407,7 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
         const target = n === 9 ? tabs[tabs.length - 1] : tabs[n - 1];
         if (target) {
           event.preventDefault();
-          void window.oab.tabs.activate(target.id);
+          void window.piBrowser.tabs.activate(target.id);
         }
       }
     };
@@ -423,7 +423,7 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
     if (current.frame !== null) cancelAnimationFrame(current.frame);
     drag.current = null;
     setPanelDragging(false);
-    void window.oab.shell.setPanelWidth(current.width);
+    void window.piBrowser.shell.setPanelWidth(current.width);
   };
 
   const tabViewProps = {
@@ -455,7 +455,7 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
           ))}
           {pluginError && <button type="button" className="nav plugin-error" title={pluginError} aria-label={`插件：${pluginError}，点击关闭`}
             onClick={() => setPluginError("")}><span role="alert">{pluginError}</span><ToolbarIcon kind="close" /></button>}
-          <button type="button" className="nav" title="新临时窗口（关闭后不保留登录状态）" aria-label="新建临时窗口，关闭后不保留登录状态" onClick={() => void window.oab.shell.newTemporaryWindow()}>
+          <button type="button" className="nav" title="新临时窗口（关闭后不保留登录状态）" aria-label="新建临时窗口，关闭后不保留登录状态" onClick={() => void window.piBrowser.shell.newTemporaryWindow()}>
             <ToolbarIcon kind="window" />
           </button>
           <DownloadsIndicator active={downloadsVisible} onOpen={openDownloads} />
@@ -470,7 +470,7 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
             aria-label="对话：显示或隐藏 AI 助手"
             aria-controls="agent-sidebar"
             aria-pressed={panelVisible}
-            onClick={() => void window.oab.shell.togglePanel(!window.matchMedia("(prefers-reduced-motion: reduce)").matches)}
+            onClick={() => void window.piBrowser.shell.togglePanel(!window.matchMedia("(prefers-reduced-motion: reduce)").matches)}
           >
             {/* Tabbit's states: the product mark while the panel is closed, the collapse glyph once
                 it is open. Both stay mounted so the swap cross-fades with the panel's slide. */}
@@ -506,7 +506,7 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
               if (width === null) return;
               event.preventDefault();
               setPanelWidth(width);
-              void window.oab.shell.setPanelWidth(width);
+              void window.piBrowser.shell.setPanelWidth(width);
             }}
             onPointerDown={(event) => {
               if (event.button !== 0 || !event.isPrimary) return;
@@ -527,7 +527,7 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
               if (current.frame === null) {
                 current.frame = requestAnimationFrame(() => {
                   current.frame = null;
-                  if (drag.current === current) void window.oab.shell.setPanelWidth(current.width);
+                  if (drag.current === current) void window.piBrowser.shell.setPanelWidth(current.width);
                 });
               }
             }}
@@ -543,7 +543,7 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
       ) : null}
       {/* Keep the task subscription alive even when the user collapses the panel. */}
       <aside id="agent-sidebar" className={`sidebar ${newTabSurface ? "new-tab-surface" : ""}`} hidden={sidebarWidth <= 0 && !newTabSurface} aria-label="AI 助手" style={newTabSurface ? { "--history-column-width": `${historyColumnWidth}px` } as CSSProperties : { width: sidebarWidth }}>
-        <AgentPanel ref={panel} variant={newTabSurface ? "newTab" : "sidebar"} inert={(!sidebarVisible && !newTabSurface) || (overlay === "taskHistory" && !newTabSurface)} modelView={modelView} onModelSave={saveModelSelection} onOpenSettings={() => openSettings()} activeTab={internalActive ? undefined : active} panelWidth={sidebarWidth || panelWidth} panelMaxWidth={panelMaxWidth} onPanelWidthChange={(width) => { const next = clampPanelWidth(width, panelMaxWidth); setPanelWidth(next); void window.oab.shell.setPanelWidth(next); }} historyOpen={overlay === "taskHistory"} onToggleHistory={(trigger) => { if (overlayRef.current === "taskHistory") closeOverlay(); else openOverlay("taskHistory", trigger); }} onPromptSent={() => { if (overlayRef.current === "taskHistory" && !newTabSurface) closeOverlay(false); }} />
+        <AgentPanel ref={panel} variant={newTabSurface ? "newTab" : "sidebar"} inert={(!sidebarVisible && !newTabSurface) || (overlay === "taskHistory" && !newTabSurface)} modelView={modelView} onModelSave={saveModelSelection} onOpenSettings={() => openSettings()} activeTab={internalActive ? undefined : active} panelWidth={sidebarWidth || panelWidth} panelMaxWidth={panelMaxWidth} onPanelWidthChange={(width) => { const next = clampPanelWidth(width, panelMaxWidth); setPanelWidth(next); void window.piBrowser.shell.setPanelWidth(next); }} historyOpen={overlay === "taskHistory"} onToggleHistory={(trigger) => { if (overlayRef.current === "taskHistory") closeOverlay(); else openOverlay("taskHistory", trigger); }} onPromptSent={() => { if (overlayRef.current === "taskHistory" && !newTabSurface) closeOverlay(false); }} />
         {(sidebarVisible || newTabSurface) && (overlay === "taskHistory" || historyLeaving) ? (
           <HistoryDrawer
             variant={newTabSurface ? "column" : "overlay"}
@@ -551,7 +551,7 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
             live={liveConversations}
             onSwitchLive={(id) => { closeOverlay(false); panel.current?.showConversation(id); }}
             width={historyColumnWidth}
-            onResize={(width) => { setHistoryColumnWidth(width); void window.oab.shell.setHistoryColumnWidth(width); }}
+            onResize={(width) => { setHistoryColumnWidth(width); void window.piBrowser.shell.setHistoryColumnWidth(width); }}
             onClose={() => closeOverlay()}
             actions={newTabSurface ? (
               // The session surface has no page header, so the conversation's own actions live here.
@@ -592,7 +592,7 @@ export function App({ productPlugins }: { productPlugins: readonly ProductUiPlug
             <h1 id="navigation-error-title">无法访问此网站</h1>
             <p>{active.navigationError.detail}</p>
             <p><code>{active.navigationError.code}</code></p>
-            <button type="button" className="surface-state-action" disabled={active.loading} onClick={() => void window.oab.tabs.reload()}>
+            <button type="button" className="surface-state-action" disabled={active.loading} onClick={() => void window.piBrowser.tabs.reload()}>
               {active.loading ? "正在重新加载…" : "重新加载"}
             </button>
           </div>

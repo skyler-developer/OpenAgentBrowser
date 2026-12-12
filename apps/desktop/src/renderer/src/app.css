@@ -61,18 +61,18 @@ button {
 
 /* Bridge the shell theme to the SDK's public tab-view tokens. */
 [data-product-region] {
-  --oab-tab-background: var(--toolbar);
-  --oab-tab-panel: var(--toolbar);
-  --oab-tab-foreground: var(--fg);
-  --oab-tab-muted: var(--muted);
-  --oab-tab-chrome: var(--chrome);
-  --oab-tab-line: var(--line);
-  --oab-tab-control-line: var(--control-line);
-  --oab-tab-accent: var(--accent-ink);
-  --oab-tab-accent-soft: var(--accent-soft);
-  --oab-tab-hover: var(--hover);
-  --oab-tab-pressed: var(--pressed);
-  --oab-tab-motion: var(--motion-fast);
+  --pibrowser-tab-background: var(--toolbar);
+  --pibrowser-tab-panel: var(--toolbar);
+  --pibrowser-tab-foreground: var(--fg);
+  --pibrowser-tab-muted: var(--muted);
+  --pibrowser-tab-chrome: var(--chrome);
+  --pibrowser-tab-line: var(--line);
+  --pibrowser-tab-control-line: var(--control-line);
+  --pibrowser-tab-accent: var(--accent-ink);
+  --pibrowser-tab-accent-soft: var(--accent-soft);
+  --pibrowser-tab-hover: var(--hover);
+  --pibrowser-tab-pressed: var(--pressed);
+  --pibrowser-tab-motion: var(--motion-fast);
 }
 
 .strip-actions > .plugin-toolbar, .strip-actions > .plugin-error {

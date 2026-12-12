@@ -23,7 +23,7 @@ test("redactUrl masks secret query values and strips authority userinfo", () => 
 });
 
 test("settleOrphanedJournal gives nonterminal entries an uncertain result and leaves the rest alone", () => {
-  const dir = mkdtempSync(join(tmpdir(), "oab-journal-"));
+  const dir = mkdtempSync(join(tmpdir(), "pibrowser-journal-"));
   try {
     const file = join(dir, "browser-receipts.jsonl");
     const terminal = { id: "done", fingerprint: "f1", at: "2026-12-11T00:00:00.000Z", result: { status: "ok", issues: [], outcome: {}, recovery: {} } };

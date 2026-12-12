@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { draggedAddress, TAB_DRAG_TYPE, TAB_TEAR_OFF_DISTANCE, type ProductTabs, type ProductUiRegions } from "@oab/plugin-sdk";
+import { draggedAddress, TAB_DRAG_TYPE, TAB_TEAR_OFF_DISTANCE, type ProductTabs, type ProductUiRegions } from "@pibrowser/plugin-sdk";
 
 // The vertical tab rail (matrix C1): favicon (spinner while loading), audio indicator,
 // pinned tabs as a top block, right-click for Chrome's native tab menu, middle-click to close,
@@ -17,7 +17,7 @@ export function TabRail({ tabs, collapsed }: ProductUiRegions["window.verticalTa
   }, [activeId]);
 
   return (
-    <nav className="rail" data-oab-tab-view data-collapsed={collapsed || undefined} aria-label="标签页侧栏">
+    <nav className="rail" data-pibrowser-tab-view data-collapsed={collapsed || undefined} aria-label="标签页侧栏">
       <div
         className="rail-scroll"
         ref={scroll}

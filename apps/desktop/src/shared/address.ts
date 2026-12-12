@@ -47,11 +47,11 @@ function hasExplicitScheme(text: string): boolean {
   return KNOWN_SCHEMES.has(scheme) || text.slice(match[0].length).startsWith("//");
 }
 
-const KNOWN_SCHEMES = new Set(["http", "https", "file", "ftp", "about", "data", "javascript", "chrome", "chrome-extension", "view-source", "mailto", "ws", "wss", "oab"]);
+const KNOWN_SCHEMES = new Set(["http", "https", "file", "ftp", "about", "data", "javascript", "chrome", "chrome-extension", "view-source", "mailto", "ws", "wss", "pibrowser"]);
 
 /** Schemes a browser page can show itself; every other scheme (`mailto:`, `tel:`, app links) belongs
  * to another application, as in Chrome. chrome-extension serves extension pages (options, popups). */
-const PAGE_SCHEMES = new Set(["http", "https", "file", "ftp", "about", "data", "blob", "javascript", "view-source", "chrome", "chrome-extension", "devtools", "ws", "wss", "oab"]);
+const PAGE_SCHEMES = new Set(["http", "https", "file", "ftp", "about", "data", "blob", "javascript", "view-source", "chrome", "chrome-extension", "devtools", "ws", "wss", "pibrowser"]);
 
 /** The scheme of `url` when another application should open it, else null. */
 export function externalProtocolOf(url: string): string | null {

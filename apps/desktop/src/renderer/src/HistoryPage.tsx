@@ -18,7 +18,7 @@ export function HistoryPage({ railWidth, onClose }: { railWidth: number; onClose
   const loadVisits = useCallback(() => {
     const tracker = request.current;
     const current = ++tracker.version;
-    return window.oab.browserHistory.list().then((rows) => {
+    return window.piBrowser.browserHistory.list().then((rows) => {
       if (current === tracker.version) setVisits(rows);
     }).catch(() => {
       if (current === tracker.version) setLoadError("历史记录加载失败。已显示的记录和搜索条件已保留。");
@@ -75,7 +75,7 @@ export function HistoryPage({ railWidth, onClose }: { railWidth: number; onClose
           disabled={busy || loading || visits.length === 0}
           onClick={() => {
             if (window.confirm("清空全部浏览历史记录？")) {
-              void runAction("清空历史记录", () => window.oab.browserHistory.clear(), true);
+              void runAction("清空历史记录", () => window.piBrowser.browserHistory.clear(), true);
             }
           }}
         >
@@ -99,7 +99,7 @@ export function HistoryPage({ railWidth, onClose }: { railWidth: number; onClose
             <h3>{day}</h3>
             {rows.map((row) => (
               <div key={row.id} className="history-row">
-                <button className="history-open" onClick={(event) => void runAction("打开历史记录", () => window.oab.tabs.navigate(row.url, event.metaKey || event.ctrlKey ? "new-tab" : undefined).then(() => undefined))} disabled={busy} title={`${row.title || row.url}\n${row.url}`}>
+                <button className="history-open" onClick={(event) => void runAction("打开历史记录", () => window.piBrowser.tabs.navigate(row.url, event.metaKey || event.ctrlKey ? "new-tab" : undefined).then(() => undefined))} disabled={busy} title={`${row.title || row.url}\n${row.url}`}>
                   <span className="history-title">{row.title || row.url}</span>
                   <span className="history-url">{row.url}</span>
                 </button>
@@ -108,7 +108,7 @@ export function HistoryPage({ railWidth, onClose }: { railWidth: number; onClose
                   aria-label="Remove entry"
                   title={`删除记录：${row.title || row.url}`}
                   disabled={busy || loading}
-                  onClick={() => void runAction("删除记录", () => window.oab.browserHistory.remove(row.id), true)}
+                  onClick={() => void runAction("删除记录", () => window.piBrowser.browserHistory.remove(row.id), true)}
                 >
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
                 </button>

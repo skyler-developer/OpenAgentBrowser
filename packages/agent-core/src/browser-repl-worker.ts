@@ -5,7 +5,7 @@ import { start as startRepl } from "node:repl";
 import { PassThrough } from "node:stream";
 import { runInContext } from "node:vm";
 import { parentPort, workerData } from "node:worker_threads";
-import { BrowserAdapter, loadBrowserExpect, type ConnectOverCDPTransport, type Page, type TabInfo } from "@oab/browser-adapter";
+import { BrowserAdapter, loadBrowserExpect, type ConnectOverCDPTransport, type Page, type TabInfo } from "@pibrowser/browser-adapter";
 import type { ReplResult } from "./browser-repl.js";
 import { BrowserReceiptCollector, emptyBrowserEvidence, type BrowserPageRole, type BrowserIssueCode } from "./browser-evidence.js";
 import { tabTitle } from "./tab-title.js";
@@ -96,7 +96,7 @@ async function evaluate({ code, tabs, activeTabId, source: original, inventory }
       collector = receipts;
       // The shell takes kept result pages back while the connection opens, so their addresses are
       // asked for here rather than sent with the run.
-      if (scoped) receipts.restoreResults(((await hostCommand("OAB.results", {})) as { results: string[] }).results, (open) => open.url());
+      if (scoped) receipts.restoreResults(((await hostCommand("PI_BROWSER.results", {})) as { results: string[] }).results, (open) => open.url());
       const selectedPage = () => server.context.page as Page | undefined;
       Object.assign(server.context, {
         browser, context, page, pages, artifactPath, assert, expect,
@@ -132,7 +132,7 @@ async function evaluate({ code, tabs, activeTabId, source: original, inventory }
               }))),
             ] };
           }
-          const { tabs, claimedUrls } = await hostCommand("OAB.claimableTabs", {}) as { tabs: { tabId: string; url: string; title: string; claimable: boolean; reason?: string }[]; claimedUrls: string[] };
+          const { tabs, claimedUrls } = await hostCommand("PI_BROWSER.claimableTabs", {}) as { tabs: { tabId: string; url: string; title: string; claimable: boolean; reason?: string }[]; claimedUrls: string[] };
           // Claimed pages are told by address; a task page at the same address would take the user's
           // role here. The host is authoritative and refuses roles for a claimed tab, so this stays
           // a display heuristic.
@@ -152,7 +152,7 @@ async function evaluate({ code, tabs, activeTabId, source: original, inventory }
           if (scope !== "task") throw new Error("claimTab applies to the task scope.");
           if (typeof tabId !== "string" || !tabId) throw new Error("claimTab expects a tab id from tabList().");
           const before = new Set(pages());
-          const { url, held } = await hostCommand("OAB.claim", { tabId }) as { targetId: string; url: string; held?: boolean };
+          const { url, held } = await hostCommand("PI_BROWSER.claim", { tabId }) as { targetId: string; url: string; held?: boolean };
           // The shell attaches the tab and its page joins `pages()` when the attachment event arrives,
           // which can be after the reply. A tab this connection already held gets no new page, so the
           // one at its address is returned instead.
@@ -177,7 +177,7 @@ async function evaluate({ code, tabs, activeTabId, source: original, inventory }
           if (scope === "source") throw new Error("The original tab is already open; reload page to refresh it.");
           const target = selected ?? selectedPage();
           if (!target || !pages().includes(target)) throw new Error("settleToOriginal expects the current page or a Page returned by pages().");
-          await hostCommand("OAB.settleToOriginal", { url: target.url() });
+          await hostCommand("PI_BROWSER.settleToOriginal", { url: target.url() });
           return "closed; the original tab shows this address";
         },
       });

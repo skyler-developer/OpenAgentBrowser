@@ -16,7 +16,7 @@ export function FindBar({ top, onClose }: { top: number; onClose(): void }) {
     const current = ++request.current;
     query.current = value;
     setError("");
-    const operation = value ? window.oab.tabs.find(value, forward) : window.oab.tabs.stopFind();
+    const operation = value ? window.piBrowser.tabs.find(value, forward) : window.piBrowser.tabs.stopFind();
     void operation.catch(() => {
       if (current === request.current) {
         setResult(null);
@@ -27,14 +27,14 @@ export function FindBar({ top, onClose }: { top: number; onClose(): void }) {
 
   useEffect(() => {
     input.current?.focus();
-    const off = window.oab.tabs.onFindResult((next) => {
+    const off = window.piBrowser.tabs.onFindResult((next) => {
       if (query.current && !composing.current) setResult(next);
     });
     const invalidate = () => { request.current++; query.current = ""; };
     return () => {
       invalidate();
       off();
-      void window.oab.tabs.stopFind().catch(() => { /* The closed bar no longer owns a status surface. */ });
+      void window.piBrowser.tabs.stopFind().catch(() => { /* The closed bar no longer owns a status surface. */ });
     };
   }, []);
 
@@ -42,7 +42,7 @@ export function FindBar({ top, onClose }: { top: number; onClose(): void }) {
     if (text && !composing.current) search(text, forward);
   }, [text, search]);
 
-  useEffect(() => window.oab.shell.onFindStep(step), [step]);
+  useEffect(() => window.piBrowser.shell.onFindStep(step), [step]);
 
   return (
     <div

@@ -171,11 +171,11 @@ export function SettingsPage({ tabId, visible, productPluginOptions, pluginsRequ
   useEffect(() => {
     let active = true;
     let latestTheme: ThemePreference | undefined;
-    const offTheme = window.oab.settings.onThemeChanged((theme) => {
+    const offTheme = window.piBrowser.settings.onThemeChanged((theme) => {
       latestTheme = theme;
       setView((current) => current && { ...current, theme });
     });
-    void window.oab.settings.get().then((value) => {
+    void window.piBrowser.settings.get().then((value) => {
       if (!active) return;
       const next = editableSettings(value);
       setView({ ...value, theme: latestTheme ?? value.theme });
@@ -200,7 +200,7 @@ export function SettingsPage({ tabId, visible, productPluginOptions, pluginsRequ
       const previous = draftRef.current;
       if (!previous || JSON.stringify(previous) !== JSON.stringify(savedDraft.current)) return;
       const id = ++request;
-      void window.oab.settings.get().then((value) => {
+      void window.piBrowser.settings.get().then((value) => {
         // A newer edit or reload owns the form now. Don't reset it with an older snapshot.
         if (id !== request || previous !== draftRef.current || previous !== savedDraft.current) return;
         const next = editableSettings(value);
@@ -211,7 +211,7 @@ export function SettingsPage({ tabId, visible, productPluginOptions, pluginsRequ
         if (JSON.stringify(previous.blockedSites) !== JSON.stringify(next.blockedSites)) setBlockedText(next.blockedSites.join("\n"));
       }).catch(() => undefined);
     };
-    const off = window.oab.settings.onChanged(refresh);
+    const off = window.piBrowser.settings.onChanged(refresh);
     if (visible) refresh();
     return () => { ++request; off(); };
   }, [visible]);
@@ -291,7 +291,7 @@ export function SettingsPage({ tabId, visible, productPluginOptions, pluginsRequ
           const patch = Object.fromEntries(Object.entries(next).filter(([key, value]) =>
             JSON.stringify(value) !== JSON.stringify(savedDraft.current?.[key as keyof ModelSettingsDraft]),
           )) as Partial<AppSettingsUpdate>;
-          await window.oab.settings.save(patch);
+          await window.piBrowser.settings.save(patch);
           savedDraft.current = next;
         } catch {
           if (mounted.current) {
@@ -337,7 +337,7 @@ export function SettingsPage({ tabId, visible, productPluginOptions, pluginsRequ
     };
   }, [visible, persist]);
 
-  useEffect(() => window.oab.settings.onReload((id) => {
+  useEffect(() => window.piBrowser.settings.onReload((id) => {
     if (id !== tabId) return;
     void (async () => {
       if (draftRef.current && !await persist(true)) return;
@@ -368,7 +368,7 @@ export function SettingsPage({ tabId, visible, productPluginOptions, pluginsRequ
     setPendingTheme(theme);
     setThemeStatus("正在保存主题…");
     try {
-      await window.oab.settings.setTheme(theme);
+      await window.piBrowser.settings.setTheme(theme);
       if (request === themeRequest.current) setThemeStatus("主题已保存到本机。");
     } catch {
       if (request === themeRequest.current) setThemeStatus("主题切换失败，请重新选择。");
@@ -384,12 +384,12 @@ export function SettingsPage({ tabId, visible, productPluginOptions, pluginsRequ
 
   const pickDirectory = () => runAction("directory", "选择交付目录", async () => {
     const originalDir = draftRef.current?.workspaceDir;
-    const directory = await window.oab.settings.pickDirectory();
+    const directory = await window.piBrowser.settings.pickDirectory();
     if (directory && draftRef.current?.workspaceDir === originalDir) updateDraft({ workspaceDir: directory }, true);
   });
 
   const clearBrowsingData = () => runAction("privacy", "清除浏览数据", async () => {
-    await window.oab.settings.clearBrowsingData();
+    await window.piBrowser.settings.clearBrowsingData();
     setConfirmClear(false);
     setNotice({ scope: "privacy", tone: "success", text: "浏览数据已清除，网站登录状态已移除。" });
     requestAnimationFrame(() => clearTriggerRef.current?.focus({ preventScroll: true }));

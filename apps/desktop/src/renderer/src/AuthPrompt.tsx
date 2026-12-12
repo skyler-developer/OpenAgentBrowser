@@ -15,7 +15,7 @@ export function AuthPrompt({ railWidth, top }: { railWidth: number; top: number 
   const titleId = useId();
   const messageId = useId();
 
-  useEffect(() => window.oab.auth.onRequest((next) => {
+  useEffect(() => window.piBrowser.auth.onRequest((next) => {
     current.current = next;
     sending.current = false;
     setUsername("");
@@ -28,7 +28,7 @@ export function AuthPrompt({ railWidth, top }: { railWidth: number; top: number 
     if (request) usernameField.current?.focus({ preventScroll: true });
   }, [request]);
 
-  useEffect(() => window.oab.auth.onCancel((id) => {
+  useEffect(() => window.piBrowser.auth.onCancel((id) => {
     if (current.current?.id !== id) return;
     current.current = null;
     setRequest(null);
@@ -40,7 +40,7 @@ export function AuthPrompt({ railWidth, top }: { railWidth: number; top: number 
     sending.current = true;
     setBusy(true);
     try {
-      await window.oab.auth.respond(active.id, credentials);
+      await window.piBrowser.auth.respond(active.id, credentials);
     } catch {
       // The page that asked is gone; nothing is left to answer.
     } finally {

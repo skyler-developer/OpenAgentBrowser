@@ -4,7 +4,7 @@
 // or authStyle) can never redirect a stored key to another endpoint. `providerId` is an addressing
 // aid for the key lookup only and never crosses into the request sent to the agent process.
 
-import type { CustomProviderConfig, DiscoverModelsRequest } from "@oab/agent-core";
+import type { CustomProviderConfig, DiscoverModelsRequest } from "@pibrowser/agent-core";
 
 /** Custom provider ids: `custom-…` keeps them from colliding with pi's built-in ids; the bare
  * `custom` id is the grandfathered migration of the old single custom endpoint. */

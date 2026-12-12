@@ -5,9 +5,9 @@
 
 ## 项目一句话
 
-**OpenAgentBrowser**：开源的 AI 原生主浏览器（对标 Tabbit）。你描述目标，它带着你的登录态完成跨网页与本地文件的任务，并交付可下载的结果。
+**PI 浏览器**（仓库与代码标识 `pibrowser`）：开源的 AI 原生主浏览器（对标 Tabbit）。你描述目标，它带着你的登录态完成跨网页与本地文件的任务，并交付可下载的结果。
 
-- 命名约定：对外产品名是 **PI 浏览器**（安装包、Dock、应用菜单、窗口标题与对外文案）；**OpenAgentBrowser** 是内部代号（仓库名、`@oab/*` 包名、文档标题、代码标识）。两者是同一产品，内部标识不随对外名称改名
+- 命名约定：对外产品名是 **PI 浏览器**（安装包、Dock、应用菜单、窗口标题与对外文案）。代码与仓库统一用词干 `pibrowser`：包作用域 `@pibrowser/*`，JS 标识符 `piBrowser`（如 `window.piBrowser`），环境变量与常量 `PI_BROWSER_` 前缀，内部协议 `pibrowser://`，应用 ID `com.pibrowser.*`。旧代号 OpenAgentBrowser / `oab` 已退役，新代码不再使用；只在迁移旧用户数据和识别历史证据时保留（见 ADR 0023，`docs/adr/0023-unified-pibrowser-identifier.md`）。
 - 形态：Electron 独立浏览器，纯 BYOK，纯本地交付，AGPL-3.0，macOS 先行
 - 当前阶段：M0 与 3 个基准任务已完成，已进入 MVP 迭代；功能现状见 [`ARCHITECTURE.md`](ARCHITECTURE.md) 与 PRD，进行中事项见 `docs/exec-plan/active/`
 
@@ -39,7 +39,7 @@
 9. **Agent 核心复用 pi**：基于 pi 的 `@earendil-works/pi-coding-agent` SDK，Agent 侧插件是 pi 扩展，能力扩展通过 `pi.registerTool` 等注册；自研限于规划器、状态机、浏览器适配、交付物。见 ADR 0002（`docs/adr/0002-reuse-pi-agent.md`）。
 10. **Agent 运行在 utility process**：Playwright 只在 Agent 一侧的 `packages/browser-adapter`，`apps/desktop` 不依赖 Playwright；两侧只通过一条 `MessagePort` 通信。见 ADR 0003（`docs/adr/0003-playwright-cdp-utility-process.md`）。
 
-11. **产品插件优先**：宿主保留浏览器基础能力与安全边界，可新增或扩展通用原子 API 和挂载区域；其他 UI、交互与功能优先通过插件实现，不在宿主加入插件专用模型或分支。随应用分发的 UI 也可作为内置插件；独立交付的产品插件放在 `packages/`，通过 `@oab/plugin-sdk` 使用公开契约，不反向引用桌面源码。不得把内置插件的权限开放给第三方。见 [架构原则](ARCHITECTURE.md#插件优先与宿主边界)。
+11. **产品插件优先**：宿主保留浏览器基础能力与安全边界，可新增或扩展通用原子 API 和挂载区域；其他 UI、交互与功能优先通过插件实现，不在宿主加入插件专用模型或分支。随应用分发的 UI 也可作为内置插件；独立交付的产品插件放在 `packages/`，通过 `@pibrowser/plugin-sdk` 使用公开契约，不反向引用桌面源码。不得把内置插件的权限开放给第三方。见 [架构原则](ARCHITECTURE.md#插件优先与宿主边界)。
 
 ## 工作方式
 

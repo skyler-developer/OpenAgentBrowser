@@ -31,7 +31,7 @@ test("safeBrowserText redacts URLs inside browser errors", () => {
 });
 
 test("an unfinished legacy journal is normalized to uncertain transport_closed without replay", async () => {
-  const taskDir = mkdtempSync(join(tmpdir(), "oab-receipt-journal-"));
+  const taskDir = mkdtempSync(join(tmpdir(), "pibrowser-receipt-journal-"));
   const code = "globalThis.executions = (globalThis.executions ?? 0) + 1; return executions;";
   const file = join(taskDir, "browser-receipts.jsonl");
   try {
@@ -54,7 +54,7 @@ test("an unfinished legacy journal is normalized to uncertain transport_closed w
 });
 
 test("a journal write rejection settles the wait without an unhandled rejection", async () => {
-  const taskDir = mkdtempSync(join(tmpdir(), "oab-receipt-io-"));
+  const taskDir = mkdtempSync(join(tmpdir(), "pibrowser-receipt-io-"));
   const file = join(taskDir, "browser-receipts.jsonl");
   const repl = new BrowserRepl({ taskDir });
   const unhandled = [];

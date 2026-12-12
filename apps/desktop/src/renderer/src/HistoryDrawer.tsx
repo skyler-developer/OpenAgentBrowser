@@ -170,7 +170,7 @@ export function HistoryDrawer({ variant, closing, width, onResize, live, onSwitc
 
   useEffect(() => {
     let cancelled = false;
-    void window.oab.history.list().then(
+    void window.piBrowser.history.list().then(
       (items) => {
         if (cancelled || dismissed.current) return;
         setConversations(items);
@@ -210,7 +210,7 @@ export function HistoryDrawer({ variant, closing, width, onResize, live, onSwitc
     setOpeningId(id);
     setError("");
     try {
-      const detail = await window.oab.history.get(id);
+      const detail = await window.piBrowser.history.get(id);
       if (!mounted.current || dismissed.current) return;
       if (detail) {
         dismissed.current = true;
@@ -228,7 +228,7 @@ export function HistoryDrawer({ variant, closing, width, onResize, live, onSwitc
   const toggleStar = (conversation: ConversationSummary) => {
     const next = !conversation.starred;
     setConversations((items) => items?.map((item) => item.id === conversation.id ? { ...item, starred: next } : item) ?? items);
-    void window.oab.history.setStarred(conversation.id, next).catch(() => {
+    void window.piBrowser.history.setStarred(conversation.id, next).catch(() => {
       if (!mounted.current || dismissed.current) return;
       setConversations((items) => items?.map((item) => item.id === conversation.id ? { ...item, starred: !next } : item) ?? items);
       setError("收藏状态保存失败，请重试。");
@@ -247,7 +247,7 @@ export function HistoryDrawer({ variant, closing, width, onResize, live, onSwitc
     setForkingId(conversation.id);
     setError("");
     try {
-      const forked = await window.oab.history.fork(conversation.sessionFile);
+      const forked = await window.piBrowser.history.fork(conversation.sessionFile);
       if (!mounted.current || dismissed.current) return;
       if (forked) {
         dismissed.current = true;
@@ -274,7 +274,7 @@ export function HistoryDrawer({ variant, closing, width, onResize, live, onSwitc
     setDeleting(true);
     setError("");
     try {
-      const removed = await window.oab.history.delete(target.id);
+      const removed = await window.piBrowser.history.delete(target.id);
       if (!mounted.current || dismissed.current) return;
       if (removed === null) {
         setConversations((items) => items?.filter((item) => item.id !== target.id) ?? items);

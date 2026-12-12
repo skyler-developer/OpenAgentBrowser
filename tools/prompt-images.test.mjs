@@ -65,7 +65,7 @@ test("attachmentFor names the file by position and MIME type", () => {
 });
 
 async function seededStore() {
-  const userData = mkdtempSync(join(tmpdir(), "oab-prompt-images-"));
+  const userData = mkdtempSync(join(tmpdir(), "pibrowser-prompt-images-"));
   const store = new TaskStore(userData);
   const sessionFile = join(userData, "sessions", "chat", "a.jsonl");
   const first = store.begin({ text: "（只发送了图片）", mode: "chat", images: [image(), image({ mimeType: "image/jpeg" })], markup: "@image.png@image.png" });

@@ -61,7 +61,7 @@ export type {
   TaskCompletion,
   TerminalCategory,
 } from "./protocol.js";
-export type { TabInfo } from "@oab/browser-adapter";
+export type { TabInfo } from "@pibrowser/browser-adapter";
 
 export interface BrowserAgentSessionOptions {
   /** Working directory pi reports in its prompt. Point it at an app-owned directory, not a user one. */

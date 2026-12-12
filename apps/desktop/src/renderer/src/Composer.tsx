@@ -309,12 +309,12 @@ export function segmentsMarkup(segments: ComposerSegment[]): string {
 const escapeHtml = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
 /** The draft's structured form for the task record: typed text and line breaks as they are, each
- * reference as an `<oab-reference>` element whose data-* attributes carry the tab and page it names,
+ * reference as an `<pibrowser-reference>` element whose data-* attributes carry the tab and page it names,
  * and each selection quote as one of type `selection`. A replay restores chips from these attributes. */
 export function segmentsHtml(segments: ComposerSegment[]): string {
   const reference = (type: "webpage" | "selection", tabId: string | undefined, url: string | undefined, title: string, text: string) => {
     const attributes = [`data-type="${type}"`, `data-tab-id="${escapeHtml(tabId ?? "")}"`, `data-url="${escapeHtml(url ?? "")}"`, `data-title="${escapeHtml(title)}"`].join(" ");
-    return `<oab-reference ${attributes}>${escapeHtml(text)}</oab-reference>`;
+    return `<pibrowser-reference ${attributes}>${escapeHtml(text)}</pibrowser-reference>`;
   };
   const body = segments.map((segment) => {
     if (segment.type === "text") return escapeHtml(segment.text);
@@ -687,7 +687,7 @@ function ComposerErrorBoundary({ children }: { onError: (error: Error) => void; 
 export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(props, ref) {
   return (
     <div className="composer">
-      <LexicalComposer initialConfig={{ namespace: "oab-composer", nodes: [QuoteChipNode, ReferenceChipNode], editable: true, onError: (error) => { throw error; } }}>
+      <LexicalComposer initialConfig={{ namespace: "pibrowser-composer", nodes: [QuoteChipNode, ReferenceChipNode], editable: true, onError: (error) => { throw error; } }}>
         <Editor props={props} handleRef={ref} />
       </LexicalComposer>
     </div>

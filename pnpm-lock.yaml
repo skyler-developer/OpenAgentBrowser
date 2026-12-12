@@ -210,19 +210,19 @@ importers:
       '@lexical/react':
         specifier: 0.53.0
         version: 0.53.0(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(typescript@5.9.3)(yjs@13.6.33)
-      '@oab/agent-core':
+      '@pibrowser/agent-core':
         specifier: workspace:*
         version: link:../../packages/agent-core
-      '@oab/plugin-sdk':
+      '@pibrowser/plugin-sdk':
         specifier: workspace:^
         version: link:../../packages/plugin-sdk
-      '@oab/plugin-tab-groups':
+      '@pibrowser/plugin-tab-groups':
         specifier: workspace:^
         version: link:../../packages/plugin-tab-groups
-      '@oab/plugin-top-tabs':
+      '@pibrowser/plugin-top-tabs':
         specifier: workspace:^
         version: link:../../packages/plugin-top-tabs
-      '@oab/plugin-vertical-tabs':
+      '@pibrowser/plugin-vertical-tabs':
         specifier: workspace:^
         version: link:../../packages/plugin-vertical-tabs
       electron-chrome-extensions:
@@ -283,7 +283,7 @@ importers:
       '@earendil-works/pi-coding-agent':
         specifier: 1.7.0
         version: 1.7.0(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1(supports-color@7.2.0))(supports-color@7.2.0)(ws@8.23.0)(zod@4.6.7)
-      '@oab/browser-adapter':
+      '@pibrowser/browser-adapter':
         specifier: workspace:*
         version: link:../browser-adapter
       docx:
@@ -311,7 +311,7 @@ importers:
 
   packages/plugin-tab-groups:
     dependencies:
-      '@oab/plugin-sdk':
+      '@pibrowser/plugin-sdk':
         specifier: workspace:^
         version: link:../plugin-sdk
     devDependencies:
@@ -327,7 +327,7 @@ importers:
 
   packages/plugin-top-tabs:
     dependencies:
-      '@oab/plugin-sdk':
+      '@pibrowser/plugin-sdk':
         specifier: workspace:^
         version: link:../plugin-sdk
     devDependencies:
@@ -343,7 +343,7 @@ importers:
 
   packages/plugin-vertical-tabs:
     dependencies:
-      '@oab/plugin-sdk':
+      '@pibrowser/plugin-sdk':
         specifier: workspace:^
         version: link:../plugin-sdk
     devDependencies:

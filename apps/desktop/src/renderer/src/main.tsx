@@ -9,9 +9,9 @@ import { productPlugins } from "./product-plugins";
 
 const root = document.getElementById("root");
 if (!root) throw new Error("missing #root");
-const siteInfo = window.oabSiteInfo;
-const omniboxPopup = window.oabOmniboxPopup;
-const statusBubble = window.oabStatusBubble;
+const siteInfo = window.piBrowserSiteInfo;
+const omniboxPopup = window.piBrowserOmniboxPopup;
+const statusBubble = window.piBrowserStatusBubble;
 const params = new URLSearchParams(window.location.search);
 // The status bubble is painted over the page, so its view must stay transparent wherever the bubble is not.
 if (statusBubble) document.body.classList.add("status-bubble-view");

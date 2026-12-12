@@ -1,11 +1,11 @@
 import type { ComponentType, CSSProperties } from "react";
-import type { ProductUiPlugin, ProductUiRegions, Region } from "@oab/plugin-sdk";
+import type { ProductUiPlugin, ProductUiRegions, Region } from "@pibrowser/plugin-sdk";
 
 export type ProductUiRegistry = {
   readonly [K in Region]?: { pluginId: string; View: ComponentType<ProductUiRegions[K]> };
 };
 
-/** Only statically imported OAB modules are registered here. External plugins use the sandboxed host. */
+/** Only statically imported PI 浏览器 modules are registered here. External plugins use the sandboxed host. */
 export function createProductUiRegistry(plugins: readonly ProductUiPlugin[], enabled: ReadonlySet<string>): ProductUiRegistry {
   const registry: { -readonly [K in keyof ProductUiRegistry]: ProductUiRegistry[K] } = {};
   const ids = new Set<string>();

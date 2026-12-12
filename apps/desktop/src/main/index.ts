@@ -5,8 +5,8 @@ import { BrowserWindow, Menu, MenuItem, WebContentsView, app, clipboard, dialog,
 import http from "node:http";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
-import type { AgentMode, AgentSettings, CustomProviderConfig } from "@oab/agent-core";
-import type { ProductMenuItem, ProductMenuRequest } from "@oab/plugin-sdk";
+import type { AgentMode, AgentSettings, CustomProviderConfig } from "@pibrowser/agent-core";
+import type { ProductMenuItem, ProductMenuRequest } from "@pibrowser/plugin-sdk";
 import {
   IPC,
   LAYOUT,
@@ -51,14 +51,15 @@ import { ZoomStore } from "./zoom-store";
 import { PluginHost } from "./plugin-host";
 import { isRevealPathAllowed, ProjectStore } from "./project-store";
 import { parsePromptImages, parsePromptMarkup } from "./prompt-images";
+import { migrateMainPartition } from "./partition-migration";
 import { parsePromptHtmlContent, parsePromptReferences } from "./prompt-references";
 import type { PluginAction, PluginResult, PluginView } from "../shared/plugins";
 
 /** The persistent partition keeps logins across launches (ADR 0007). */
-const MAIN_PARTITION = "persist:oab-main";
+const MAIN_PARTITION = "persist:pibrowser-main";
 
-/** Display name for the Dock, app menu and window titles; package ids stay @oab/*. The userData
- * path follows this name (derived by Electron before whenReady). */
+/** Display name for the Dock, app menu and window titles. The userData path follows this name
+ * (derived by Electron before whenReady). */
 const APP_NAME = "PI 浏览器";
 const IS_MAC = process.platform === "darwin";
 /** Sidebar show/hide transition: one eased width sweep, re-laid out at roughly display rate. */
@@ -278,7 +279,7 @@ export class ShellApp {
     if (this.attachedSessions.has(target)) return;
     this.attachedSessions.add(target);
     // The response is only a history entry for Chromium. Its native view has no privileged preload.
-    target.protocol.handle("oab", ({ url }) => {
+    target.protocol.handle("pibrowser", ({ url }) => {
       const page = internalPageForUrl(url);
       if (!page) return new Response(null, { status: 404 });
       return new Response(`<!doctype html><meta charset=utf-8><title>${INTERNAL_PAGES[page].title}</title>`, {
@@ -569,7 +570,7 @@ export class ShellApp {
       backgroundColor: shellBackgroundColor(),
       webPreferences: {
         preload: join(import.meta.dirname, "../preload/index.js"), sandbox: true,
-        additionalArguments: temporary ? [] : ["--oab-extension-actions"],
+        additionalArguments: temporary ? [] : ["--pibrowser-extension-actions"],
       },
     });
     const windowTitle = () => (temporary ? `${APP_NAME} — 临时窗口` : APP_NAME);
@@ -776,7 +777,7 @@ export class ShellApp {
     const popupHeight = Math.min(168, height);
     const view = new WebContentsView({ webPreferences: {
       preload: join(import.meta.dirname, "../preload/index.js"), sandbox: true,
-      additionalArguments: ["--oab-site-info"],
+      additionalArguments: ["--pibrowser-site-info"],
     } });
     view.setBorderRadius(12);
     view.setBackgroundColor(shellBackgroundColor());
@@ -853,7 +854,7 @@ export class ShellApp {
     if (!popup) {
       const view = new WebContentsView({ webPreferences: {
         preload: join(import.meta.dirname, "../preload/index.js"), sandbox: true,
-        additionalArguments: ["--oab-omnibox-popup"],
+        additionalArguments: ["--pibrowser-omnibox-popup"],
       } });
       view.setBorderRadius(12);
       view.setBackgroundColor(shellBackgroundColor());
@@ -1686,7 +1687,7 @@ export class ShellApp {
 
     // The handler result crosses IPC, so only plain data may be returned (never the shell record).
     ipcMain.handle(IPC.SHELL_NEW_TEMP_WINDOW, async () => {
-      await this.openWindow({ partition: `oab-temp-${Date.now().toString(36)}` });
+      await this.openWindow({ partition: `pibrowser-temp-${Date.now().toString(36)}` });
     });
 
     ipcMain.handle(IPC.HISTORY_LIST, () => this.tasks.listConversations());
@@ -1806,7 +1807,7 @@ export class ShellApp {
         onNewTab: () => this.forEachShell((s) => s.tabs.create(HOME_URL, { atIndex: s.tabs.indexOf(s.tabs.activeTabId() ?? "") + 1 })),
         onReopenTab: () => this.forEachShell((s) => void s.tabs.reopenClosedTab()),
         onNewWindow: () => void this.openWindow({ partition: MAIN_PARTITION }),
-        onNewTempWindow: () => void this.openWindow({ partition: `oab-temp-${Date.now().toString(36)}` }),
+        onNewTempWindow: () => void this.openWindow({ partition: `pibrowser-temp-${Date.now().toString(36)}` }),
         onToggleRail: () => this.forEachShell((s) => this.setRailCollapsed(s, !s.railCollapsed)),
         verticalTabs: this.settings.tabLayout === "vertical",
         onToggleVerticalTabs: () => {
@@ -2135,6 +2136,7 @@ async function main(): Promise<void> {
   app.commandLine.appendSwitch("remote-debugging-address", "127.0.0.1");
   // Verification scripts (verify:bench) find the port here instead of parsing logs.
   mkdirSync(app.getPath("userData"), { recursive: true });
+  migrateMainPartition(app.getPath("userData"), MAIN_PARTITION);
   writeFileSync(join(app.getPath("userData"), "debug-port"), String(debuggingPort));
   await app.whenReady();
   // A dev run shows the Electron binary's own icon; only the packaged .app reads build/icon.icns.

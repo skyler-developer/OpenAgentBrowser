@@ -299,7 +299,10 @@ export class TabManager {
     const release = () => {
       tab.borrowedForTask = undefined;
       tab.revokeTaskBorrow = undefined;
-      if (!tab.view.webContents.isDestroyed()) {
+      // A tab can be torn down while lent out (a popup closed mid-task releases after the close);
+      // both the view and its webContents may already be gone, and touching them crashes the main
+      // process with a blocking error dialog.
+      if (tab.view && tab.view.webContents && !tab.view.webContents.isDestroyed()) {
         this.options.contentView.addChildView(tab.view);
         this.applyVisibility();
       }
